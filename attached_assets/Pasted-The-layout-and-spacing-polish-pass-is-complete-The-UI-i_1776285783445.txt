@@ -1,0 +1,101 @@
+The layout and spacing polish pass is complete. The UI is now clean and stable.
+
+Now perform a high-impact product pass focused on making the interface feel like an active security tool, not just a data viewer.
+
+Do not change backend contracts.
+Do not remove existing functionality.
+Do not break current workflows.
+
+Keep everything working exactly as is:
+- asset registration
+- verification
+- scan queueing
+- polling
+- scan detail
+- comparison logic
+- export flows
+
+Now improve the frontend in the following ways:
+
+1. Introduce a “System Status” panel at the top (above or near metrics)
+
+- This should summarize the current state in plain language:
+  - “No active scans”
+  - “3 scans running”
+  - “2 failed scans need attention”
+  - “New findings detected”
+- Use existing data (scans + findings)
+- This is NOT new logic — just aggregation of existing state
+
+2. Add “Attention Required” signals
+
+- Surface items that need action:
+  - failed scans
+  - assets not verified
+  - scans with new findings
+- Show a small section or banner:
+  - “Action needed”
+  - List top 3–5 items
+- Each item should be clickable and navigate to the relevant section
+
+3. Improve scan cards with priority cues
+
+- Add a subtle “priority” indicator:
+  - high if new findings exist
+  - medium if recurring findings
+  - low if clean
+- Do not invent data — derive from findings already returned
+
+4. Add empty-state guidance that teaches behavior
+
+Replace passive empty states with instruction:
+
+- Instead of “No scans yet”
+  → “Register an asset and run your first scan to begin tracking risk”
+- Instead of “No findings”
+  → “No issues detected — system appears clean”
+
+Make each empty state help the user understand what to do next
+
+5. Add subtle action hints in key places
+
+- After registering an asset:
+  → suggest verification
+- After verification:
+  → suggest running a scan
+- After a scan:
+  → suggest reviewing findings or exporting report
+
+These should be small, non-intrusive hints
+
+6. Improve scan detail header with “risk framing”
+
+- Add one line summary:
+  - “No issues detected”
+  - “6 findings detected (all recurring)”
+  - “New issues introduced since last scan”
+- This should be computed from existing comparison + findings data
+
+7. Reduce cognitive load in findings view
+
+- Collapse low-severity findings by default (if many)
+- Keep critical/high expanded
+- Do not remove any data — just improve initial visibility
+
+8. Keep UI calm and minimal
+
+- No bright alerts everywhere
+- No aggressive colors
+- Use subtle emphasis (badges, borders, small text cues)
+
+9. Validation
+
+After changes:
+- verify no console errors
+- verify all endpoints still 200
+- verify scan queue still works
+- verify scan detail still renders correctly
+- verify no backend assumptions changed
+
+Goal:
+Transform the UI from a clean dashboard into an opinionated security workspace that helps the operator understand what matters and what to do next — without adding backend complexity.

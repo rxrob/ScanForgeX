@@ -25,6 +25,17 @@ Key settings in `config.json`:
 - `allowlist_hosts`: domains permitted for scanning
 - `scanner_tools`: paths to Nuclei and testssl.sh binaries
 
+## Frontend (static/app.js)
+
+- **Scan form**: Structured pre-submission summary shows asset, scanner, mode, policy, auth profile, and eligibility (Ready/Blocked) before submit. Submit disabled when ineligible. `updateScannerNote()` re-evaluates on asset/scanner/mode changes.
+- **Post-submit**: Flash message includes scan ID. State auto-selects the new scan and refreshes all data.
+- **Scan polling**: `startScanPoll(scanId)` polls `/api/scans/{id}` every 3s for queued/running scans. Stops on terminal state, scan switch, or error. `stopScanPoll()` called in `loadScanDetail()` before loading any scan to prevent leaked timers.
+- **In-progress banner**: `renderScanDetail()` shows a pulsing progress banner for queued/running scans.
+- **Scan list**: Shows scan IDs, selected scan outline, and active (in-progress) border accent.
+- **Auth profiles**: Attachment gated on `asset.verification_status === "verified"`.
+- **Comparison**: 2×2 grid (New/Recurring/Resolved/Not Rechecked), handles legacy_scan, baseline_required, and comparable states.
+- **Findings**: Grouped by severity (critical→info) with observation_state badges.
+
 ## Notes
 
 - The `nuclei` scanner is marked unavailable (binary not installed); `testssl.sh` is available at `tools/testssl.sh/testssl.sh`

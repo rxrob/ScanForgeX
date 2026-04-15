@@ -1,0 +1,60 @@
+Next, refine the end-to-end scan workflow so the UI feels complete and operational.
+
+Do not change backend contracts. Do not add new product features. Focus on the existing workflow.
+
+1. Scan submission UX
+
+* Make the scan form clearly show:
+
+  * selected asset
+  * selected mode
+  * attached auth profile if any
+  * eligibility state before submission
+* Disable submit when the current selection is not eligible
+* Show the exact structured reason if submission is blocked
+
+2. Post-submit behavior
+
+* After a scan is submitted successfully:
+
+  * surface the new scan id clearly
+  * refresh scan list and asset detail state
+  * automatically select or open the newly created scan if practical within current structure
+* Do not require the user to manually refresh to see the new scan
+
+3. Scan status feedback
+
+* For queued and running scans, show a clear in-progress state in the UI
+* Add lightweight polling or refresh logic for the selected scan detail until it reaches a terminal state
+* Stop polling once the scan is completed or failed
+
+4. Scan detail usability
+
+* Make scan detail easier to read operationally:
+
+  * keep severity summary visible near the top
+  * make comparison state obvious immediately
+  * keep findings, informational output, tool output, and tool errors clearly separated
+* If a scan is still running, show partial/in-progress context cleanly without pretending it is complete
+
+5. Workflow continuity
+
+* From the asset view, make it easy to:
+
+  * run a scan
+  * then immediately inspect that scan
+  * then return to the same asset context
+* Avoid UI dead ends where the user loses context after a scan
+
+6. Validation
+
+* Verify in Replit preview that:
+
+  * scan submission works
+  * new scans appear without manual refresh
+  * running/queued states are visible
+  * selected scan detail updates until terminal state
+  * failed scans still render structured errors cleanly
+
+Goal:
+Turn the current frontend into a smooth, reliable scan workflow on top of the existing backend, without changing the underlying engine contract.

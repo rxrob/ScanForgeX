@@ -274,25 +274,30 @@ function updateScannerNote() {
   const scanner = getScanner(scannerId);
   const asset = getSelectedAssetForScanForm();
 
-  if (!scanner) {
-    noteEl.textContent = "Select an asset and scanner. Install guidance is shown below for anything not yet available.";
+  if (!scanner || !asset) {
+    noteEl.innerHTML = `<span class="scan-summary-line">Select an asset and scanner to see eligibility.</span>`;
     submitButton.disabled = true;
     return;
   }
 
   const eligibility = evaluateScanEligibility(asset, scannerId, mode);
-  const safety = scanner.safe_by_default ? "passive-safe defaults" : "custom behavior";
-  const availability = scanner.available
-    ? `installed at ${scanner.installed_path || scanner.path_hint || scanner.id}`
-    : `not installed, expected path ${scanner.path_hint || scanner.id}`;
-  const modeDescription = scanner.mode_descriptions?.[mode] || "No mode-specific notes.";
   const policy = eligibility.policy || getScanPolicy(scannerId, mode);
-  const policyText = `${policyLabel(policy.name)} policy ${policy.require_verified ? "requires" : "allows"} unverified assets, with a max runtime of ${policy.max_runtime_seconds || "?"} seconds.`;
-  const assetText = asset
-    ? `${asset.name} is ${verificationStatusLabel(asset.verification_status).toLowerCase()} and scoped to ${scopeSummary(asset)}.`
-    : "Choose an asset to see whether this mode is allowed.";
+  const authProfile = state.authProfiles.find((p) => p.id === asset.auth_profile_id);
 
-  noteEl.textContent = `${scanner.description} ${modeLabel(mode, scannerId)} mode uses ${safety}, is ${availability}, and has a scanner timeout of ${scanner.max_runtime_seconds?.[mode] || "?"} seconds. ${modeDescription} ${policyText} ${assetText}${eligibility.allowed ? " Ready for an authorized scan." : ` ${eligibility.reason}`}`;
+  const lines = [
+    `<span class="scan-summary-line"><strong>Asset:</strong> ${escapeHtml(asset.name)} · ${verificationBadge(asset.verification_status)} · ${escapeHtml(scopeSummary(asset))}</span>`,
+    `<span class="scan-summary-line"><strong>Scanner:</strong> ${escapeHtml(scanner.name)} · ${escapeHtml(modeLabel(mode, scannerId))} mode · ${scanner.available ? "installed" : "not installed"}</span>`,
+    `<span class="scan-summary-line"><strong>Policy:</strong> ${escapeHtml(policyLabel(policy.name))} · ${policy.require_verified ? "requires verified asset" : "allows unverified"} · max ${policy.max_runtime_seconds || "?"}s</span>`,
+    `<span class="scan-summary-line"><strong>Auth:</strong> ${authProfile ? escapeHtml(authProfile.name) + " (" + escapeHtml(authProfileTypeLabel(authProfile.profile_type)) + ")" : "none attached"}</span>`,
+  ];
+
+  if (eligibility.allowed) {
+    lines.push(`<span class="scan-summary-line scan-eligible"><strong>Ready</strong> for authorized ${escapeHtml(modeLabel(mode, scannerId).toLowerCase())} scan.</span>`);
+  } else {
+    lines.push(`<span class="scan-summary-line scan-blocked"><strong>Blocked:</strong> ${escapeHtml(eligibility.reason)}</span>`);
+  }
+
+  noteEl.innerHTML = lines.join("");
   submitButton.disabled = !eligibility.allowed;
 }
 
@@ -378,8 +383,9 @@ function renderTestTarget() {
           }),
         });
         state.selectedScanId = payload.scan.id;
-        flash("Authorized validation scan queued.");
+        flash(`Scan #${payload.scan.id} queued — validation assessment.`);
         await loadData();
+        startScanPoll(payload.scan.id);
       } catch (error) {
         flash(error.message, true);
       } finally {
@@ -493,11 +499,14 @@ function renderScans() {
   }
 
   list.innerHTML = state.scans
-    .map((scan) => `
-      <article class="scan" data-scan-detail-id="${scan.id}">
+    .map((scan) => {
+      const isSelected = state.selectedScanId === scan.id;
+      const isActive = scan.status === "queued" || scan.status === "running";
+      return `
+      <article class="scan${isSelected ? " scan-selected" : ""}${isActive ? " scan-active" : ""}" data-scan-detail-id="${scan.id}">
         <div class="finding-head">
           <div>
-            <h3>${escapeHtml(scan.asset_name)}</h3>
+            <h3>#${scan.id} · ${escapeHtml(scan.asset_name)}</h3>
             <p class="muted">Authorized Scan · ${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))} · requested ${formatDate(scan.requested_at)}</p>
           </div>
           <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
@@ -506,7 +515,7 @@ function renderScans() {
         <p class="muted">Verification: ${escapeHtml(verificationStatusLabel(scan.asset_verification_status))} · Findings: ${scan.finding_count || 0} · Raw artifacts: ${scan.artifact_count || 0} · Runtime cap: ${scan.max_runtime_seconds || "?"}s</p>
         ${scan.error ? `<p><strong>Error:</strong> ${escapeHtml(scan.error)}</p>` : ""}
       </article>
-    `)
+    `; })
     .join("");
 
   bindScanDetailClicks(list);
@@ -1064,8 +1073,9 @@ function renderAssetDetail() {
           }),
         });
         state.selectedScanId = scan.id;
-        flash(`${getScanner(scannerId)?.name || scannerId} ${modeLabel(mode, scannerId)} security assessment queued.`);
+        flash(`Scan #${scan.id} queued — ${escapeHtml(getScanner(scannerId)?.name || scannerId)} ${modeLabel(mode, scannerId)} assessment.`);
         await loadData();
+        startScanPoll(scan.id);
       } catch (error) {
         flash(error.message, true);
       } finally {
@@ -1148,7 +1158,16 @@ function renderScanDetail() {
   const remediation = report.remediation || { text: "No remediation guidance generated yet.", items: [] };
   const events = report.events || scan.events || [];
 
+  const isInProgress = scan.status === "queued" || scan.status === "running";
+  const progressBanner = isInProgress
+    ? `<div class="scan-progress-banner">
+        <span class="scan-progress-pulse"></span>
+        <span>Scan #${scan.id} is <strong>${escapeHtml(scan.status)}</strong> — auto-refreshing until complete.</span>
+      </div>`
+    : "";
+
   detailEl.innerHTML = `
+    ${progressBanner}
     <article class="artifact">
       <div class="finding-head">
         <div>
@@ -1244,11 +1263,50 @@ function renderScanDetail() {
   bindScanDetailClicks(detailEl);
 }
 
+let _scanPollTimer = null;
+let _scanPollId = null;
+
+function stopScanPoll() {
+  if (_scanPollTimer) {
+    clearInterval(_scanPollTimer);
+    _scanPollTimer = null;
+    _scanPollId = null;
+  }
+}
+
+function startScanPoll(scanId) {
+  stopScanPoll();
+  _scanPollId = scanId;
+  _scanPollTimer = setInterval(async () => {
+    if (_scanPollId !== scanId || state.selectedScanId !== scanId) {
+      stopScanPoll();
+      return;
+    }
+    try {
+      const scan = await api(`/api/scans/${scanId}`);
+      if (state.selectedScanId !== scanId) { stopScanPoll(); return; }
+      state.scanDetail = scan;
+      renderScanDetail();
+      if (scan.status === "completed" || scan.status === "failed") {
+        stopScanPoll();
+        flash(`Scan #${scanId} ${scan.status}.`);
+        await loadData();
+      }
+    } catch (_) {
+      stopScanPoll();
+    }
+  }, 3000);
+}
+
 async function loadScanDetail(scanId) {
+  stopScanPoll();
   try {
     state.scanDetail = await api(`/api/scans/${scanId}`);
     state.selectedScanId = scanId;
     renderScanDetail();
+    if (state.scanDetail.status === "queued" || state.scanDetail.status === "running") {
+      startScanPoll(scanId);
+    }
   } catch (error) {
     state.scanDetail = null;
     renderScanDetail();
@@ -1471,6 +1529,8 @@ scanForm.addEventListener("submit", async (event) => {
     return;
   }
 
+  const submitButton = scanForm.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
   try {
     const scan = await api("/api/scans", {
       method: "POST",
@@ -1483,10 +1543,13 @@ scanForm.addEventListener("submit", async (event) => {
     });
     state.selectedAssetId = Number(assetId);
     state.selectedScanId = scan.id;
-    flash("Authorized scan queued.");
+    flash(`Scan #${scan.id} queued — ${escapeHtml(getScanner(scannerId)?.name || scannerId)} ${modeLabel(mode, scannerId)} assessment.`);
     await loadData();
+    startScanPoll(scan.id);
   } catch (error) {
     flash(error.message, true);
+  } finally {
+    updateScannerNote();
   }
 });
 

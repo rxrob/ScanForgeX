@@ -1,0 +1,107 @@
+The UI now provides status, attention signals, and risk framing.
+
+Now evolve the product from an informative dashboard into a guided workflow system.
+
+Do not change backend contracts.
+Do not remove any existing features.
+Do not break current flows.
+
+Everything must continue working exactly as it does now.
+
+Enhance the frontend with the following:
+
+1. Introduce a “Next Best Action” panel (top priority)
+
+- Place this near the top (under system status)
+- This should show ONE primary action at a time
+
+Examples:
+- “Verify your first asset to unlock deeper scans”
+- “Run a scan on a verified asset”
+- “Review findings from your latest scan”
+- “Resolve failed scans”
+
+Rules:
+- Only show the most important next step
+- Use existing state (assets, scans, findings)
+- This should feel like a recommendation, not a list
+
+2. Add “Workflow Completion States”
+
+For each asset, subtly show progress:
+
+- Registered
+- Verified
+- Scanned
+- Reviewed
+
+Display as a simple inline progress indicator (not a heavy component)
+
+3. Improve Attention Panel → make it actionable
+
+Instead of just listing items:
+- Add short action verbs:
+  - “Fix failed scan”
+  - “Verify asset”
+  - “Review findings”
+- Make the click target feel like a task, not a link
+
+4. Add “Recent Activity Timeline”
+
+- Show last 5–10 actions:
+  - asset created
+  - scan started
+  - scan completed
+  - verification completed
+- Keep it lightweight and readable
+- This builds trust and visibility
+
+5. Upgrade scan cards from “status” → “story”
+
+Each scan card should answer:
+
+- What happened?
+- Is it important?
+- What should I do?
+
+Example additions:
+- small summary line:
+  - “No issues found”
+  - “New findings detected”
+  - “Recurring issues only”
+- subtle “Next: Review report” hint for important scans
+
+6. Improve failed scan UX
+
+Right now: “failed”
+
+Upgrade to:
+- Short explanation (if available)
+- Clear action:
+  - “Retry scan”
+  - or “Review tool errors”
+
+7. Reduce noise further
+
+- If everything is clean:
+  → collapse attention panel automatically
+- If no actions needed:
+  → show “All systems clear” state
+
+8. Keep design calm and consistent
+
+- No new bright colors
+- No heavy UI components
+- Everything should feel like a natural extension of the current system
+
+9. Validation
+
+After changes:
+- verify UI loads
+- verify scan queue still works
+- verify no JS errors
+- verify all endpoints still 200
+- verify navigation still works
+
+Goal:
+Turn the interface into a guided operator workflow where a user always knows exactly what to do next, without thinking.

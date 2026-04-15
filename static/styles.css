@@ -1454,6 +1454,177 @@ th {
   color: var(--muted);
 }
 
+.system-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.85rem;
+  margin-bottom: 0.6rem;
+  border-radius: 12px;
+  background: rgba(63, 43, 19, 0.04);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.status-indicator {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-indicator.status-clear {
+  background: var(--success);
+}
+
+.status-indicator.status-active {
+  background: #33883b;
+  animation: pulse-glow 1.2s ease-in-out infinite;
+}
+
+.status-indicator.status-warn {
+  background: var(--high);
+}
+
+.status-text {
+  font-weight: 500;
+}
+
+.attention-bar {
+  padding: 0.55rem 0.85rem;
+  margin-bottom: 0.75rem;
+  border-radius: 12px;
+  background: rgba(167, 46, 46, 0.04);
+  border: 1px solid rgba(167, 46, 46, 0.15);
+}
+
+.attention-title {
+  display: block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--high);
+  margin-bottom: 0.35rem;
+}
+
+.attention-items {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.attention-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  padding: 0.3rem 0.5rem;
+  font-size: 0.82rem;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.attention-item:hover {
+  background: rgba(167, 46, 46, 0.06);
+  transform: none;
+  filter: none;
+}
+
+.scan-priority-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.15em 0.5em;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.scan-priority-tag.priority-high {
+  background: rgba(167, 46, 46, 0.1);
+  color: var(--high);
+  border: 1px solid rgba(167, 46, 46, 0.2);
+}
+
+.scan-priority-tag.priority-medium {
+  background: rgba(165, 99, 28, 0.1);
+  color: var(--medium);
+  border: 1px solid rgba(165, 99, 28, 0.2);
+}
+
+.scan-priority-tag.priority-low {
+  background: rgba(39, 80, 67, 0.08);
+  color: var(--success);
+  border: 1px solid rgba(39, 80, 67, 0.15);
+}
+
+.scan-priority-high {
+  border-left: 3px solid var(--high);
+}
+
+.scan-priority-medium {
+  border-left: 3px solid var(--medium);
+}
+
+.scan-priority-low {
+  border-left: 3px solid var(--success);
+}
+
+.risk-summary {
+  font-size: 0.84rem;
+  margin-top: 0.4rem;
+  padding: 0.3rem 0;
+  font-weight: 500;
+}
+
+.risk-summary.risk-clear {
+  color: var(--success);
+}
+
+.risk-summary.risk-new {
+  color: var(--high);
+}
+
+.risk-summary.risk-recurring {
+  color: var(--medium);
+}
+
+.risk-summary.risk-baseline {
+  color: var(--muted);
+}
+
+.risk-summary.risk-failed {
+  color: var(--high);
+}
+
+.severity-group-body.is-collapsed {
+  display: none;
+}
+
+.severity-collapsible {
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.severity-collapsible:hover {
+  background: rgba(63, 43, 19, 0.06);
+}
+
+.collapse-arrow {
+  margin-left: auto;
+  font-size: 0.72rem;
+  color: var(--muted);
+  transition: transform 120ms ease;
+}
+
 @media (max-width: 980px) {
   .hero {
     grid-template-columns: 1fr;

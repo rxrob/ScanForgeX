@@ -517,6 +517,122 @@ function renderTestTarget() {
   });
 }
 
+function renderSystemStatus() {
+  const el = document.getElementById("system-status");
+  if (!el) return;
+
+  const running = state.scans.filter((s) => s.status === "running").length;
+  const queued = state.scans.filter((s) => s.status === "queued").length;
+  const failed = state.scans.filter((s) => s.status === "failed").length;
+  const active = running + queued;
+
+  const parts = [];
+  if (active > 0) {
+    if (running > 0) parts.push(`${running} scan${running !== 1 ? "s" : ""} running`);
+    if (queued > 0) parts.push(`${queued} in queue`);
+  }
+  if (failed > 0) parts.push(`${failed} failed scan${failed !== 1 ? "s" : ""} need attention`);
+
+  const newFindings = state.scans.some((s) =>
+    s.status === "completed" && s.finding_count > 0
+  );
+  if (newFindings && !active) parts.push("findings detected across completed scans");
+
+  if (!parts.length && !state.scans.length) {
+    el.style.display = "none";
+    return;
+  }
+
+  const statusText = parts.length ? parts.join(" · ") : "All systems clear — no active scans";
+  const statusClass = failed > 0 ? "status-warn" : active > 0 ? "status-active" : "status-clear";
+
+  el.style.display = "";
+  el.innerHTML = `
+    <span class="status-indicator ${statusClass}"></span>
+    <span class="status-text">${escapeHtml(statusText)}</span>
+  `;
+}
+
+function renderAttentionPanel() {
+  const el = document.getElementById("attention-panel");
+  if (!el) return;
+
+  const items = [];
+
+  const failedScans = state.scans.filter((s) => s.status === "failed").slice(0, 3);
+  for (const s of failedScans) {
+    items.push({
+      label: `Scan #${s.id} failed — ${s.scanner} on ${s.asset_name}`,
+      section: "section-detail",
+      scanId: s.id,
+    });
+  }
+
+  const unverified = state.assets.filter((a) => a.verification_status !== "verified").slice(0, 2);
+  for (const a of unverified) {
+    if (items.length >= 5) break;
+    items.push({
+      label: `${a.name} — ownership not verified`,
+      section: "section-assets",
+      assetId: a.id,
+    });
+  }
+
+  const withNewFindings = state.scans
+    .filter((s) => s.status === "completed" && s.finding_count > 0)
+    .slice(0, 2);
+  for (const s of withNewFindings) {
+    if (items.length >= 5) break;
+    items.push({
+      label: `${s.finding_count} findings in scan #${s.id} — ${s.asset_name}`,
+      section: "section-detail",
+      scanId: s.id,
+    });
+  }
+
+  if (!items.length) {
+    el.style.display = "none";
+    el.innerHTML = "";
+    return;
+  }
+
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="attention-bar">
+      <span class="attention-title">Action needed</span>
+      <div class="attention-items">
+        ${items.map((item) => `
+          <button type="button" class="attention-item" data-attention-section="${item.section}"
+            ${item.scanId ? `data-attention-scan="${item.scanId}"` : ""}
+            ${item.assetId ? `data-attention-asset="${item.assetId}"` : ""}>
+            ${escapeHtml(item.label)}
+          </button>
+        `).join("")}
+      </div>
+    </div>
+  `;
+
+  el.querySelectorAll(".attention-item").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const scanId = btn.dataset.attentionScan;
+      const assetId = btn.dataset.attentionAsset;
+      if (scanId) {
+        state.selectedScanId = Number(scanId);
+        await loadScanDetail(Number(scanId));
+      }
+      if (assetId) {
+        state.selectedAssetId = Number(assetId);
+        syncSelectedAssetControls();
+        renderAssets();
+        await loadAssetDetail(Number(assetId));
+        syncModeSelect();
+        updateScannerNote();
+      }
+      navigateTo(btn.dataset.attentionSection);
+    });
+  });
+}
+
 function renderDashboard(summary) {
   document.getElementById("metric-assets").textContent = summary.asset_count;
   document.getElementById("metric-scans").textContent = summary.scan_count;
@@ -525,7 +641,9 @@ function renderDashboard(summary) {
   document.querySelectorAll(".card.metric[data-nav]").forEach((card) => {
     card.classList.add("metric-clickable");
   });
+  renderSystemStatus();
   renderLiveQueue();
+  renderAttentionPanel();
 }
 
 function renderLiveQueue() {
@@ -611,7 +729,7 @@ function renderAssets() {
   const filtered = applyAssetFilter(state.assets);
 
   if (!state.assets.length) {
-    tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><span class="empty-state-icon">&#9737;</span><p>No assets registered yet. Add one above after updating your domain allowlist.</p></div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><span class="empty-state-icon">&#9737;</span><p>Register your first asset above to begin tracking security posture. Add the hostname to your allowlist, then create the asset to unlock scanning.</p></div></td></tr>`;
     if (hint) hint.textContent = "";
     return;
   }
@@ -678,7 +796,7 @@ function renderAssets() {
 function renderFindings() {
   const list = document.getElementById("findings-list");
   if (!state.findings.length) {
-    list.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128270;</span><p>No findings match your current filters. Try broadening your search or running a scan.</p></div>`;
+    list.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128270;</span><p>No issues detected — the system appears clean. Run a scan against a registered asset to begin assessment.</p></div>`;
     return;
   }
 
@@ -710,7 +828,7 @@ function renderScans() {
   updateScanFilterHint();
 
   if (!state.scans.length) {
-    list.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#9881;</span><p>No scans have been run yet. Select an asset and use the scan form above to queue one.</p></div>`;
+    list.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#9881;</span><p>Register an asset and run your first scan to begin tracking risk. Choose a scanner and mode from the form above.</p></div>`;
     if (hint) hint.textContent = "";
     return;
   }
@@ -736,14 +854,29 @@ function renderScans() {
       const findingBadge = scan.finding_count > 0
         ? `<span class="badge badge-high" title="findings">${scan.finding_count} findings</span>`
         : "";
+
+      let priorityClass = "";
+      let priorityTag = "";
+      if (scan.status === "completed" && scan.finding_count > 0) {
+        priorityClass = "scan-priority-high";
+        priorityTag = `<span class="scan-priority-tag priority-high">review</span>`;
+      } else if (scan.status === "completed" && scan.finding_count === 0) {
+        priorityClass = "scan-priority-low";
+        priorityTag = `<span class="scan-priority-tag priority-low">clean</span>`;
+      } else if (scan.status === "failed") {
+        priorityClass = "scan-priority-high";
+        priorityTag = `<span class="scan-priority-tag priority-high">failed</span>`;
+      }
+
       return `
-      <article class="scan${isSelected ? " scan-selected" : ""}${isActive ? ` scan-active scan-status-${scan.status}` : ""}" data-scan-detail-id="${scan.id}">
+      <article class="scan${isSelected ? " scan-selected" : ""}${isActive ? ` scan-active scan-status-${scan.status}` : ""} ${priorityClass}" data-scan-detail-id="${scan.id}">
         <div class="finding-head">
           <div>
             <h3>#${scan.id} · ${escapeHtml(scan.asset_name)}</h3>
             <p class="muted">${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))} · <span title="${escapeHtml(formatDate(scan.requested_at))}">${escapeHtml(timeAgo(scan.requested_at) || formatDate(scan.requested_at))}</span></p>
           </div>
           <div class="scan-item-badges">
+            ${priorityTag}
             ${findingBadge}
             ${scan.status === "running" ? `<span class="scan-card-pulse" title="Running"></span>` : ""}
             <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
@@ -990,6 +1123,8 @@ function sortFindingsByObservation(findings) {
   });
 }
 
+let _collapseIdCounter = 0;
+
 function renderFindingsByGroup(findings, emptyText) {
   if (!findings.length) {
     return `<p class="empty">${escapeHtml(emptyText)}</p>`;
@@ -1000,6 +1135,10 @@ function renderFindingsByGroup(findings, emptyText) {
     const key = SEVERITY_LEVELS.includes(f.severity) ? f.severity : "info";
     grouped[key].push(f);
   }
+  const totalFindings = findings.length;
+  const highImpactCount = (grouped.critical?.length || 0) + (grouped.high?.length || 0);
+  const shouldCollapseLow = totalFindings > 8 && highImpactCount > 0;
+
   return SEVERITY_LEVELS
     .filter((sev) => grouped[sev].length > 0)
     .map((sev) => {
@@ -1012,14 +1151,22 @@ function renderFindingsByGroup(findings, emptyText) {
       const stateHints = Object.entries(stateCounts)
         .map(([s, c]) => `${c} ${s.replace(/_/g, " ")}`)
         .join(", ");
+
+      const isLowPriority = (sev === "low" || sev === "info") && shouldCollapseLow;
+      const collapseId = `severity-collapse-${++_collapseIdCounter}`;
+
       return `
       <div class="severity-group">
-        <div class="severity-group-header">
+        <div class="severity-group-header ${isLowPriority ? "severity-collapsible" : ""}"
+          ${isLowPriority ? `data-collapse-toggle="${collapseId}"` : ""}>
           ${severityBadge(sev)}
           <span>${sorted.length} finding${sorted.length !== 1 ? "s" : ""}</span>
           ${stateHints ? `<span class="muted severity-group-hint">${escapeHtml(stateHints)}</span>` : ""}
+          ${isLowPriority ? `<span class="collapse-arrow" data-collapse-for="${collapseId}">&#9654;</span>` : ""}
         </div>
-        ${renderFindingCards(sorted, "")}
+        <div class="severity-group-body${isLowPriority ? " is-collapsed" : ""}" ${isLowPriority ? `id="${collapseId}"` : ""}>
+          ${renderFindingCards(sorted, "")}
+        </div>
       </div>
     `; })
     .join("");
@@ -1274,7 +1421,7 @@ function renderAssetDetail() {
   const detailEl = document.getElementById("asset-detail");
   const detail = state.assetDetail;
   if (!detail) {
-    detailEl.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128274;</span><p>Select an asset from the table above to review verification status and launch scans.</p></div>`;
+    detailEl.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128274;</span><p>Select an asset from the table to view its verification status, run scans, and attach auth profiles.</p></div>`;
     return;
   }
 
@@ -1402,7 +1549,12 @@ function renderAssetDetail() {
           body: JSON.stringify({ method: button.dataset.method }),
         });
         state.assetDetail = result;
-        flash(result.verification.status === "verified" ? "Asset verified." : "Verification check completed.", result.verification.status !== "verified");
+        flash(
+          result.verification.status === "verified"
+            ? "Asset verified — you can now run quick and full scans from the scan form or asset detail."
+            : "Verification check completed — try another method or review the instructions below.",
+          result.verification.status !== "verified"
+        );
         await loadData();
       } catch (error) {
         flash(error.message, true);
@@ -1489,7 +1641,7 @@ function renderScanDetail() {
   const detailEl = document.getElementById("scan-detail");
   const scan = state.scanDetail;
   if (!scan) {
-    detailEl.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128203;</span><p>Select a scan from the list to inspect its output, findings, and comparison diff.</p></div>`;
+    detailEl.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128203;</span><p>Select a scan from the Findings & Scans section to review its full report, comparison diff, and export options.</p></div>`;
     return;
   }
 
@@ -1516,6 +1668,25 @@ function renderScanDetail() {
   const isInProgress = scan.status === "queued" || scan.status === "running";
   const comparison = scan.comparison || {};
   const comparisonStatus = comparison.status;
+
+  let riskSummaryLine = "";
+  if (scan.status === "completed") {
+    const totalFindings = findings.length;
+    const newCount = findings.filter((f) => f.observation_state === "new").length;
+    const recurringCount = findings.filter((f) => f.observation_state === "recurring").length;
+    const resolvedCount = comparison.resolved_count || 0;
+    if (totalFindings === 0) {
+      riskSummaryLine = `<div class="risk-summary risk-clear">No issues detected — target passed all checks.</div>`;
+    } else if (newCount > 0) {
+      riskSummaryLine = `<div class="risk-summary risk-new">New issues introduced since last scan — ${newCount} new, ${recurringCount} recurring.</div>`;
+    } else if (recurringCount > 0) {
+      riskSummaryLine = `<div class="risk-summary risk-recurring">${totalFindings} findings detected (all recurring) — no new risk introduced.</div>`;
+    } else {
+      riskSummaryLine = `<div class="risk-summary risk-baseline">${totalFindings} findings detected.</div>`;
+    }
+  } else if (scan.status === "failed") {
+    riskSummaryLine = `<div class="risk-summary risk-failed">Scan did not complete — results may be incomplete.</div>`;
+  }
 
   const isQueued = scan.status === "queued";
   const isRunning = scan.status === "running";
@@ -1589,6 +1760,7 @@ function renderScanDetail() {
           <div class="report-header-eyebrow">Security Assessment #${scan.id}</div>
           <h3 class="report-header-title">${escapeHtml(scan.asset_name)}</h3>
           ${target ? `<p class="report-header-target"><a href="${escapeHtml(target)}" target="_blank" rel="noreferrer">${escapeHtml(target)}</a></p>` : ""}
+          ${riskSummaryLine}
         </div>
         <div class="report-header-badges">
           <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
@@ -1735,6 +1907,22 @@ function renderScanDetail() {
     </section>
   `;
   bindScanDetailClicks(detailEl);
+  bindCollapseToggles(detailEl);
+}
+
+function bindCollapseToggles(root) {
+  root.querySelectorAll("[data-collapse-toggle]").forEach((header) => {
+    header.addEventListener("click", () => {
+      const targetId = header.dataset.collapseToggle;
+      const body = document.getElementById(targetId);
+      if (!body) return;
+      body.classList.toggle("is-collapsed");
+      const arrow = header.querySelector(".collapse-arrow");
+      if (arrow) {
+        arrow.innerHTML = body.classList.contains("is-collapsed") ? "&#9654;" : "&#9660;";
+      }
+    });
+  });
 }
 
 let _scanPollTimer = null;
@@ -1994,8 +2182,9 @@ assetForm.addEventListener("submit", async (event) => {
     });
     assetForm.reset();
     state.selectedAssetId = result.asset.id;
-    flash("Asset created. Finish one of the verification steps before running quick or full authorized scans.");
+    flash("Asset created — verify ownership next. Complete a DNS TXT or file check in the Asset Detail panel to unlock quick and full scans.");
     await loadData();
+    navigateTo("section-assets");
   } catch (error) {
     flash(error.message, true);
   }

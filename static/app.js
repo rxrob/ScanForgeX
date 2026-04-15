@@ -562,7 +562,8 @@ function renderAttentionPanel() {
   const failedScans = state.scans.filter((s) => s.status === "failed").slice(0, 3);
   for (const s of failedScans) {
     items.push({
-      label: `Scan #${s.id} failed — ${s.scanner} on ${s.asset_name}`,
+      verb: "Fix failed scan",
+      desc: `#${s.id} · ${s.scanner} on ${s.asset_name}`,
       section: "section-detail",
       scanId: s.id,
     });
@@ -572,27 +573,34 @@ function renderAttentionPanel() {
   for (const a of unverified) {
     if (items.length >= 5) break;
     items.push({
-      label: `${a.name} — ownership not verified`,
+      verb: "Verify asset",
+      desc: a.name,
       section: "section-assets",
       assetId: a.id,
     });
   }
 
-  const withNewFindings = state.scans
+  const withFindings = state.scans
     .filter((s) => s.status === "completed" && s.finding_count > 0)
     .slice(0, 2);
-  for (const s of withNewFindings) {
+  for (const s of withFindings) {
     if (items.length >= 5) break;
     items.push({
-      label: `${s.finding_count} findings in scan #${s.id} — ${s.asset_name}`,
+      verb: "Review findings",
+      desc: `${s.finding_count} finding${s.finding_count !== 1 ? "s" : ""} in scan #${s.id} · ${s.asset_name}`,
       section: "section-detail",
       scanId: s.id,
     });
   }
 
   if (!items.length) {
-    el.style.display = "none";
-    el.innerHTML = "";
+    el.style.display = "";
+    el.innerHTML = `
+      <div class="attention-bar attention-bar-clear">
+        <span class="attention-clear-dot"></span>
+        <span class="attention-clear-text">All systems clear</span>
+      </div>
+    `;
     return;
   }
 
@@ -605,7 +613,8 @@ function renderAttentionPanel() {
           <button type="button" class="attention-item" data-attention-section="${item.section}"
             ${item.scanId ? `data-attention-scan="${item.scanId}"` : ""}
             ${item.assetId ? `data-attention-asset="${item.assetId}"` : ""}>
-            ${escapeHtml(item.label)}
+            <span class="attention-verb">${escapeHtml(item.verb)}</span>
+            <span class="attention-desc">${escapeHtml(item.desc)}</span>
           </button>
         `).join("")}
       </div>
@@ -633,6 +642,191 @@ function renderAttentionPanel() {
   });
 }
 
+function renderNextBestAction() {
+  const el = document.getElementById("next-action-panel");
+  if (!el) return;
+
+  let action = null;
+
+  const failedScans = state.scans.filter((s) => s.status === "failed");
+  if (failedScans.length > 0) {
+    const s = failedScans[0];
+    action = {
+      label: failedScans.length === 1
+        ? `A scan failed on "${s.asset_name}" and needs attention`
+        : `${failedScans.length} scans failed and need attention`,
+      cta: "Review failed scan →",
+      section: "section-detail",
+      scanId: s.id,
+    };
+  }
+
+  if (!action && state.assets.length === 0) {
+    action = {
+      label: "Start by registering your first asset to unlock scanning",
+      cta: "Register an asset →",
+      section: "section-register",
+    };
+  }
+
+  if (!action) {
+    const unverified = state.assets.filter((a) => a.verification_status !== "verified");
+    if (unverified.length > 0) {
+      const name = unverified[0].name;
+      action = {
+        label: unverified.length === 1
+          ? `Verify "${name}" to unlock full and quick scans`
+          : `${unverified.length} assets need verification to unlock deeper scans`,
+        cta: "Verify now →",
+        section: "section-assets",
+        assetId: unverified[0].id,
+      };
+    }
+  }
+
+  if (!action && state.assets.length > 0 && state.scans.length === 0) {
+    const verified = state.assets.find((a) => a.verification_status === "verified");
+    action = {
+      label: verified
+        ? `Run your first scan on "${verified.name}"`
+        : "Queue a passive scan on a registered asset to begin assessment",
+      cta: "Queue a scan →",
+      section: "section-register",
+    };
+  }
+
+  if (!action) {
+    const unreviewed = state.scans
+      .filter((s) => s.status === "completed" && s.finding_count > 0)
+      .sort((a, b) => new Date(b.requested_at) - new Date(a.requested_at));
+    if (unreviewed.length > 0) {
+      const s = unreviewed[0];
+      action = {
+        label: `Review ${s.finding_count} finding${s.finding_count !== 1 ? "s" : ""} from the latest scan on "${s.asset_name}"`,
+        cta: "Open report →",
+        section: "section-detail",
+        scanId: s.id,
+      };
+    }
+  }
+
+  if (!action) {
+    el.style.display = "none";
+    el.innerHTML = "";
+    return;
+  }
+
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="next-action-panel">
+      <span class="next-action-eyebrow">Next best action</span>
+      <div class="next-action-body">
+        <p class="next-action-label">${escapeHtml(action.label)}</p>
+        <button type="button" class="next-action-cta"
+          data-nba-section="${escapeHtml(action.section || "")}"
+          ${action.scanId ? `data-nba-scan="${action.scanId}"` : ""}
+          ${action.assetId ? `data-nba-asset="${action.assetId}"` : ""}>
+          ${escapeHtml(action.cta)}
+        </button>
+      </div>
+    </div>
+  `;
+
+  el.querySelector(".next-action-cta").addEventListener("click", async () => {
+    const btn = el.querySelector(".next-action-cta");
+    const scanId = btn.dataset.nbaScan;
+    const assetId = btn.dataset.nbaAsset;
+    if (scanId) {
+      state.selectedScanId = Number(scanId);
+      await loadScanDetail(Number(scanId));
+    }
+    if (assetId) {
+      state.selectedAssetId = Number(assetId);
+      syncSelectedAssetControls();
+      renderAssets();
+      await loadAssetDetail(Number(assetId));
+      syncModeSelect();
+      updateScannerNote();
+    }
+    if (btn.dataset.nbaSection) navigateTo(btn.dataset.nbaSection);
+  });
+}
+
+function renderActivityTimeline() {
+  const el = document.getElementById("activity-timeline");
+  if (!el) return;
+
+  const events = [];
+  for (const scan of state.scans) {
+    if (scan.completed_at && scan.status === "completed") {
+      events.push({
+        time: new Date(scan.completed_at).getTime(),
+        label: scan.finding_count > 0
+          ? `Scan #${scan.id} completed — ${scan.finding_count} finding${scan.finding_count !== 1 ? "s" : ""} on ${scan.asset_name}`
+          : `Scan #${scan.id} completed — no issues found on ${scan.asset_name}`,
+        type: "completed",
+        scanId: scan.id,
+      });
+    } else if (scan.completed_at && scan.status === "failed") {
+      events.push({
+        time: new Date(scan.completed_at).getTime(),
+        label: `Scan #${scan.id} failed — ${scan.scanner} on ${scan.asset_name}`,
+        type: "failed",
+        scanId: scan.id,
+      });
+    } else if (scan.started_at) {
+      events.push({
+        time: new Date(scan.started_at).getTime(),
+        label: `Scan #${scan.id} started — ${scan.scanner} on ${scan.asset_name}`,
+        type: "running",
+        scanId: scan.id,
+      });
+    } else if (scan.requested_at) {
+      events.push({
+        time: new Date(scan.requested_at).getTime(),
+        label: `Scan #${scan.id} queued — ${scan.scanner} on ${scan.asset_name}`,
+        type: "queued",
+        scanId: scan.id,
+      });
+    }
+  }
+
+  if (!events.length) {
+    el.style.display = "none";
+    el.innerHTML = "";
+    return;
+  }
+
+  events.sort((a, b) => b.time - a.time);
+  const recent = events.slice(0, 8);
+
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="activity-timeline">
+      <span class="activity-timeline-title">Recent activity</span>
+      <ol class="activity-list">
+        ${recent.map((ev) => `
+          <li class="activity-item activity-type-${ev.type}"
+            ${ev.scanId ? `data-activity-scan="${ev.scanId}" role="button" tabindex="0"` : ""}>
+            <span class="activity-dot"></span>
+            <span class="activity-label">${escapeHtml(ev.label)}</span>
+            <span class="activity-time">${timeAgo(new Date(ev.time).toISOString())}</span>
+          </li>
+        `).join("")}
+      </ol>
+    </div>
+  `;
+
+  el.querySelectorAll("[data-activity-scan]").forEach((item) => {
+    item.addEventListener("click", async () => {
+      const scanId = Number(item.dataset.activityScan);
+      state.selectedScanId = scanId;
+      await loadScanDetail(scanId);
+      navigateTo("section-detail");
+    });
+  });
+}
+
 function renderDashboard(summary) {
   document.getElementById("metric-assets").textContent = summary.asset_count;
   document.getElementById("metric-scans").textContent = summary.scan_count;
@@ -642,8 +836,10 @@ function renderDashboard(summary) {
     card.classList.add("metric-clickable");
   });
   renderSystemStatus();
+  renderNextBestAction();
   renderLiveQueue();
   renderAttentionPanel();
+  renderActivityTimeline();
 }
 
 function renderLiveQueue() {
@@ -762,6 +958,15 @@ function renderAssets() {
         <td>
           <strong>${escapeHtml(asset.name)}</strong>
           <div class="muted">${escapeHtml(asset.host)}</div>
+          <div class="asset-workflow-track">
+            <span class="wf-step wf-done" title="Asset registered">Registered</span>
+            <span class="wf-sep">›</span>
+            <span class="wf-step ${asset.verification_status === "verified" ? "wf-done" : "wf-pending"}" title="${asset.verification_status === "verified" ? "Verified" : "Not yet verified"}">Verified</span>
+            <span class="wf-sep">›</span>
+            <span class="wf-step ${asset.latest_scan_status ? "wf-done" : "wf-pending"}" title="${asset.latest_scan_status ? "Has been scanned" : "No scans yet"}">Scanned</span>
+            <span class="wf-sep">›</span>
+            <span class="wf-step ${asset.latest_scan_status === "completed" ? "wf-done" : "wf-pending"}" title="${asset.latest_scan_status === "completed" ? "Scan report available" : "No completed scan"}">Reviewed</span>
+          </div>
         </td>
         <td>
           <div>${escapeHtml(scopeSummary(asset))}</div>
@@ -868,6 +1073,21 @@ function renderScans() {
         priorityTag = `<span class="scan-priority-tag priority-high">failed</span>`;
       }
 
+      let storyLine = "";
+      let storyClass = "";
+      let nextHint = "";
+      if (scan.status === "completed" && scan.finding_count === 0) {
+        storyLine = "No issues found — target passed all checks.";
+        storyClass = "story-clean";
+      } else if (scan.status === "completed" && scan.finding_count > 0) {
+        storyLine = `${scan.finding_count} finding${scan.finding_count !== 1 ? "s" : ""} detected — review recommended.`;
+        storyClass = "story-findings";
+        nextHint = `<span class="scan-next-hint">Next: Review report →</span>`;
+      } else if (scan.status === "failed") {
+        storyLine = scan.error || "Scan did not complete successfully.";
+        storyClass = "story-failed";
+      }
+
       return `
       <article class="scan${isSelected ? " scan-selected" : ""}${isActive ? ` scan-active scan-status-${scan.status}` : ""} ${priorityClass}" data-scan-detail-id="${scan.id}">
         <div class="finding-head">
@@ -890,7 +1110,12 @@ function renderScans() {
           ${scan.artifact_count ? `<span>${scan.artifact_count} artifacts</span>` : ""}
           <span>cap ${scan.max_runtime_seconds || "?"}s</span>
         </div>
-        ${scan.error ? `<p class="scan-item-error"><strong>Error:</strong> ${escapeHtml(scan.error)}</p>` : ""}
+        ${storyLine ? `<p class="scan-item-story ${storyClass}">${escapeHtml(storyLine)} ${nextHint}</p>` : ""}
+        ${scan.status === "failed" ? `
+          <div class="failed-scan-actions">
+            <button type="button" class="btn-sm secondary" data-failed-open-scan="${scan.id}">Review tool errors</button>
+          </div>
+        ` : ""}
       </article>
     `; })
     .join("");
@@ -1264,7 +1489,17 @@ function bindScanDetailClicks(root) {
   root.querySelectorAll("[data-scan-detail-id]").forEach((scanEl) => {
     scanEl.addEventListener("click", async (e) => {
       if (e.target.closest("[data-asset-jump-id]")) return;
+      if (e.target.closest("[data-failed-open-scan]")) return;
       const scanId = Number(scanEl.dataset.scanDetailId);
+      state.selectedScanId = scanId;
+      await loadScanDetail(scanId);
+      navigateTo("section-detail");
+    });
+  });
+  root.querySelectorAll("[data-failed-open-scan]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const scanId = Number(btn.dataset.failedOpenScan);
       state.selectedScanId = scanId;
       await loadScanDetail(scanId);
       navigateTo("section-detail");

@@ -27,20 +27,21 @@ Key settings in `config.json`:
 
 ## Frontend (static/app.js)
 
-- **System Status Bar**: `renderSystemStatus()` shows live status summary (scans running, failed, findings detected) with color-coded indicator dot above metrics.
-- **Attention Panel**: `renderAttentionPanel()` surfaces top 5 items needing action (failed scans, unverified assets, scans with findings) as clickable items that navigate to relevant sections.
-- **Scan Priority Cues**: Scan cards show priority tags ("review", "clean", "failed") with left-border color accents derived from scan status and finding count.
-- **Risk Framing**: Scan detail header includes a one-line risk summary ("No issues detected", "New issues introduced since last scan", "All recurring — no new risk").
-- **Collapsible Findings**: Low/info severity groups collapse by default when high-impact findings exist (>8 total findings with critical/high present). Click-to-expand with arrow indicator.
-- **Instructive Empty States**: All empty states guide the user on what to do next instead of passive "nothing here" messages.
-- **Action Hints**: Flash messages after asset creation suggest verification; after verification suggest scanning; scan queue navigates to findings section.
-- **Scan form**: Structured pre-submission summary shows asset, scanner, mode, policy, auth profile, and eligibility (Ready/Blocked) before submit. Submit disabled when ineligible. `updateScannerNote()` re-evaluates on asset/scanner/mode changes.
-- **Scan polling**: `startScanPoll(scanId)` polls `/api/scans/{id}` every 3s for queued/running scans. Stops on terminal state, scan switch, or error. `stopScanPoll()` called in `loadScanDetail()` before loading any scan to prevent leaked timers.
-- **In-progress banner**: `renderScanDetail()` shows a pulsing progress banner for queued/running scans.
-- **Scan list**: Shows scan IDs, selected scan outline, active border accent, and priority tags.
+- **System Status Bar**: `renderSystemStatus()` shows live status summary with color-coded indicator dot above metrics.
+- **Next Best Action**: `renderNextBestAction()` shows a single recommended next step (failed scans → no assets → unverified assets → no scans → unreviewed findings). Disappears when nothing actionable.
+- **Attention Panel**: `renderAttentionPanel()` — verb-pill + description layout ("FIX FAILED SCAN", "VERIFY ASSET", "REVIEW FINDINGS") for top 5 items. Shows "All systems clear" state when empty.
+- **Activity Timeline**: `renderActivityTimeline()` shows last 8 events from scan history (queued/started/completed/failed), clickable to navigate to scan detail.
+- **Scan Priority Cues**: Scan cards show priority tags ("review", "clean", "failed") with left-border color accents.
+- **Scan Story Lines**: Each scan card shows a human-readable summary ("No issues found", "N findings detected — review recommended", or the error text for failed scans). Important scans show "Next: Review report →" hint.
+- **Failed Scan UX**: Failed scan cards show the actual error text and a "Review tool errors" action button (with `stopPropagation` to prevent double-trigger).
+- **Asset Workflow Track**: Each asset row shows inline progress steps (Registered › Verified › Scanned › Reviewed) with green/muted styling.
+- **Risk Framing**: Scan detail header includes a one-line risk summary per comparison status.
+- **Collapsible Findings**: Low/info groups auto-collapse when high-impact findings present (>8 total findings with critical/high).
+- **Scan form**: Structured pre-submission summary shows asset, scanner, mode, policy, auth profile, and eligibility (Ready/Blocked). Submit disabled when ineligible.
+- **Scan polling**: `startScanPoll(scanId)` polls every 3s for queued/running scans. Guards with `_scanPollId` to prevent leaks.
 - **Auth profiles**: Attachment gated on `asset.verification_status === "verified"`.
-- **Comparison**: 2×2 grid (New/Recurring/Resolved/Not Rechecked), handles legacy_scan, baseline_required, and comparable states.
-- **Findings**: Grouped by severity (critical→info) with observation_state badges. Low-severity groups auto-collapse when high-impact findings are present.
+- **Comparison**: 2×2 grid (New/Recurring/Resolved/Not Rechecked), handles legacy_scan, baseline_required, comparable states.
+- **Findings**: Grouped by severity (critical→info) with observation_state badges.
 
 ## Notes
 

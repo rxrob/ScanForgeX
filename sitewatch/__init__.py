@@ -1,0 +1,2 @@
+"""SiteWatch package."""
+

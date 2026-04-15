@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SiteWatch</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero">
+        <div>
+          <p class="eyebrow">Authorized Security Assessment Workspace</p>
+          <h1>Register assets, verify ownership, and queue scans with guardrails.</h1>
+          <p class="lede">
+            SiteWatch is a local platform for your own assets. It includes a built-in passive
+            scanner, queued runs for Nuclei and testssl.sh, OWASP ZAP report ingestion, and
+            verification checks before deeper scan modes unlock.
+          </p>
+        </div>
+        <div class="hero-panel">
+          <h2>Guardrails</h2>
+          <ul>
+            <li>Only scan domains in your allowlist.</li>
+            <li>Register the root scope before deeper scans.</li>
+            <li>Passive checks can start early, but quick and full modes require verification.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="cards" id="summary-cards">
+        <article class="card metric">
+          <span>Assets</span>
+          <strong id="metric-assets">0</strong>
+        </article>
+        <article class="card metric">
+          <span>Scans</span>
+          <strong id="metric-scans">0</strong>
+        </article>
+        <article class="card metric">
+          <span>Findings</span>
+          <strong id="metric-findings">0</strong>
+        </article>
+        <article class="card metric severity-card">
+          <span>Critical / High / Medium / Low</span>
+          <strong id="metric-severity">0 / 0 / 0 / 0</strong>
+        </article>
+      </section>
+
+      <section class="grid">
+        <article class="card">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">Register Asset</p>
+              <h2>Add a hostname you are authorized to assess</h2>
+            </div>
+          </header>
+          <form id="asset-form" class="stack">
+            <label>
+              <span>Name</span>
+              <input name="name" placeholder="Customer Portal" required />
+            </label>
+            <label>
+              <span>Root Domain / Hostname</span>
+              <input name="root_hostname" placeholder="app.example.com" required />
+            </label>
+            <label>
+              <span>Asset Type</span>
+              <select name="asset_type" required>
+                <option value="website">Website</option>
+                <option value="api">API</option>
+                <option value="admin">Admin</option>
+                <option value="marketing">Marketing</option>
+              </select>
+            </label>
+            <label>
+              <span>Environment</span>
+              <select name="environment" required>
+                <option value="production">Production</option>
+                <option value="staging">Staging</option>
+                <option value="development">Development</option>
+                <option value="validation">Validation</option>
+              </select>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" name="allow_subdomains" />
+              <span>Allow verified subdomains within this asset scope.</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" name="authorized" required />
+              <span>I own this asset or I have explicit written authorization to assess it.</span>
+            </label>
+            <button type="submit">Create Asset</button>
+          </form>
+        </article>
+
+        <article class="card">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">Authorized Scan</p>
+              <h2>Queue a security assessment</h2>
+            </div>
+          </header>
+          <form id="scan-form" class="stack">
+            <label>
+              <span>Asset</span>
+              <select id="scan-asset-id" required></select>
+            </label>
+            <label>
+              <span>Scanner</span>
+              <select id="scan-scanner" required></select>
+            </label>
+            <label>
+              <span>Mode</span>
+              <select id="scan-mode" required>
+                <option value="quick">Quick</option>
+                <option value="full">Full</option>
+              </select>
+            </label>
+            <label>
+              <span>Security Assessment Note</span>
+              <textarea
+                id="scan-reason"
+                rows="3"
+                placeholder="Why are we running this authorized scan?"
+              ></textarea>
+            </label>
+            <p id="scan-scanner-note" class="small-note">
+              Select an asset and scanner. Unavailable tools stay visible so you can tell what still needs to be installed.
+            </p>
+            <button type="submit">Queue Authorized Scan</button>
+          </form>
+          <div id="scanner-catalog" class="stack scanner-catalog"></div>
+          <div class="test-target-panel">
+            <p class="eyebrow">Safe Validation</p>
+            <h3>Run an authorized validation check</h3>
+            <p id="test-target-note" class="small-note"></p>
+            <div id="test-target-actions" class="button-row"></div>
+          </div>
+        </article>
+      </section>
+
+      <section class="grid">
+        <article class="card">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">Assets</p>
+              <h2>Inventory and verification state</h2>
+            </div>
+            <p class="small-note">Select any row to open asset detail and verification instructions.</p>
+          </header>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Asset</th>
+                  <th>Scope</th>
+                  <th>Verification</th>
+                  <th>Latest Scan</th>
+                  <th>Scanner</th>
+                  <th>Findings</th>
+                </tr>
+              </thead>
+              <tbody id="assets-table"></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="card">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">Asset Detail</p>
+              <h2>Verified Asset and scope controls</h2>
+            </div>
+          </header>
+          <div id="asset-detail" class="stack">
+            <p class="empty">Select an asset to review verification status and launch scans.</p>
+          </div>
+        </article>
+      </section>
+
+      <section class="card">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">OWASP ZAP</p>
+            <h2>Import a JSON report</h2>
+          </div>
+        </header>
+        <form id="zap-form" class="stack">
+          <label>
+            <span>Asset</span>
+            <select id="zap-asset-id" required></select>
+          </label>
+          <label>
+            <span>Load a report file</span>
+            <input id="zap-file" type="file" accept=".json,application/json" />
+          </label>
+          <label>
+            <span>Or paste report JSON</span>
+            <textarea
+              id="zap-json"
+              rows="8"
+              placeholder='{"site":[{"@name":"https://example.com","alerts":[...]}]}'
+            ></textarea>
+          </label>
+          <button type="submit">Import ZAP Findings</button>
+        </form>
+      </section>
+
+      <section class="grid">
+        <article class="card">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">Search Findings</p>
+              <h2>Filter by asset, severity, or keyword</h2>
+            </div>
+          </header>
+          <form id="finding-filters" class="filters">
+            <select id="filter-asset">
+              <option value="">All assets</option>
+            </select>
+            <select id="filter-severity">
+              <option value="">All severities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+              <option value="info">Info</option>
+            </select>
+            <input id="filter-query" placeholder="search title, URL, or description" />
+            <button type="submit">Apply</button>
+          </form>
+          <div id="findings-list" class="stack findings-list"></div>
+        </article>
+
+        <article class="card">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">Authorized Scans</p>
+              <h2>Security assessment status and history</h2>
+            </div>
+          </header>
+          <div id="scans-list" class="stack"></div>
+        </article>
+      </section>
+
+      <section class="card">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Remediation Report</p>
+            <h2>Security assessment findings, outputs, and exports</h2>
+          </div>
+        </header>
+        <div id="scan-detail" class="stack">
+          <p class="empty">Select a scan to inspect the raw output and normalized results.</p>
+        </div>
+      </section>
+
+      <p id="flash" class="flash" aria-live="polite"></p>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

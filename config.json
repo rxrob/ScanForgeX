@@ -1,0 +1,74 @@
+{
+  "app_name": "SiteWatch",
+  "host": "0.0.0.0",
+  "port": 5000,
+  "database_path": "sitewatch.db",
+  "log_path": "sitewatch.log",
+  "allowlist_hosts": [
+    "localhost",
+    "127.0.0.1",
+    "example.com"
+  ],
+  "test_target_url": "https://example.com",
+  "scan": {
+    "max_pages": 8,
+    "timeout_seconds": 10,
+    "passive_max_runtime_seconds": 90,
+    "user_agent": "SiteWatch/0.1 (+authorized-security-assessment)"
+  },
+  "queue": {
+    "max_concurrent_scans": 1,
+    "max_queued_scans": 4,
+    "per_asset_cooldown_seconds": 15,
+    "per_asset_window_seconds": 600,
+    "per_asset_max_submissions": 4,
+    "per_user_window_seconds": 600,
+    "per_user_max_submissions": 10,
+    "queued_scan_ttl_seconds": 900,
+    "running_scan_grace_seconds": 20,
+    "watchdog_interval_seconds": 10
+  },
+  "scan_policies": {
+    "passive": {
+      "require_verified": false,
+      "max_runtime_seconds": 90
+    },
+    "quick": {
+      "require_verified": true,
+      "max_runtime_seconds": 300
+    },
+    "full": {
+      "require_verified": true,
+      "max_runtime_seconds": 600
+    }
+  },
+  "scanner_tools": {
+    "nuclei_path": "nuclei",
+    "testssl_path": "tools/testssl.sh/testssl.sh",
+    "nuclei_timeout_seconds": 300,
+    "nuclei_full_timeout_seconds": 480,
+    "testssl_timeout_seconds": 300,
+    "testssl_full_timeout_seconds": 600,
+    "nuclei_templates": [
+      "ssl/deprecated-tls.yaml",
+      "ssl/detect-ssl-issuer.yaml",
+      "ssl/insecure-cipher-suite-detect.yaml",
+      "ssl/tls-version.yaml",
+      "ssl/weak-cipher-suites.yaml",
+      "http/misconfiguration/http-missing-security-headers.yaml",
+      "http/misconfiguration/https-to-http-redirect.yaml"
+    ],
+    "nuclei_full_templates": [
+      "ssl/expired-ssl.yaml",
+      "ssl/mismatched-ssl-certificate.yaml",
+      "ssl/revoked-ssl-certificate.yaml",
+      "ssl/self-signed-ssl.yaml",
+      "ssl/ssl-dns-names.yaml",
+      "ssl/untrusted-root-certificate.yaml",
+      "ssl/wildcard-tls.yaml"
+    ],
+    "nuclei_rate_limit": 10,
+    "nuclei_concurrency": 4,
+    "nuclei_bulk_size": 1
+  }
+}

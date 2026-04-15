@@ -1,0 +1,1884 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from dataclasses import asdict, is_dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+from sitewatch.auth_profiles import (
+    auth_profile_public_view,
+    auth_profile_storage_view,
+    auth_profile_summary,
+    auth_profile_requires_secret_storage,
+    protect_auth_profile_settings,
+    reveal_auth_profile_settings,
+)
+from sitewatch.scanners.models import (
+    CONTRACT_VERSION,
+    LEGACY_SCAN_CONTRACT_VERSION,
+    is_current_scan_contract_version,
+    normalize_confidence,
+    normalize_finding,
+    normalize_scan_contract_version,
+)
+
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+
+CREATE TABLE IF NOT EXISTS assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    base_url TEXT NOT NULL UNIQUE,
+    host TEXT NOT NULL,
+    root_hostname TEXT NOT NULL DEFAULT '',
+    allow_subdomains INTEGER NOT NULL DEFAULT 0,
+    asset_type TEXT NOT NULL DEFAULT 'website',
+    environment TEXT NOT NULL DEFAULT 'production',
+    authorization_note TEXT NOT NULL,
+    verification_token TEXT NOT NULL DEFAULT '',
+    verification_status TEXT NOT NULL DEFAULT 'unverified',
+    verification_method TEXT NOT NULL DEFAULT '',
+    verification_checked_at TEXT,
+    verification_error TEXT NOT NULL DEFAULT '',
+    verified_at TEXT,
+    auth_profile_id INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    profile_type TEXT NOT NULL,
+    settings_json TEXT NOT NULL DEFAULT '{}',
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    settings_encrypted INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL,
+    scanner TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'quick',
+    user_id TEXT NOT NULL DEFAULT 'local-operator',
+    requester_ip TEXT NOT NULL DEFAULT '',
+    requester_user_agent TEXT NOT NULL DEFAULT '',
+    scan_reason TEXT NOT NULL DEFAULT '',
+    auth_profile_id INTEGER,
+    status TEXT NOT NULL,
+    contract_version TEXT NOT NULL DEFAULT '',
+    requested_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT,
+    max_runtime_seconds INTEGER NOT NULL DEFAULT 300,
+    error TEXT,
+    FOREIGN KEY (asset_id) REFERENCES assets(id)
+);
+
+CREATE TABLE IF NOT EXISTS pages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    status_code INTEGER,
+    content_type TEXT,
+    title TEXT,
+    headers_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (scan_id) REFERENCES scans(id)
+);
+
+CREATE TABLE IF NOT EXISTS findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id INTEGER NOT NULL,
+    asset_id INTEGER NOT NULL,
+    rule_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    status TEXT NOT NULL,
+    url TEXT NOT NULL,
+    description TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    recommendation TEXT NOT NULL,
+    source TEXT NOT NULL,
+    scanner TEXT NOT NULL DEFAULT 'builtin-passive',
+    category TEXT NOT NULL DEFAULT '',
+    confidence TEXT NOT NULL DEFAULT 'medium',
+    fingerprint TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (scan_id) REFERENCES scans(id),
+    FOREIGN KEY (asset_id) REFERENCES assets(id)
+);
+
+CREATE TABLE IF NOT EXISTS scan_artifacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id INTEGER NOT NULL,
+    scanner TEXT NOT NULL,
+    artifact_type TEXT NOT NULL,
+    label TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    body TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (scan_id) REFERENCES scans(id)
+);
+
+CREATE TABLE IF NOT EXISTS scan_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    message TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (scan_id) REFERENCES scans(id)
+);
+"""
+
+SEVERITY_ORDER = {
+    "critical": 0,
+    "high": 1,
+    "medium": 2,
+    "low": 3,
+    "info": 4,
+}
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def parse_utc(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    return datetime.fromisoformat(value)
+
+
+class Database:
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._lock = threading.Lock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextmanager
+    def _connect(self) -> Iterable[sqlite3.Connection]:
+        connection = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+        connection.row_factory = sqlite3.Row
+        try:
+            yield connection
+        finally:
+            connection.close()
+
+    def _init_schema(self) -> None:
+        with self._lock, self._connect() as connection:
+            connection.executescript(SCHEMA)
+            self._ensure_column(connection, "assets", "root_hostname", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "assets", "allow_subdomains", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(connection, "assets", "asset_type", "TEXT NOT NULL DEFAULT 'website'")
+            self._ensure_column(connection, "assets", "environment", "TEXT NOT NULL DEFAULT 'production'")
+            self._ensure_column(connection, "assets", "verification_token", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "assets", "verification_status", "TEXT NOT NULL DEFAULT 'unverified'")
+            self._ensure_column(connection, "assets", "verification_method", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "assets", "verification_checked_at", "TEXT")
+            self._ensure_column(connection, "assets", "verification_error", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "assets", "verified_at", "TEXT")
+            self._ensure_column(connection, "assets", "auth_profile_id", "INTEGER")
+            self._ensure_column(connection, "auth_profiles", "summary_json", "TEXT NOT NULL DEFAULT '{}'")
+            self._ensure_column(connection, "auth_profiles", "settings_encrypted", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(connection, "scans", "target", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "scans", "mode", "TEXT NOT NULL DEFAULT 'quick'")
+            self._ensure_column(connection, "scans", "user_id", "TEXT NOT NULL DEFAULT 'local-operator'")
+            self._ensure_column(connection, "scans", "requester_ip", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "scans", "requester_user_agent", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "scans", "scan_reason", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "scans", "auth_profile_id", "INTEGER")
+            self._ensure_column(connection, "scans", "contract_version", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "scans", "max_runtime_seconds", "INTEGER NOT NULL DEFAULT 300")
+            self._ensure_column(connection, "findings", "scanner", "TEXT NOT NULL DEFAULT 'builtin-passive'")
+            self._ensure_column(connection, "findings", "category", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "confidence", "TEXT NOT NULL DEFAULT 'medium'")
+            self._ensure_column(connection, "findings", "fingerprint", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "metadata_json", "TEXT NOT NULL DEFAULT '{}'")
+            connection.execute("UPDATE assets SET root_hostname = host WHERE root_hostname = ''")
+            connection.execute("UPDATE assets SET allow_subdomains = 0 WHERE allow_subdomains IS NULL")
+            connection.execute("UPDATE assets SET asset_type = 'website' WHERE asset_type = ''")
+            connection.execute("UPDATE assets SET environment = 'production' WHERE environment = ''")
+            connection.execute("UPDATE assets SET verification_status = 'unverified' WHERE verification_status = ''")
+            connection.execute("UPDATE assets SET verification_token = lower(hex(randomblob(16))) WHERE verification_token = ''")
+            connection.execute(
+                """
+                UPDATE scans
+                SET contract_version = ?
+                WHERE contract_version = ''
+                  AND status IN ('queued', 'running')
+                """,
+                (CONTRACT_VERSION,),
+            )
+            connection.execute("UPDATE findings SET confidence = 'medium' WHERE confidence = ''")
+            connection.execute(
+                """
+                UPDATE findings
+                SET fingerprint = lower(hex(randomblob(12)))
+                WHERE fingerprint = ''
+                """
+            )
+            connection.execute(
+                """
+                UPDATE scans
+                SET target = (
+                    SELECT a.base_url
+                    FROM assets AS a
+                    WHERE a.id = scans.asset_id
+                )
+                WHERE target = ''
+                """
+            )
+            connection.execute("UPDATE scans SET user_id = 'local-operator' WHERE user_id = ''")
+            connection.execute(
+                "UPDATE scans SET scan_reason = 'Requested from the SiteWatch interface.' WHERE scan_reason = ''"
+            )
+            self._migrate_auth_profiles(connection)
+            connection.commit()
+
+    def create_asset(
+        self,
+        name: str,
+        base_url: str,
+        host: str,
+        authorization_note: str,
+        *,
+        root_hostname: str | None = None,
+        allow_subdomains: bool = False,
+        asset_type: str = "website",
+        environment: str = "production",
+        verification_token: str = "",
+        verification_status: str = "unverified",
+        verification_method: str = "",
+        verification_checked_at: str | None = None,
+        verification_error: str = "",
+        verified_at: str | None = None,
+        auth_profile_id: int | None = None,
+    ) -> dict[str, Any]:
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO assets (
+                    name,
+                    base_url,
+                    host,
+                    root_hostname,
+                    allow_subdomains,
+                    asset_type,
+                    environment,
+                    authorization_note,
+                    verification_token,
+                    verification_status,
+                    verification_method,
+                    verification_checked_at,
+                    verification_error,
+                    verified_at,
+                    auth_profile_id,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    name,
+                    base_url,
+                    host,
+                    root_hostname or host,
+                    1 if allow_subdomains else 0,
+                    asset_type or "website",
+                    environment or "production",
+                    authorization_note,
+                    verification_token,
+                    verification_status or "unverified",
+                    verification_method,
+                    verification_checked_at,
+                    verification_error,
+                    verified_at,
+                    auth_profile_id,
+                    utc_now(),
+                ),
+            )
+            connection.commit()
+            return self.get_asset(cursor.lastrowid)
+
+    def get_asset(self, asset_id: int) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+            return dict(row) if row else None
+
+    def get_asset_by_base_url(self, base_url: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM assets WHERE base_url = ?",
+                (base_url,),
+            ).fetchone()
+            return self._normalize_scan_row(dict(row)) if row else None
+
+    def create_auth_profile(
+        self,
+        name: str,
+        profile_type: str,
+        settings: dict[str, Any],
+    ) -> dict[str, Any]:
+        now = utc_now()
+        stored_settings, settings_encrypted, summary = protect_auth_profile_settings(profile_type, settings)
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO auth_profiles (
+                    name,
+                    profile_type,
+                    settings_json,
+                    summary_json,
+                    settings_encrypted,
+                    created_at,
+                    updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    name,
+                    profile_type,
+                    json.dumps(stored_settings, sort_keys=True),
+                    json.dumps(summary, sort_keys=True),
+                    1 if settings_encrypted else 0,
+                    now,
+                    now,
+                ),
+            )
+            connection.commit()
+        return self.get_auth_profile(int(cursor.lastrowid), include_secrets=True) or {}
+
+    def get_auth_profile(self, profile_id: int, *, include_secrets: bool = False) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM auth_profiles WHERE id = ?",
+                (profile_id,),
+            ).fetchone()
+            if not row:
+                return None
+        profile = self._auth_profile_row(row, include_secrets=include_secrets)
+        if include_secrets:
+            return profile
+        return auth_profile_public_view(profile)
+
+    def list_auth_profiles(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM auth_profiles
+                ORDER BY id DESC
+                """
+            ).fetchall()
+        return [auth_profile_public_view(self._auth_profile_row(row, include_secrets=False)) for row in rows]
+
+    def assign_auth_profile_to_asset(self, asset_id: int, auth_profile_id: int | None) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE assets
+                SET auth_profile_id = ?
+                WHERE id = ?
+                """,
+                (auth_profile_id, asset_id),
+            )
+            connection.commit()
+        return self.get_asset(asset_id)
+
+    def list_assets(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    a.*,
+                    (
+                        SELECT s.status
+                        FROM scans AS s
+                        WHERE s.asset_id = a.id
+                        ORDER BY s.id DESC
+                        LIMIT 1
+                    ) AS latest_scan_status,
+                    (
+                        SELECT s.requested_at
+                        FROM scans AS s
+                        WHERE s.asset_id = a.id
+                        ORDER BY s.id DESC
+                        LIMIT 1
+                    ) AS latest_scan_requested_at,
+                    (
+                        SELECT s.scanner
+                        FROM scans AS s
+                        WHERE s.asset_id = a.id
+                        ORDER BY s.id DESC
+                        LIMIT 1
+                    ) AS latest_scan_scanner,
+                    (
+                        SELECT s.mode
+                        FROM scans AS s
+                        WHERE s.asset_id = a.id
+                        ORDER BY s.id DESC
+                        LIMIT 1
+                    ) AS latest_scan_mode,
+                    (
+                        SELECT COUNT(*)
+                        FROM findings AS f
+                        WHERE f.asset_id = a.id
+                    ) AS finding_count
+                FROM assets AS a
+                ORDER BY a.created_at DESC
+                """
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_asset_detail(self, asset_id: int) -> dict[str, Any] | None:
+        asset = self.get_asset(asset_id)
+        if not asset:
+            return None
+        if asset.get("auth_profile_id"):
+            asset["auth_profile"] = self.get_auth_profile(int(asset["auth_profile_id"]))
+        with self._connect() as connection:
+            asset["finding_count"] = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM findings WHERE asset_id = ?",
+                    (asset_id,),
+                ).fetchone()[0]
+            )
+        asset["recent_scans"] = self.list_asset_scan_history(asset_id)
+        asset["scan_count"] = len(asset["recent_scans"])
+        latest_scan = asset["recent_scans"][0] if asset["recent_scans"] else None
+        asset["latest_scan_status"] = latest_scan.get("status") if latest_scan else None
+        asset["latest_scan_requested_at"] = latest_scan.get("requested_at") if latest_scan else None
+        asset["latest_scan_scanner"] = latest_scan.get("scanner") if latest_scan else None
+        asset["latest_scan_mode"] = latest_scan.get("mode") if latest_scan else None
+        asset["comparison"] = self._build_asset_comparison_summary(asset)
+        return asset
+
+    def update_asset_verification(
+        self,
+        asset_id: int,
+        *,
+        status: str,
+        method: str,
+        checked_at: str,
+        error: str = "",
+        verified_at: str | None = None,
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE assets
+                SET verification_status = ?,
+                    verification_method = ?,
+                    verification_checked_at = ?,
+                    verification_error = ?,
+                    verified_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    method,
+                    checked_at,
+                    error,
+                    (verified_at or checked_at) if status == "verified" else None,
+                    asset_id,
+                ),
+            )
+            connection.commit()
+        return self.get_asset(asset_id)
+
+    def create_scan(
+        self,
+        asset_id: int,
+        scanner: str,
+        *,
+        target: str = "",
+        mode: str = "quick",
+        user_id: str = "local-operator",
+        requester_ip: str = "",
+        requester_user_agent: str = "",
+        scan_reason: str = "",
+        auth_profile_id: int | None = None,
+        max_runtime_seconds: int = 300,
+    ) -> dict[str, Any]:
+        scan: dict[str, Any] | None = None
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO scans (
+                    asset_id,
+                    scanner,
+                    target,
+                    mode,
+                    user_id,
+                    requester_ip,
+                    requester_user_agent,
+                    scan_reason,
+                    auth_profile_id,
+                    status,
+                    contract_version,
+                    requested_at,
+                    max_runtime_seconds
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
+                """,
+                (
+                    asset_id,
+                    scanner,
+                    target,
+                    mode,
+                    user_id,
+                    requester_ip,
+                    requester_user_agent,
+                    scan_reason,
+                    auth_profile_id,
+                    CONTRACT_VERSION,
+                    utc_now(),
+                    max_runtime_seconds,
+                ),
+            )
+            connection.commit()
+            scan = self.get_scan(cursor.lastrowid)
+        if scan:
+            self.add_scan_event(
+                int(scan["id"]),
+                "queued",
+                "Authorized scan queued.",
+                metadata={
+                    "target": target,
+                    "user_id": user_id,
+                    "requester_ip": requester_ip,
+                    "requester_user_agent": requester_user_agent,
+                    "scan_reason": scan_reason,
+                    "auth_profile_id": auth_profile_id,
+                },
+                created_at=scan.get("requested_at"),
+            )
+        return scan
+
+    def get_scan(self, scan_id: int) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT
+                    s.*,
+                    a.name AS asset_name,
+                    a.base_url AS asset_base_url,
+                    a.host AS asset_host,
+                    a.root_hostname AS asset_root_hostname,
+                    a.allow_subdomains AS asset_allow_subdomains,
+                    a.asset_type AS asset_type,
+                    a.environment AS asset_environment,
+                    a.auth_profile_id AS asset_auth_profile_id,
+                    a.verification_status AS asset_verification_status,
+                    a.verification_method AS asset_verification_method,
+                    a.verification_checked_at AS asset_verification_checked_at,
+                    ap.name AS auth_profile_name,
+                    ap.profile_type AS auth_profile_type,
+                    (
+                        SELECT COUNT(*)
+                        FROM findings AS f
+                        WHERE f.scan_id = s.id
+                    ) AS finding_count,
+                    (
+                        SELECT COUNT(*)
+                        FROM scan_artifacts AS sa
+                        WHERE sa.scan_id = s.id
+                    ) AS artifact_count
+                FROM scans AS s
+                JOIN assets AS a ON a.id = s.asset_id
+                LEFT JOIN auth_profiles AS ap ON ap.id = s.auth_profile_id
+                WHERE s.id = ?
+                """,
+                (scan_id,),
+            ).fetchone()
+            return self._normalize_scan_row(dict(row)) if row else None
+
+    def list_scans(self, asset_id: int | None = None) -> list[dict[str, Any]]:
+        query = """
+            SELECT
+                s.*,
+                a.name AS asset_name,
+                a.base_url AS asset_base_url,
+                a.root_hostname AS asset_root_hostname,
+                a.allow_subdomains AS asset_allow_subdomains,
+                a.environment AS asset_environment,
+                a.auth_profile_id AS asset_auth_profile_id,
+                a.verification_status AS asset_verification_status,
+                ap.name AS auth_profile_name,
+                ap.profile_type AS auth_profile_type,
+                (
+                    SELECT COUNT(*)
+                    FROM findings AS f
+                    WHERE f.scan_id = s.id
+                ) AS finding_count,
+                (
+                    SELECT COUNT(*)
+                    FROM scan_artifacts AS sa
+                    WHERE sa.scan_id = s.id
+                ) AS artifact_count
+            FROM scans AS s
+            JOIN assets AS a ON a.id = s.asset_id
+            LEFT JOIN auth_profiles AS ap ON ap.id = s.auth_profile_id
+        """
+        params: list[Any] = []
+        if asset_id is not None:
+            query += " WHERE s.asset_id = ?"
+            params.append(asset_id)
+        query += " ORDER BY s.id DESC LIMIT 50"
+
+        with self._connect() as connection:
+            rows = connection.execute(query, params).fetchall()
+            return [self._normalize_scan_row(dict(row)) for row in rows]
+
+    def list_asset_scan_history(self, asset_id: int, limit: int = 12) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    s.*,
+                    a.name AS asset_name,
+                    a.base_url AS asset_base_url,
+                    a.root_hostname AS asset_root_hostname,
+                    a.allow_subdomains AS asset_allow_subdomains,
+                    a.auth_profile_id AS asset_auth_profile_id,
+                    a.verification_status AS asset_verification_status,
+                    ap.name AS auth_profile_name,
+                    ap.profile_type AS auth_profile_type,
+                    (
+                        SELECT COUNT(*)
+                        FROM findings AS f
+                        WHERE f.scan_id = s.id
+                    ) AS finding_count,
+                    (
+                        SELECT COUNT(*)
+                        FROM scan_artifacts AS sa
+                        WHERE sa.scan_id = s.id
+                    ) AS artifact_count
+                FROM scans AS s
+                JOIN assets AS a ON a.id = s.asset_id
+                LEFT JOIN auth_profiles AS ap ON ap.id = s.auth_profile_id
+                WHERE s.asset_id = ?
+                ORDER BY s.id DESC
+                LIMIT ?
+                """,
+                (asset_id, limit),
+            ).fetchall()
+            return [self._normalize_scan_row(dict(row)) for row in rows]
+
+    def count_active_scans(self) -> int:
+        with self._connect() as connection:
+            return int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM scans WHERE status IN ('queued', 'running')"
+                ).fetchone()[0]
+            )
+
+    def has_active_scan(self, asset_id: int, scanner: str, mode: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM scans
+                WHERE asset_id = ?
+                  AND scanner = ?
+                  AND mode = ?
+                  AND status IN ('queued', 'running')
+                LIMIT 1
+                """,
+                (asset_id, scanner, mode),
+            ).fetchone()
+            return row is not None
+
+    def list_recent_scan_requests(self, asset_id: int, since: str) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM scans
+                WHERE asset_id = ?
+                  AND requested_at >= ?
+                ORDER BY requested_at DESC
+                """,
+                (asset_id, since),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def list_recent_user_scan_requests(self, user_id: str, since: str) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM scans
+                WHERE user_id = ?
+                  AND requested_at >= ?
+                ORDER BY requested_at DESC
+                """,
+                (user_id, since),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def add_scan_event(
+        self,
+        scan_id: int,
+        event_type: str,
+        message: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+        created_at: str | None = None,
+    ) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO scan_events (scan_id, event_type, message, metadata_json, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    scan_id,
+                    event_type,
+                    message,
+                    json.dumps(metadata or {}, sort_keys=True),
+                    created_at or utc_now(),
+                ),
+            )
+            connection.commit()
+
+    def get_scan_events(self, scan_id: int) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM scan_events
+                WHERE scan_id = ?
+                ORDER BY id ASC
+                """,
+                (scan_id,),
+            ).fetchall()
+            return [self._row_with_json(row, "metadata_json", output_field="metadata") for row in rows]
+
+    def mark_scan_started(self, scan_id: int) -> None:
+        with self._lock, self._connect() as connection:
+            started_at = utc_now()
+            connection.execute(
+                """
+                UPDATE scans
+                SET status = 'running', started_at = ?, error = NULL
+                WHERE id = ?
+                """,
+                (started_at, scan_id),
+            )
+            connection.commit()
+        self.add_scan_event(scan_id, "started", "Security assessment started.", created_at=started_at)
+
+    def mark_scan_completed(self, scan_id: int) -> None:
+        with self._lock, self._connect() as connection:
+            completed_at = utc_now()
+            connection.execute(
+                """
+                UPDATE scans
+                SET status = 'completed', completed_at = ?
+                WHERE id = ?
+                """,
+                (completed_at, scan_id),
+            )
+            connection.commit()
+        self.add_scan_event(scan_id, "completed", "Security assessment completed.", created_at=completed_at)
+
+    def mark_scan_failed(self, scan_id: int, error: str) -> None:
+        with self._lock, self._connect() as connection:
+            completed_at = utc_now()
+            connection.execute(
+                """
+                UPDATE scans
+                SET status = 'failed', completed_at = ?, error = ?
+                WHERE id = ?
+                """,
+                (completed_at, error, scan_id),
+            )
+            connection.commit()
+        self.add_scan_event(
+            scan_id,
+            "failed",
+            "Security assessment failed.",
+            metadata={"error": error},
+            created_at=completed_at,
+        )
+
+    def fail_incomplete_scans(self, reason: str) -> int:
+        failed_ids: list[int] = []
+        failed_at = utc_now()
+        rowcount = 0
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id FROM scans WHERE status IN ('queued', 'running')"
+            ).fetchall()
+            failed_ids = [int(row["id"]) for row in rows]
+            cursor = connection.execute(
+                """
+                UPDATE scans
+                SET status = 'failed',
+                    completed_at = ?,
+                    error = ?
+                WHERE status IN ('queued', 'running')
+                """,
+                (failed_at, reason),
+            )
+            connection.commit()
+            rowcount = cursor.rowcount
+        for scan_id in failed_ids:
+            self.add_scan_event(
+                scan_id,
+                "failed",
+                "Security assessment failed.",
+                metadata={"error": reason},
+                created_at=failed_at,
+            )
+        return rowcount
+
+    def expire_stale_scans(
+        self,
+        *,
+        queued_ttl_seconds: int,
+        running_grace_seconds: int,
+        now: datetime | None = None,
+    ) -> int:
+        current_time = now or datetime.now(timezone.utc)
+        expired_scan_ids: list[int] = []
+        failed_message = "Scan exceeded its queue/runtime limit and was failed by the watchdog."
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, status, requested_at, started_at, max_runtime_seconds
+                FROM scans
+                WHERE status IN ('queued', 'running')
+                """
+            ).fetchall()
+            for row in rows:
+                requested_at = parse_utc(row["requested_at"])
+                started_at = parse_utc(row["started_at"])
+                if row["status"] == "queued" and requested_at is not None:
+                    if (current_time - requested_at).total_seconds() > queued_ttl_seconds:
+                        expired_scan_ids.append(int(row["id"]))
+                        continue
+                if row["status"] == "running" and started_at is not None:
+                    runtime_limit = int(row["max_runtime_seconds"] or 0)
+                    if (current_time - started_at).total_seconds() > runtime_limit + running_grace_seconds:
+                        expired_scan_ids.append(int(row["id"]))
+
+            if not expired_scan_ids:
+                return 0
+
+            connection.executemany(
+                """
+                UPDATE scans
+                SET status = 'failed',
+                    completed_at = ?,
+                    error = ?
+                WHERE id = ?
+                  AND status IN ('queued', 'running')
+                """,
+                [
+                    (
+                        current_time.isoformat(),
+                        failed_message,
+                        scan_id,
+                    )
+                    for scan_id in expired_scan_ids
+                ],
+            )
+            connection.commit()
+        for scan_id in expired_scan_ids:
+            self.add_scan_event(
+                scan_id,
+                "failed",
+                "Security assessment failed.",
+                metadata={"error": failed_message},
+                created_at=current_time.isoformat(),
+            )
+        return len(expired_scan_ids)
+
+    def add_pages(self, scan_id: int, pages: list[Any]) -> None:
+        rows = []
+        for page in pages:
+            page_data = asdict(page) if is_dataclass(page) else dict(page)
+            rows.append(
+                (
+                    scan_id,
+                    page_data["url"],
+                    page_data.get("status_code"),
+                    page_data.get("content_type", ""),
+                    page_data.get("title", ""),
+                    json.dumps(page_data.get("headers", {}), sort_keys=True),
+                    utc_now(),
+                )
+            )
+
+        if not rows:
+            return
+
+        with self._lock, self._connect() as connection:
+            connection.executemany(
+                """
+                INSERT INTO pages (
+                    scan_id,
+                    url,
+                    status_code,
+                    content_type,
+                    title,
+                    headers_json,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            connection.commit()
+
+    def add_findings(self, scan_id: int, asset_id: int, findings: list[Any]) -> None:
+        rows = []
+        for finding in findings:
+            normalized = normalize_finding(asdict(finding) if is_dataclass(finding) else dict(finding), scanner="")
+            rows.append(
+                (
+                    scan_id,
+                    asset_id,
+                    normalized.rule_id,
+                    normalized.title,
+                    normalized.severity,
+                    normalized.status,
+                    normalized.url,
+                    normalized.description,
+                    normalized.evidence,
+                    normalized.recommendation,
+                    normalized.source,
+                    normalized.scanner,
+                    normalized.category,
+                    normalized.confidence,
+                    normalized.fingerprint,
+                    json.dumps(normalized.metadata, sort_keys=True),
+                    utc_now(),
+                )
+            )
+
+        if not rows:
+            return
+
+        with self._lock, self._connect() as connection:
+            connection.executemany(
+                """
+                INSERT INTO findings (
+                    scan_id,
+                    asset_id,
+                    rule_id,
+                    title,
+                    severity,
+                    status,
+                    url,
+                    description,
+                    evidence,
+                    recommendation,
+                    source,
+                    scanner,
+                    category,
+                    confidence,
+                    fingerprint,
+                    metadata_json,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            connection.commit()
+
+    def add_scan_artifacts(self, scan_id: int, artifacts: list[Any]) -> None:
+        rows = []
+        for artifact in artifacts:
+            item = asdict(artifact) if is_dataclass(artifact) else dict(artifact)
+            rows.append(
+                (
+                    scan_id,
+                    item.get("scanner", ""),
+                    item["artifact_type"],
+                    item["label"],
+                    item["content_type"],
+                    item.get("body", ""),
+                    json.dumps(item.get("metadata", {}), sort_keys=True),
+                    utc_now(),
+                )
+            )
+
+        if not rows:
+            return
+
+        with self._lock, self._connect() as connection:
+            connection.executemany(
+                """
+                INSERT INTO scan_artifacts (
+                    scan_id,
+                    scanner,
+                    artifact_type,
+                    label,
+                    content_type,
+                    body,
+                    metadata_json,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            connection.commit()
+
+    def get_scan_detail(self, scan_id: int) -> dict[str, Any] | None:
+        scan = self.get_scan(scan_id)
+        if not scan:
+            return None
+
+        asset = self.get_asset(int(scan["asset_id"]))
+        if asset:
+            scan["asset"] = asset
+            if asset.get("auth_profile_id"):
+                scan["asset"]["auth_profile"] = self.get_auth_profile(int(asset["auth_profile_id"]))
+        if scan.get("auth_profile_id"):
+            scan["auth_profile"] = self.get_auth_profile(int(scan["auth_profile_id"]))
+
+        with self._connect() as connection:
+            pages = connection.execute(
+                "SELECT * FROM pages WHERE scan_id = ? ORDER BY id ASC",
+                (scan_id,),
+            ).fetchall()
+            findings = connection.execute(
+                """
+                SELECT *
+                FROM findings
+                WHERE scan_id = ?
+                ORDER BY
+                    CASE severity
+                        WHEN 'critical' THEN 0
+                        WHEN 'high' THEN 1
+                        WHEN 'medium' THEN 2
+                        WHEN 'low' THEN 3
+                        ELSE 4
+                    END,
+                    id DESC
+                """,
+                (scan_id,),
+            ).fetchall()
+            artifacts = connection.execute(
+                """
+                SELECT *
+                FROM scan_artifacts
+                WHERE scan_id = ?
+                ORDER BY id ASC
+                """,
+                (scan_id,),
+            ).fetchall()
+
+        scan["pages"] = [self._row_with_json(page, "headers_json") for page in pages]
+        scan["findings"] = [self._normalize_finding_row(item) for item in findings]
+        scan["artifacts"] = [
+            self._row_with_json(item, "metadata_json", output_field="metadata") for item in artifacts
+        ]
+        scan["events"] = self.get_scan_events(scan_id)
+        scan["findings"] = self._annotate_current_findings(scan)
+        scan["comparison"] = self._build_scan_comparison(scan)
+        scan["timeline"] = self.list_asset_scan_history(int(scan["asset_id"]))
+        scan["summary"] = self._build_scan_summary(scan)
+        scan["display_groups"] = self._build_display_groups(scan)
+        scan["report"] = self._build_report(scan)
+        return scan
+
+    def list_findings(
+        self,
+        severity: str | None = None,
+        asset_id: int | None = None,
+        query: str | None = None,
+    ) -> list[dict[str, Any]]:
+        sql = """
+            SELECT
+                f.*,
+                a.name AS asset_name,
+                a.base_url AS asset_base_url
+            FROM findings AS f
+            JOIN assets AS a ON a.id = f.asset_id
+            WHERE 1 = 1
+        """
+        params: list[Any] = []
+        if severity:
+            sql += " AND f.severity = ?"
+            params.append(severity)
+        if asset_id is not None:
+            sql += " AND f.asset_id = ?"
+            params.append(asset_id)
+        if query:
+            term = f"%{query}%"
+            sql += """
+                AND (
+                    f.title LIKE ?
+                    OR f.description LIKE ?
+                    OR f.url LIKE ?
+                    OR a.name LIKE ?
+                    OR f.scanner LIKE ?
+                )
+            """
+            params.extend([term, term, term, term, term])
+        sql += """
+            ORDER BY
+                CASE f.severity
+                    WHEN 'critical' THEN 0
+                    WHEN 'high' THEN 1
+                    WHEN 'medium' THEN 2
+                    WHEN 'low' THEN 3
+                    ELSE 4
+                END,
+                f.id DESC
+            LIMIT 250
+        """
+
+        with self._connect() as connection:
+            rows = connection.execute(sql, params).fetchall()
+            return [self._normalize_finding_row(row) for row in rows]
+
+    def dashboard_summary(self) -> dict[str, Any]:
+        with self._connect() as connection:
+            asset_count = connection.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+            scan_count = connection.execute("SELECT COUNT(*) FROM scans").fetchone()[0]
+            finding_count = connection.execute("SELECT COUNT(*) FROM findings").fetchone()[0]
+            severity_rows = connection.execute(
+                "SELECT severity, COUNT(*) AS total FROM findings GROUP BY severity"
+            ).fetchall()
+            latest_scans = connection.execute(
+                """
+                SELECT
+                    s.*,
+                    a.name AS asset_name,
+                    a.base_url AS asset_base_url,
+                    (
+                        SELECT COUNT(*)
+                        FROM findings AS f
+                        WHERE f.scan_id = s.id
+                    ) AS finding_count
+                FROM scans AS s
+                JOIN assets AS a ON a.id = s.asset_id
+                ORDER BY s.id DESC
+                LIMIT 10
+                """
+            ).fetchall()
+
+        severity_counts = {key: 0 for key in SEVERITY_ORDER}
+        for row in severity_rows:
+            severity_counts[row["severity"]] = row["total"]
+
+        return {
+            "asset_count": asset_count,
+            "scan_count": scan_count,
+            "finding_count": finding_count,
+            "severity_counts": severity_counts,
+            "latest_scans": [self._normalize_scan_row(dict(row)) for row in latest_scans],
+        }
+
+    def _build_asset_comparison_summary(self, asset: dict[str, Any]) -> dict[str, Any]:
+        recent_scans = [self._normalize_scan_row(dict(item)) for item in asset.get("recent_scans", [])]
+        if not recent_scans:
+            return {
+                "status": "baseline_required",
+                "message": "A baseline security assessment is required before differences can be calculated.",
+                "latest_scan": None,
+            }
+        latest_scan = recent_scans[0]
+        latest_scan_view = self._comparison_scan_view(latest_scan)
+        latest_version = latest_scan.get("recorded_contract_version", LEGACY_SCAN_CONTRACT_VERSION)
+        if not is_current_scan_contract_version(latest_version):
+            if latest_scan_view:
+                latest_scan_view["comparison_status"] = "legacy_scan"
+            return {
+                "status": "legacy_scan",
+                "message": (
+                    "The latest stored security assessment predates the current normalized comparison contract."
+                ),
+                "latest_scan": latest_scan_view,
+            }
+        comparable_prior = next(
+            (
+                item
+                for item in recent_scans[1:]
+                if item.get("scanner") == latest_scan.get("scanner")
+                and item.get("mode") == latest_scan.get("mode")
+                and item.get("status") == "completed"
+                and is_current_scan_contract_version(item.get("recorded_contract_version"))
+            ),
+            None,
+        )
+        if comparable_prior:
+            if latest_scan_view:
+                latest_scan_view["comparison_status"] = "comparable"
+            return {
+                "status": "comparable",
+                "message": "The latest security assessment can be compared against a current baseline.",
+                "latest_scan": latest_scan_view,
+            }
+        if latest_scan_view:
+            latest_scan_view["comparison_status"] = "baseline_required"
+        return {
+            "status": "baseline_required",
+            "message": "Run one more post-migration security assessment to establish a safe comparison baseline.",
+            "latest_scan": latest_scan_view,
+        }
+
+    def _build_scan_comparison(self, scan: dict[str, Any]) -> dict[str, Any]:
+        comparison_scope = {
+            "asset_id": scan.get("asset_id"),
+            "scanner": scan.get("scanner"),
+            "mode": scan.get("mode", "quick"),
+        }
+        current_scan_version = scan.get("recorded_contract_version", LEGACY_SCAN_CONTRACT_VERSION)
+        with self._connect() as connection:
+            previous_scan_rows = connection.execute(
+                """
+                SELECT *
+                FROM scans
+                WHERE asset_id = ?
+                  AND scanner = ?
+                  AND mode = ?
+                  AND status = 'completed'
+                  AND id < ?
+                ORDER BY id DESC
+                LIMIT 12
+                """,
+                (scan["asset_id"], scan["scanner"], scan.get("mode", "quick"), scan["id"]),
+            ).fetchall()
+            previous_scans = [self._normalize_scan_row(dict(row)) for row in previous_scan_rows]
+            previous_scan = previous_scans[0] if previous_scans else None
+            previous_comparable_scan = next(
+                (item for item in previous_scans if is_current_scan_contract_version(item.get("recorded_contract_version"))),
+                None,
+            )
+            if not is_current_scan_contract_version(current_scan_version):
+                return {
+                    "status": "legacy_scan",
+                    "reason": (
+                        "This security assessment was recorded before the current normalized fingerprint contract "
+                        "and cannot be compared safely."
+                    ),
+                    "current_recorded_contract_version": current_scan_version,
+                    "comparison_scope": comparison_scope,
+                    "previous_scan": self._comparison_scan_view(previous_scan),
+                    "new_findings": [],
+                    "recurring_findings": [],
+                    "resolved_findings": [],
+                    "not_rechecked_findings": [],
+                    "new_count": 0,
+                    "recurring_count": 0,
+                    "resolved_count": 0,
+                    "not_rechecked_count": 0,
+                }
+            if not previous_comparable_scan:
+                reason = (
+                    "A comparable post-migration baseline is required before differences can be calculated."
+                    if previous_scan
+                    else "A baseline security assessment is required before differences can be calculated."
+                )
+                return {
+                    "status": "baseline_required",
+                    "reason": reason,
+                    "current_recorded_contract_version": current_scan_version,
+                    "comparison_scope": comparison_scope,
+                    "previous_scan": self._comparison_scan_view(previous_scan),
+                    "new_findings": [],
+                    "recurring_findings": [],
+                    "resolved_findings": [],
+                    "not_rechecked_findings": [],
+                    "new_count": 0,
+                    "recurring_count": 0,
+                    "resolved_count": 0,
+                    "not_rechecked_count": 0,
+                }
+            previous_scan_row = previous_comparable_scan
+            previous_findings_rows = connection.execute(
+                """
+                SELECT *
+                FROM findings
+                WHERE scan_id = ?
+                """,
+                (previous_scan_row["id"],),
+            ).fetchall()
+
+            previous_findings = [self._normalize_finding_row(item) for item in previous_findings_rows]
+
+            if scan.get("status") != "completed":
+                not_rechecked = self._annotate_historical_findings(
+                    connection,
+                    scan,
+                    previous_findings,
+                    state="not_rechecked",
+                    up_to_scan_id=int(previous_scan_row["id"]),
+                )
+                return {
+                    "status": "comparable",
+                    "reason": "",
+                    "current_recorded_contract_version": current_scan_version,
+                    "comparison_scope": comparison_scope,
+                    "previous_scan": self._comparison_scan_view(previous_scan_row),
+                    "new_findings": [],
+                    "recurring_findings": [],
+                    "resolved_findings": [],
+                    "not_rechecked_findings": not_rechecked,
+                    "new_count": 0,
+                    "recurring_count": 0,
+                    "resolved_count": 0,
+                    "not_rechecked_count": len(not_rechecked),
+                }
+
+            current_findings = list(scan.get("findings", []))
+            previous_by_key = {self._finding_fingerprint(item): item for item in previous_findings}
+            current_by_key = {self._finding_fingerprint(item): item for item in current_findings}
+
+            new_findings = [current_by_key[key] for key in current_by_key.keys() - previous_by_key.keys()]
+            recurring_findings = [current_by_key[key] for key in current_by_key.keys() & previous_by_key.keys()]
+            resolved_findings = self._annotate_historical_findings(
+                connection,
+                scan,
+                [previous_by_key[key] for key in previous_by_key.keys() - current_by_key.keys()],
+                state="resolved",
+                up_to_scan_id=int(previous_scan_row["id"]),
+            )
+        new_findings.sort(key=lambda item: (SEVERITY_ORDER.get(item["severity"], 99), item["title"]))
+        recurring_findings.sort(key=lambda item: (SEVERITY_ORDER.get(item["severity"], 99), item["title"]))
+        resolved_findings.sort(key=lambda item: (SEVERITY_ORDER.get(item["severity"], 99), item["title"]))
+
+        return {
+            "status": "comparable",
+            "reason": "",
+            "current_recorded_contract_version": current_scan_version,
+            "comparison_scope": comparison_scope,
+            "previous_scan": self._comparison_scan_view(previous_scan_row),
+            "new_findings": new_findings,
+            "recurring_findings": recurring_findings,
+            "resolved_findings": resolved_findings,
+            "not_rechecked_findings": [],
+            "new_count": len(new_findings),
+            "recurring_count": len(recurring_findings),
+            "resolved_count": len(resolved_findings),
+            "not_rechecked_count": 0,
+        }
+
+    def _build_scan_summary(self, scan: dict[str, Any]) -> dict[str, Any]:
+        severity_counts = {key: 0 for key in SEVERITY_ORDER}
+        for finding in scan.get("findings", []):
+            severity = str(finding.get("severity", "info"))
+            severity_counts[severity] = severity_counts.get(severity, 0) + 1
+
+        confirmed_count = sum(
+            1 for finding in scan.get("findings", []) if str(finding.get("severity")) != "info"
+        )
+        informational_count = sum(
+            1 for finding in scan.get("findings", []) if str(finding.get("severity")) == "info"
+        )
+        error_artifacts = [
+            artifact
+            for artifact in scan.get("artifacts", [])
+            if self._is_tool_error_artifact(artifact, str(scan.get("status", "")))
+        ]
+        raw_artifacts = [
+            artifact
+            for artifact in scan.get("artifacts", [])
+            if self._is_raw_artifact(artifact)
+        ]
+        duration_ms = self._scan_duration_ms(scan)
+
+        return {
+            "severity_counts": severity_counts,
+            "confirmed_count": confirmed_count,
+            "informational_count": informational_count,
+            "artifact_count": len(scan.get("artifacts", [])),
+            "tool_error_count": len(error_artifacts) or (1 if scan.get("error") else 0),
+            "tool_output_count": max(0, len(scan.get("artifacts", [])) - len(error_artifacts) - len(raw_artifacts)),
+            "raw_artifact_count": len(raw_artifacts),
+            "duration_ms": duration_ms,
+            "mode": scan.get("mode", "quick"),
+            "max_runtime_seconds": scan.get("max_runtime_seconds", 0),
+        }
+
+    def _build_display_groups(self, scan: dict[str, Any]) -> dict[str, Any]:
+        findings = list(scan.get("findings", []))
+        artifacts = list(scan.get("artifacts", []))
+        confirmed_findings = [
+            finding for finding in findings if str(finding.get("severity", "info")) != "info"
+        ]
+        informational_findings = [
+            finding for finding in findings if str(finding.get("severity", "info")) == "info"
+        ]
+        confirmed_findings.sort(
+            key=lambda item: (SEVERITY_ORDER.get(str(item.get("severity", "info")), 99), item.get("title", ""))
+        )
+        informational_findings.sort(key=lambda item: item.get("title", ""))
+        tool_outputs = [
+            artifact
+            for artifact in artifacts
+            if not self._is_tool_error_artifact(artifact, str(scan.get("status", "")))
+            and not self._is_raw_artifact(artifact)
+        ]
+        raw_artifacts = [
+            artifact
+            for artifact in artifacts
+            if self._is_raw_artifact(artifact)
+        ]
+        tool_errors = []
+        has_structured_error_artifact = any(
+            artifact.get("artifact_type") == "error-details" for artifact in artifacts
+        )
+        if scan.get("error") and not has_structured_error_artifact:
+            tool_errors.append(
+                {
+                    "code": "scan_failed",
+                    "category": "scanner",
+                    "phase": "execution",
+                    "retryable": False,
+                    "message": str(scan["error"]),
+                    "label": "scan-error",
+                    "artifact_type": "scan-error",
+                    "content_type": "text/plain",
+                    "body": str(scan["error"]),
+                    "metadata": {},
+                    "created_at": scan.get("completed_at") or scan.get("started_at") or scan.get("requested_at"),
+                }
+            )
+        tool_errors.extend(
+            self._tool_error_view(artifact)
+            for artifact in artifacts
+            if self._is_tool_error_artifact(artifact, str(scan.get("status", "")))
+        )
+        return {
+            "confirmed_findings": confirmed_findings,
+            "informational_findings": informational_findings,
+            "tool_outputs": tool_outputs,
+            "tool_errors": tool_errors,
+            "raw_artifacts": raw_artifacts,
+        }
+
+    def _build_report(self, scan: dict[str, Any]) -> dict[str, Any]:
+        groups = scan.get("display_groups") or self._build_display_groups(scan)
+        summary = scan.get("summary") or self._build_scan_summary(scan)
+        remediation = self._build_remediation(scan)
+        asset = scan.get("asset") or {}
+        scan_auth_profile = scan.get("auth_profile")
+        if scan_auth_profile and "summary" not in scan_auth_profile:
+            scan_auth_profile = auth_profile_public_view(scan_auth_profile)
+        asset_auth_profile = asset.get("auth_profile") or scan_auth_profile
+        if asset_auth_profile and "summary" not in asset_auth_profile:
+            asset_auth_profile = auth_profile_public_view(asset_auth_profile)
+        policy_name = self._policy_name_for_scan(
+            str(scan.get("scanner") or ""),
+            str(scan.get("mode") or "quick"),
+        )
+        metadata = {
+            "contract_version": CONTRACT_VERSION,
+            "recorded_contract_version": scan.get("recorded_contract_version", LEGACY_SCAN_CONTRACT_VERSION),
+            "scan_id": scan.get("id"),
+            "scanner": scan.get("scanner"),
+            "mode": scan.get("mode", "quick"),
+            "policy_name": policy_name,
+            "status": scan.get("status"),
+            "comparison_status": (scan.get("comparison") or {}).get("status", "baseline_required"),
+            "target": scan.get("target") or scan.get("asset_base_url"),
+            "requested_at": scan.get("requested_at"),
+            "started_at": scan.get("started_at"),
+            "completed_at": scan.get("completed_at"),
+            "max_runtime_seconds": scan.get("max_runtime_seconds"),
+            "scan_reason": scan.get("scan_reason", ""),
+            "requester": {
+                "user_id": scan.get("user_id", "local-operator"),
+                "requester_ip": scan.get("requester_ip", ""),
+                "user_agent": scan.get("requester_user_agent", ""),
+            },
+            "auth_profile": scan_auth_profile,
+            "asset": {
+                "id": asset.get("id", scan.get("asset_id")),
+                "name": asset.get("name", scan.get("asset_name")),
+                "base_url": asset.get("base_url", scan.get("asset_base_url")),
+                "host": asset.get("host", scan.get("asset_host")),
+                "scope_hostname": asset.get("root_hostname", scan.get("asset_root_hostname")),
+                "allow_subdomains": bool(asset.get("allow_subdomains", 0)),
+                "asset_type": asset.get("asset_type", scan.get("asset_type")),
+                "environment": asset.get("environment", scan.get("asset_environment")),
+                "verification_status": asset.get("verification_status", scan.get("asset_verification_status")),
+                "verification_method": asset.get("verification_method", scan.get("asset_verification_method")),
+                "verification_checked_at": asset.get(
+                    "verification_checked_at",
+                    scan.get("asset_verification_checked_at"),
+                ),
+                "verified_at": asset.get("verified_at"),
+                "auth_profile": asset_auth_profile,
+            },
+        }
+        return {
+            "contract_version": metadata["contract_version"],
+            "metadata": metadata,
+            "summary": summary,
+            "findings": groups.get("confirmed_findings", []),
+            "informational_results": groups.get("informational_findings", []),
+            "tool_outputs": groups.get("tool_outputs", []),
+            "tool_errors": groups.get("tool_errors", []),
+            "raw_artifacts": groups.get("raw_artifacts", []),
+            "remediation": remediation,
+            "comparison": scan.get("comparison", {}),
+            "events": scan.get("events", []),
+        }
+
+    def _build_remediation(self, scan: dict[str, Any]) -> dict[str, Any]:
+        items_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        for finding in scan.get("findings", []):
+            if str(finding.get("severity", "info")) == "info":
+                continue
+            key = (str(finding.get("rule_id", "")), str(finding.get("remediation") or finding.get("recommendation", "")))
+            item = items_by_key.setdefault(
+                key,
+                {
+                    "rule_id": finding.get("rule_id", ""),
+                    "title": finding.get("title", ""),
+                    "severity": finding.get("severity", "info"),
+                    "recommendation": finding.get("remediation") or finding.get("recommendation", ""),
+                    "affected_urls": [],
+                    "count": 0,
+                },
+            )
+            item["count"] += 1
+            url = str(finding.get("url", ""))
+            if url and url not in item["affected_urls"]:
+                item["affected_urls"].append(url)
+        items = list(items_by_key.values())
+        items.sort(key=lambda item: (SEVERITY_ORDER.get(str(item.get("severity", "info")), 99), item.get("title", "")))
+        lines = []
+        for item in items:
+            lines.append(
+                f"[{item['severity']}] {item['title']}: {item['recommendation']}"
+            )
+        if not lines:
+            lines.append("No confirmed remediation actions were generated for this security assessment.")
+        return {
+            "count": len(items),
+            "items": items,
+            "text": "\n".join(lines),
+        }
+
+    @staticmethod
+    def _ensure_column(connection: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+        rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
+        existing = {row["name"] for row in rows}
+        if column not in existing:
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+    @staticmethod
+    def _row_with_json(
+        row: sqlite3.Row,
+        json_field: str,
+        *,
+        output_field: str | None = None,
+    ) -> dict[str, Any]:
+        result = dict(row)
+        if json_field in result:
+            parsed = json.loads(result.pop(json_field))
+            result[output_field or json_field.removesuffix("_json")] = parsed
+        return result
+
+    @staticmethod
+    def _auth_profile_row(row: sqlite3.Row, *, include_secrets: bool) -> dict[str, Any]:
+        result = dict(row)
+        raw_settings = json.loads(result.pop("settings_json") or "{}")
+        raw_summary = json.loads(result.pop("summary_json") or "{}")
+        result["settings_encrypted"] = bool(result.get("settings_encrypted"))
+        result["summary"] = raw_summary if isinstance(raw_summary, dict) else {}
+        if include_secrets:
+            try:
+                result["settings"] = reveal_auth_profile_settings(
+                    str(result.get("profile_type") or ""),
+                    raw_settings if isinstance(raw_settings, dict) else {},
+                    settings_encrypted=bool(result.get("settings_encrypted")),
+                )
+            except ValueError as exc:
+                result["settings"] = {}
+                result["settings_error"] = str(exc)
+        else:
+            result["settings"] = raw_settings if isinstance(raw_settings, dict) else {}
+        result["storage"] = auth_profile_storage_view(
+            str(result.get("profile_type") or ""),
+            settings_encrypted=bool(result.get("settings_encrypted")),
+            settings=result.get("settings"),
+        )
+        return result
+
+    def _migrate_auth_profiles(self, connection: sqlite3.Connection) -> None:
+        rows = connection.execute("SELECT * FROM auth_profiles").fetchall()
+        for row in rows:
+            profile = dict(row)
+            profile_type = str(profile.get("profile_type") or "")
+            settings_encrypted = bool(profile.get("settings_encrypted"))
+            try:
+                stored_settings = json.loads(profile.get("settings_json") or "{}")
+            except json.JSONDecodeError:
+                stored_settings = {}
+            try:
+                stored_summary = json.loads(profile.get("summary_json") or "{}")
+            except json.JSONDecodeError:
+                stored_summary = {}
+
+            updated_settings = stored_settings if isinstance(stored_settings, dict) else {}
+            updated_summary = stored_summary if isinstance(stored_summary, dict) else {}
+            updated_encrypted = settings_encrypted
+
+            if auth_profile_requires_secret_storage(profile_type) and not settings_encrypted:
+                try:
+                    updated_settings, updated_encrypted, updated_summary = protect_auth_profile_settings(
+                        profile_type,
+                        updated_settings,
+                    )
+                except ValueError:
+                    updated_summary = auth_profile_summary(profile_type, updated_settings)
+            elif not updated_summary:
+                if settings_encrypted:
+                    try:
+                        decrypted = reveal_auth_profile_settings(
+                            profile_type,
+                            updated_settings,
+                            settings_encrypted=True,
+                        )
+                    except ValueError:
+                        decrypted = {}
+                    updated_summary = auth_profile_summary(profile_type, decrypted)
+                else:
+                    updated_summary = auth_profile_summary(profile_type, updated_settings)
+
+            if (
+                updated_settings != stored_settings
+                or updated_summary != stored_summary
+                or updated_encrypted != settings_encrypted
+            ):
+                connection.execute(
+                    """
+                    UPDATE auth_profiles
+                    SET settings_json = ?, summary_json = ?, settings_encrypted = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        json.dumps(updated_settings, sort_keys=True),
+                        json.dumps(updated_summary, sort_keys=True),
+                        1 if updated_encrypted else 0,
+                        utc_now(),
+                        profile["id"],
+                    ),
+                )
+
+    @staticmethod
+    def _normalize_finding_row(row: sqlite3.Row) -> dict[str, Any]:
+        result = Database._row_with_json(row, "metadata_json", output_field="metadata")
+        remediation = str(result.get("recommendation") or "")
+        result["confidence"] = normalize_confidence(result.get("confidence"))
+        result["fingerprint"] = str(result.get("fingerprint") or "")
+        result["remediation"] = remediation
+        result["recommendation"] = remediation
+        result["source_scanner"] = str(result.get("scanner") or result.get("source") or "")
+        result.setdefault("first_seen", None)
+        result.setdefault("last_seen", None)
+        result.setdefault("observation_state", "")
+        return result
+
+    @staticmethod
+    def _normalize_scan_row(row: dict[str, Any]) -> dict[str, Any]:
+        result = dict(row)
+        if "recorded_contract_version" in result:
+            result["recorded_contract_version"] = normalize_scan_contract_version(
+                result.get("recorded_contract_version")
+            )
+            result.pop("contract_version", None)
+            return result
+        result["recorded_contract_version"] = normalize_scan_contract_version(result.pop("contract_version", ""))
+        return result
+
+    @staticmethod
+    def _comparison_scan_view(scan: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not scan:
+            return None
+        item = dict(scan)
+        return {
+            "id": item.get("id"),
+            "status": item.get("status"),
+            "scanner": item.get("scanner"),
+            "mode": item.get("mode"),
+            "requested_at": item.get("requested_at"),
+            "completed_at": item.get("completed_at"),
+            "recorded_contract_version": item.get("recorded_contract_version", LEGACY_SCAN_CONTRACT_VERSION),
+            "comparison_status": (
+                "comparable"
+                if is_current_scan_contract_version(item.get("recorded_contract_version"))
+                else "legacy_scan"
+            ),
+        }
+
+    @staticmethod
+    def _finding_fingerprint(item: dict[str, Any]) -> str:
+        return str(item.get("fingerprint") or "")
+
+    def _annotate_current_findings(self, scan: dict[str, Any]) -> list[dict[str, Any]]:
+        findings = [dict(item) for item in scan.get("findings", [])]
+        if scan.get("status") != "completed":
+            return findings
+        if not is_current_scan_contract_version(scan.get("recorded_contract_version")):
+            for finding in findings:
+                finding["first_seen"] = scan.get("completed_at")
+                finding["last_seen"] = scan.get("completed_at")
+                finding["observation_state"] = "legacy_scan"
+            return findings
+        with self._connect() as connection:
+            for finding in findings:
+                history = self._finding_history(
+                    connection,
+                    scan,
+                    str(finding.get("fingerprint") or ""),
+                    up_to_scan_id=int(scan["id"]),
+                )
+                finding["first_seen"] = history["first_seen"]
+                finding["last_seen"] = scan.get("completed_at")
+                finding["observation_state"] = "recurring" if history["prior_count"] > 0 else "new"
+        return findings
+
+    def _annotate_historical_findings(
+        self,
+        connection: sqlite3.Connection,
+        scan: dict[str, Any],
+        findings: list[dict[str, Any]],
+        *,
+        state: str,
+        up_to_scan_id: int | None,
+    ) -> list[dict[str, Any]]:
+        annotated: list[dict[str, Any]] = []
+        for finding in findings:
+            item = dict(finding)
+            history = self._finding_history(
+                connection,
+                scan,
+                str(item.get("fingerprint") or ""),
+                up_to_scan_id=up_to_scan_id,
+            )
+            item["first_seen"] = history["first_seen"]
+            item["last_seen"] = history["last_seen"]
+            item["observation_state"] = state
+            annotated.append(item)
+        return annotated
+
+    @staticmethod
+    def _finding_history(
+        connection: sqlite3.Connection,
+        scan: dict[str, Any],
+        fingerprint: str,
+        *,
+        up_to_scan_id: int | None,
+    ) -> dict[str, Any]:
+        if not fingerprint:
+            return {"first_seen": None, "last_seen": None, "prior_count": 0}
+        row = connection.execute(
+            """
+            SELECT
+                MIN(s.completed_at) AS first_seen,
+                MAX(s.completed_at) AS last_seen,
+                COUNT(CASE WHEN s.id < ? THEN 1 END) AS prior_count
+            FROM findings AS f
+            JOIN scans AS s ON s.id = f.scan_id
+            WHERE s.asset_id = ?
+              AND s.scanner = ?
+              AND s.mode = ?
+              AND s.status = 'completed'
+              AND s.contract_version = ?
+              AND f.fingerprint = ?
+              AND s.id <= ?
+            """,
+            (
+                up_to_scan_id or int(scan["id"]),
+                scan.get("asset_id"),
+                scan.get("scanner"),
+                scan.get("mode", "quick"),
+                CONTRACT_VERSION,
+                fingerprint,
+                up_to_scan_id or int(scan["id"]),
+            ),
+        ).fetchone()
+        if not row:
+            return {"first_seen": None, "last_seen": None, "prior_count": 0}
+        return {
+            "first_seen": row["first_seen"],
+            "last_seen": row["last_seen"],
+            "prior_count": int(row["prior_count"] or 0),
+        }
+
+    @staticmethod
+    def _scan_duration_ms(scan: dict[str, Any]) -> int | None:
+        started_at = parse_utc(scan.get("started_at"))
+        if started_at is None:
+            return None
+        completed_at = parse_utc(scan.get("completed_at")) or datetime.now(timezone.utc)
+        return max(0, int((completed_at - started_at).total_seconds() * 1000))
+
+    @staticmethod
+    def _is_tool_error_artifact(artifact: dict[str, Any], scan_status: str) -> bool:
+        if artifact.get("artifact_type") == "error-details":
+            return True
+        if artifact.get("artifact_type") != "stderr":
+            return False
+        metadata = artifact.get("metadata") or {}
+        returncode = metadata.get("returncode")
+        if isinstance(returncode, int):
+            return returncode != 0
+        return scan_status == "failed"
+
+    @staticmethod
+    def _is_raw_artifact(artifact: dict[str, Any]) -> bool:
+        return str(artifact.get("artifact_type", "")) == "raw-results"
+
+    @staticmethod
+    def _tool_error_view(artifact: dict[str, Any]) -> dict[str, Any]:
+        metadata = dict(artifact.get("metadata") or {})
+        if artifact.get("artifact_type") == "error-details":
+            return {
+                "code": metadata.get("code", "scanner_execution_failed"),
+                "category": metadata.get("category", "scanner"),
+                "phase": metadata.get("phase", "execution"),
+                "retryable": bool(metadata.get("retryable")),
+                "message": metadata.get("message", ""),
+                "label": artifact.get("label", "scanner-error"),
+                "artifact_type": artifact.get("artifact_type", "error-details"),
+                "content_type": artifact.get("content_type", "application/json"),
+                "body": artifact.get("body", ""),
+                "metadata": metadata,
+                "created_at": artifact.get("created_at"),
+            }
+        return {
+            "code": metadata.get("code", "tool_stderr"),
+            "category": metadata.get("category", "scanner"),
+            "phase": metadata.get("phase", "execution"),
+            "retryable": bool(metadata.get("retryable")),
+            "message": metadata.get("message", artifact.get("body", "")),
+            "label": artifact.get("label", "stderr"),
+            "artifact_type": artifact.get("artifact_type", "stderr"),
+            "content_type": artifact.get("content_type", "text/plain"),
+            "body": artifact.get("body", ""),
+            "metadata": metadata,
+            "created_at": artifact.get("created_at"),
+        }
+
+    @staticmethod
+    def _policy_name_for_scan(scanner_id: str, mode: str) -> str:
+        if scanner_id == "builtin-passive":
+            return "passive"
+        if mode == "full":
+            return "full"
+        return "quick"

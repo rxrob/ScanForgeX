@@ -1,0 +1,988 @@
+from __future__ import annotations
+
+import json
+import mimetypes
+from dataclasses import dataclass
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from sitewatch.api_contract import error_payload, response_status_for_error, with_contract_version
+from sitewatch.assets import (
+    default_base_url_for_host,
+    generate_verification_token,
+    host_within_scope,
+    normalize_hostname,
+    scope_label,
+    verification_status_label,
+)
+from sitewatch.auth_profiles import auth_profile_public_view, auth_secret_storage_status, normalize_auth_profile
+from sitewatch.config import AppConfig
+from sitewatch.db import Database, utc_now
+from sitewatch.scan_manager import ScanManager
+from sitewatch.scanners.models import ScanArtifact
+from sitewatch.scanners.zap_report import ZapReportError, parse_zap_report
+from sitewatch.verification import AUTO_METHOD, VERIFICATION_METHODS, AssetVerificationService
+
+
+@dataclass(slots=True)
+class AppState:
+    config: AppConfig
+    database: Database
+    scan_manager: ScanManager
+    verifier: AssetVerificationService
+    static_dir: Path
+
+
+class SiteWatchHTTPServer(ThreadingHTTPServer):
+    def __init__(self, server_address: tuple[str, int], state: AppState) -> None:
+        super().__init__(server_address, SiteWatchHandler)
+        self.state = state
+
+
+class SiteWatchHandler(BaseHTTPRequestHandler):
+    server: SiteWatchHTTPServer
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/"):
+            self._handle_api_get(parsed)
+            return
+        self._serve_static(parsed.path)
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/auth-profiles":
+            self._create_auth_profile()
+            return
+        if parsed.path.startswith("/api/assets/") and parsed.path.endswith("/auth-profile"):
+            self._assign_asset_auth_profile(parsed.path)
+            return
+        if parsed.path == "/api/assets":
+            self._create_asset()
+            return
+        if parsed.path.startswith("/api/assets/") and parsed.path.endswith("/verify"):
+            self._run_asset_verification(parsed.path)
+            return
+        if parsed.path == "/api/scans":
+            self._queue_scan()
+            return
+        if parsed.path == "/api/test-target":
+            self._queue_test_target_scan()
+            return
+        if parsed.path == "/api/zap-import":
+            self._import_zap_report()
+            return
+        self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        print(f"{self.address_string()} - {fmt % args}")
+
+    def _handle_api_get(self, parsed_url: Any) -> None:
+        if parsed_url.path == "/api/config":
+            config = self.server.state.config
+            self._json_response(
+                {
+                    "app_name": config.app_name,
+                    "allowlist_hosts": config.allowlist_hosts,
+                    "scan": {
+                        "max_pages": config.scan.max_pages,
+                        "timeout_seconds": config.scan.timeout_seconds,
+                        "passive_max_runtime_seconds": config.scan.passive_max_runtime_seconds,
+                    },
+                    "queue": {
+                        "max_concurrent_scans": config.queue.max_concurrent_scans,
+                        "max_queued_scans": config.queue.max_queued_scans,
+                        "per_asset_cooldown_seconds": config.queue.per_asset_cooldown_seconds,
+                        "per_asset_window_seconds": config.queue.per_asset_window_seconds,
+                        "per_asset_max_submissions": config.queue.per_asset_max_submissions,
+                        "per_user_window_seconds": config.queue.per_user_window_seconds,
+                        "per_user_max_submissions": config.queue.per_user_max_submissions,
+                    },
+                    "scan_policies": {
+                        name: {
+                            "require_verified": config.scan_policies.get(name).require_verified,
+                            "max_runtime_seconds": config.scan_policies.get(name).max_runtime_seconds,
+                        }
+                        for name in ("passive", "quick", "full")
+                    },
+                    "auth_profiles": {
+                        "secret_storage": auth_secret_storage_status(),
+                    },
+                    "test_target_url": config.test_target_url,
+                }
+            )
+            return
+
+        if parsed_url.path == "/api/dashboard":
+            self._json_response(self.server.state.database.dashboard_summary())
+            return
+
+        if parsed_url.path == "/api/test-target":
+            self._json_response(self._test_target_payload())
+            return
+
+        if parsed_url.path == "/api/scanners":
+            self._json_response({"scanners": self.server.state.scan_manager.list_scanners()})
+            return
+
+        if parsed_url.path == "/api/auth-profiles":
+            self._json_response({"auth_profiles": self.server.state.database.list_auth_profiles()})
+            return
+
+        if parsed_url.path == "/api/assets":
+            self._json_response({"assets": self.server.state.database.list_assets()})
+            return
+        if parsed_url.path.startswith("/api/assets/"):
+            if parsed_url.path.endswith("/verification"):
+                self._asset_verification_detail(parsed_url.path)
+                return
+            self._asset_detail(parsed_url.path)
+            return
+
+        if parsed_url.path == "/api/scans":
+            params = parse_qs(parsed_url.query)
+            asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            self._json_response({"scans": self.server.state.database.list_scans(asset_id)})
+            return
+
+        if parsed_url.path.startswith("/api/scans/"):
+            if parsed_url.path.endswith("/export.json"):
+                self._export_scan_json(parsed_url.path)
+                return
+            if parsed_url.path.endswith("/report.txt"):
+                self._export_scan_report(parsed_url.path)
+                return
+            try:
+                scan_id = int(parsed_url.path.rsplit("/", 1)[-1])
+            except ValueError:
+                self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+                return
+            scan = self.server.state.database.get_scan_detail(scan_id)
+            if not scan:
+                self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
+                return
+            self._json_response(self._scan_detail_payload(scan))
+            return
+
+        if parsed_url.path == "/api/findings":
+            params = parse_qs(parsed_url.query)
+            severity = params.get("severity", [None])[0] or None
+            query = params.get("q", [None])[0] or None
+            asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            findings = self.server.state.database.list_findings(
+                severity=severity,
+                asset_id=asset_id,
+                query=query,
+            )
+            self._json_response({"findings": findings})
+            return
+
+        self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+
+    def _create_asset(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        name = str(payload.get("name", "")).strip()
+        root_input = str(payload.get("root_hostname") or payload.get("hostname") or "").strip()
+        base_url = str(payload.get("base_url", "")).strip()
+        allow_subdomains = bool(payload.get("allow_subdomains"))
+        asset_type = str(payload.get("asset_type") or "website").strip().lower() or "website"
+        environment = str(payload.get("environment") or "production").strip().lower() or "production"
+        authorization_note = (
+            str(payload.get("authorization_note") or "Confirmed during SiteWatch asset registration.").strip()
+        )
+        authorized = bool(payload.get("authorized"))
+
+        if not name or not (root_input or base_url):
+            self._json_error(
+                "missing_asset_fields",
+                "name and a root domain or hostname are required",
+                category="validation",
+                phase="request",
+            )
+            return
+        if not authorized:
+            self._json_error(
+                "authorization_required",
+                "You must confirm that you are authorized to assess this asset.",
+                category="gating",
+                phase="request",
+            )
+            return
+
+        try:
+            normalized_root_hostname = normalize_hostname(root_input or base_url)
+        except ValueError as exc:
+            self._json_error("invalid_hostname", str(exc), category="validation", phase="request")
+            return
+
+        if not self.server.state.config.is_host_allowed(normalized_root_hostname):
+            self._json_error(
+                "host_not_allowlisted",
+                f"{normalized_root_hostname} is not in the allowlist. Update config.json before adding that asset.",
+                category="gating",
+                phase="request",
+            )
+            return
+
+        if base_url:
+            parsed = urlparse(base_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                self._json_error(
+                    "invalid_base_url",
+                    "base_url must be a valid http or https URL when provided.",
+                    category="validation",
+                    phase="request",
+                )
+                return
+            normalized_base_hostname = normalize_hostname(parsed.hostname)
+            if not host_within_scope(
+                normalized_base_hostname,
+                normalized_root_hostname,
+                allow_subdomains=allow_subdomains,
+            ):
+                self._json_error(
+                    "asset_scope_rejected",
+                    (
+                        "base_url must stay within the registered asset scope. "
+                        "Use the exact hostname or allow verified subdomains for this asset."
+                    ),
+                    category="gating",
+                    phase="request",
+                )
+                return
+            if not self.server.state.config.is_host_allowed(normalized_base_hostname):
+                self._json_error(
+                    "host_not_allowlisted",
+                    f"{normalized_base_hostname} is not in the allowlist. Update config.json before adding that asset.",
+                    category="gating",
+                    phase="request",
+                )
+                return
+            normalized_netloc = normalized_base_hostname
+            if parsed.port:
+                normalized_netloc = f"{normalized_netloc}:{parsed.port}"
+            normalized_url = (
+                parsed._replace(netloc=normalized_netloc, path="", params="", query="", fragment="").geturl().rstrip("/")
+            )
+        else:
+            normalized_url = default_base_url_for_host(normalized_root_hostname)
+            normalized_base_hostname = normalized_root_hostname
+
+        try:
+            asset = self.server.state.database.create_asset(
+                name=name,
+                base_url=normalized_url,
+                host=normalized_base_hostname,
+                authorization_note=authorization_note,
+                root_hostname=normalized_root_hostname,
+                allow_subdomains=allow_subdomains,
+                asset_type=asset_type,
+                environment=environment,
+                verification_token=generate_verification_token(),
+                verification_status="unverified",
+            )
+        except Exception as exc:
+            self._json_error("asset_create_failed", str(exc), category="validation", phase="request")
+            return
+
+        detail = self.server.state.database.get_asset_detail(int(asset["id"])) or asset
+        self._json_response(self._asset_payload(detail), HTTPStatus.CREATED)
+
+    def _create_auth_profile(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+
+        name = str(payload.get("name") or "").strip()
+        profile_type = str(payload.get("profile_type") or "").strip()
+        settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
+        if not name:
+            self._json_error("missing_name", "name is required", category="validation", phase="request")
+            return
+        try:
+            normalized_type, normalized_settings = normalize_auth_profile(profile_type, settings)
+        except ValueError as exc:
+            self._json_error("invalid_auth_profile", str(exc), category="validation", phase="request")
+            return
+
+        try:
+            profile = self.server.state.database.create_auth_profile(name, normalized_type, normalized_settings)
+        except ValueError as exc:
+            self._json_error("secret_storage_unavailable", str(exc), category="gating", phase="request")
+            return
+        self._json_response({"auth_profile": auth_profile_public_view(profile)}, HTTPStatus.CREATED)
+
+    def _assign_asset_auth_profile(self, raw_path: str) -> None:
+        asset_id = self._parse_asset_id(raw_path, suffix="auth-profile")
+        if asset_id is None:
+            self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+            return
+
+        asset = self.server.state.database.get_asset(asset_id)
+        if not asset:
+            self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+
+        auth_profile_id = payload.get("auth_profile_id")
+        if auth_profile_id is not None:
+            profile = self.server.state.database.get_auth_profile(int(auth_profile_id))
+            if not profile:
+                self._json_error("auth_profile_not_found", "Auth profile not found", category="not_found", phase="request")
+                return
+            if str(asset.get("verification_status") or "") != "verified":
+                self._json_error(
+                    "verification_required",
+                    "Only verified assets may attach an auth profile.",
+                    category="gating",
+                    phase="request",
+                )
+                return
+            if not bool((profile.get("storage") or {}).get("ready", True)):
+                self._json_error(
+                    "auth_profile_not_ready",
+                    (
+                        "This auth profile cannot be attached until secret storage is configured "
+                        "and any legacy plaintext secrets are migrated."
+                    ),
+                    category="gating",
+                    phase="request",
+                    retryable=True,
+                )
+                return
+        self.server.state.database.assign_auth_profile_to_asset(asset_id, int(auth_profile_id) if auth_profile_id else None)
+        detail = self.server.state.database.get_asset_detail(asset_id)
+        if not detail:
+            self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+        self._json_response(self._asset_payload(detail))
+
+    def _asset_detail(self, raw_path: str) -> None:
+        asset_id = self._parse_asset_id(raw_path)
+        if asset_id is None:
+            self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+            return
+        asset = self.server.state.database.get_asset_detail(asset_id)
+        if not asset:
+            self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+        self._json_response(self._asset_payload(asset))
+
+    def _asset_verification_detail(self, raw_path: str) -> None:
+        asset_id = self._parse_asset_id(raw_path, suffix="verification")
+        if asset_id is None:
+            self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+            return
+        asset = self.server.state.database.get_asset_detail(asset_id)
+        if not asset:
+            self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+        payload = self._asset_payload(asset)
+        self._json_response(
+            {
+                "asset": payload["asset"],
+                "verification": payload["verification"],
+                "scan_policies": payload["scan_policies"],
+            }
+        )
+
+    def _run_asset_verification(self, raw_path: str) -> None:
+        asset_id = self._parse_asset_id(raw_path, suffix="verify")
+        if asset_id is None:
+            self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+            return
+
+        asset = self.server.state.database.get_asset(asset_id)
+        if not asset:
+            self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+
+        method = str(payload.get("method") or AUTO_METHOD).strip().lower() or AUTO_METHOD
+        try:
+            result = self.server.state.verifier.verify(asset, method=method)
+        except ValueError as exc:
+            self._json_error("invalid_verification_method", str(exc), category="validation", phase="request")
+            return
+
+        updated_asset = self.server.state.database.update_asset_verification(
+            asset_id,
+            status=result["status"],
+            method=result["method"],
+            checked_at=result["checked_at"],
+            error=result["error"],
+        )
+        detail = self.server.state.database.get_asset_detail(asset_id) if updated_asset else None
+        if not detail:
+            self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+
+        response_payload = self._asset_payload(detail)
+        response_payload["verification"]["last_check"] = result
+        self._json_response(response_payload)
+
+    def _queue_scan(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        asset_id = payload.get("asset_id")
+        if asset_id is None:
+            self._json_error("missing_asset_id", "asset_id is required", category="validation", phase="request")
+            return
+
+        asset = self.server.state.database.get_asset(int(asset_id))
+        if not asset:
+            self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+
+        if not self.server.state.config.is_host_allowed(asset.get("host")):
+            self._json_error(
+                "host_not_allowlisted",
+                f"{asset.get('host')} is no longer in the allowlist.",
+                category="gating",
+                phase="request",
+            )
+            return
+
+        scanner_id = str(payload.get("scanner") or "builtin-passive")
+        mode = self.server.state.scan_manager.normalize_mode(scanner_id, payload.get("mode"))
+        scanner = self.server.state.scan_manager.get_scanner(scanner_id)
+        if not scanner:
+            self._json_error("unknown_scanner", f"Unknown scanner '{scanner_id}'.", category="validation", phase="request")
+            return
+        if not scanner["available"]:
+            self._json_error(
+                "scanner_unavailable",
+                (
+                    f"Scanner '{scanner_id}' is unavailable. "
+                    f"Expected binary: {scanner['path_hint'] or scanner_id}"
+                ),
+                category="validation",
+                phase="request",
+            )
+            return
+        if mode not in scanner.get("supported_modes", ["quick"]):
+            self._json_error(
+                "unsupported_mode",
+                f"Scanner '{scanner_id}' does not support mode '{mode}'.",
+                category="validation",
+                phase="request",
+            )
+            return
+        scan, validation_error = self.server.state.scan_manager.submit_scan(
+            asset,
+            scanner_id,
+            mode,
+            request_context=self._scan_request_context(payload),
+        )
+        if validation_error:
+            self._json_response({"ok": False, "error": validation_error}, response_status_for_error(validation_error))
+            return
+
+        if scan is None:
+            self._json_error(
+                "scan_queue_failed",
+                "Unable to queue the scan right now.",
+                category="scanner",
+                phase="submission",
+            )
+            return
+        self._json_response(scan, HTTPStatus.CREATED)
+
+    def _queue_test_target_scan(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+
+        scanner_id = str(payload.get("scanner") or "")
+        if not scanner_id:
+            self._json_error("missing_scanner", "scanner is required", category="validation", phase="request")
+            return
+        mode = self.server.state.scan_manager.normalize_mode(scanner_id, payload.get("mode"))
+
+        test_target = self._test_target_payload()
+        if not test_target["allowlisted"]:
+            self._json_error(
+                "host_not_allowlisted",
+                (
+                    f"{test_target['host']} is not allowlisted. "
+                    "Add it to config.json before using the safe test target endpoint."
+                ),
+                category="gating",
+                phase="request",
+            )
+            return
+
+        scanner = self.server.state.scan_manager.get_scanner(scanner_id)
+        if not scanner:
+            self._json_error("unknown_scanner", f"Unknown scanner '{scanner_id}'.", category="validation", phase="request")
+            return
+        if not scanner["available"]:
+            self._json_error(
+                "scanner_unavailable",
+                f"Scanner '{scanner_id}' is unavailable.",
+                category="validation",
+                phase="request",
+            )
+            return
+
+        asset = self._ensure_test_target_asset()
+        if mode not in scanner.get("supported_modes", ["quick"]):
+            self._json_error(
+                "unsupported_mode",
+                f"Scanner '{scanner_id}' does not support mode '{mode}'.",
+                category="validation",
+                phase="request",
+            )
+            return
+        scan, validation_error = self.server.state.scan_manager.submit_scan(
+            asset,
+            scanner_id,
+            mode,
+            request_context=self._scan_request_context(payload),
+        )
+        if validation_error:
+            self._json_response({"ok": False, "error": validation_error}, response_status_for_error(validation_error))
+            return
+
+        if scan is None:
+            self._json_error(
+                "scan_queue_failed",
+                "Unable to queue the scan right now.",
+                category="scanner",
+                phase="submission",
+            )
+            return
+        self._json_response({"asset": asset, "scan": scan}, HTTPStatus.CREATED)
+
+    def _import_zap_report(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        asset_id = payload.get("asset_id")
+        report_json = str(payload.get("report_json", ""))
+
+        if asset_id is None or not report_json.strip():
+            self._json_error(
+                "missing_import_fields",
+                "asset_id and report_json are required",
+                category="validation",
+                phase="request",
+            )
+            return
+
+        asset = self.server.state.database.get_asset(int(asset_id))
+        if not asset:
+            self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+        if not self.server.state.config.is_host_allowed(asset.get("host")):
+            self._json_error(
+                "host_not_allowlisted",
+                f"{asset.get('host')} is no longer in the allowlist.",
+                category="gating",
+                phase="request",
+            )
+            return
+
+        try:
+            findings = parse_zap_report(report_json)
+        except ZapReportError as exc:
+            self._json_error("invalid_zap_report", str(exc), category="validation", phase="parse")
+            return
+
+        request_context = self._scan_request_context(payload)
+        scan = self.server.state.database.create_scan(
+            asset["id"],
+            scanner="zap-report",
+            target=str(asset.get("base_url") or ""),
+            mode="quick",
+            user_id=request_context["user_id"],
+            requester_ip=request_context["requester_ip"],
+            requester_user_agent=request_context["requester_user_agent"],
+            scan_reason=request_context["scan_reason"] or "Imported a ZAP JSON security assessment.",
+            auth_profile_id=int(asset["auth_profile_id"]) if asset.get("auth_profile_id") else None,
+            max_runtime_seconds=10,
+        )
+        self.server.state.scan_manager.import_findings(
+            scan["id"],
+            asset["id"],
+            findings,
+            artifacts=[
+                ScanArtifact(
+                    scanner="zap-report",
+                    artifact_type="raw-results",
+                    label="zap-import-json",
+                    content_type="application/json",
+                    body=report_json,
+                )
+            ],
+        )
+        detail = self.server.state.database.get_scan_detail(scan["id"])
+        self._json_response(detail or scan, HTTPStatus.CREATED)
+
+    def _test_target_payload(self) -> dict[str, Any]:
+        parsed = urlparse(self.server.state.config.test_target_url)
+        host = parsed.hostname or ""
+        asset = self.server.state.database.get_asset_by_base_url(self.server.state.config.test_target_url)
+        if asset:
+            asset = self.server.state.database.get_asset_detail(int(asset["id"])) or asset
+        return {
+            "name": "Safe Validation Target",
+            "base_url": self.server.state.config.test_target_url,
+            "host": host,
+            "allowlisted": self.server.state.config.is_host_allowed(host),
+            "asset": asset,
+        }
+
+    def _ensure_test_target_asset(self) -> dict[str, Any]:
+        base_url = self.server.state.config.test_target_url
+        existing = self.server.state.database.get_asset_by_base_url(base_url)
+        if existing:
+            if str(existing.get("verification_status") or "") != "verified":
+                self.server.state.database.update_asset_verification(
+                    int(existing["id"]),
+                    status="verified",
+                    method="system-test-target",
+                    checked_at=utc_now(),
+                    error="",
+                )
+            return self.server.state.database.get_asset(int(existing["id"])) or existing
+
+        parsed = urlparse(base_url)
+        asset = self.server.state.database.create_asset(
+            name="Safe Validation Target",
+            base_url=base_url,
+            host=parsed.hostname or "",
+            root_hostname=parsed.hostname or "",
+            allow_subdomains=False,
+            asset_type="website",
+            environment="validation",
+            authorization_note="Reserved validation target for SiteWatch live scanner checks.",
+            verification_token=generate_verification_token(),
+            verification_status="verified",
+            verification_method="system-test-target",
+            verification_checked_at=utc_now(),
+            verified_at=utc_now(),
+        )
+        return asset
+
+    def _asset_payload(self, asset: dict[str, Any]) -> dict[str, Any]:
+        auth_profile = asset.get("auth_profile")
+        if not auth_profile and asset.get("auth_profile_id"):
+            auth_profile = self.server.state.database.get_auth_profile(int(asset["auth_profile_id"]))
+        verification = {
+            "status": str(asset.get("verification_status") or "unverified"),
+            "status_label": verification_status_label(asset.get("verification_status")),
+            "method": str(asset.get("verification_method") or ""),
+            "checked_at": asset.get("verification_checked_at"),
+            "error": str(asset.get("verification_error") or ""),
+            "instructions": self.server.state.verifier.build_instructions(asset),
+            "supported_methods": [AUTO_METHOD, *VERIFICATION_METHODS],
+        }
+        return {
+            "asset": asset,
+            "auth_profile": auth_profile,
+            "scope": {
+                "root_hostname": str(asset.get("root_hostname") or asset.get("host") or ""),
+                "allow_subdomains": bool(asset.get("allow_subdomains")),
+                "label": scope_label(
+                    str(asset.get("root_hostname") or asset.get("host") or ""),
+                    allow_subdomains=bool(asset.get("allow_subdomains")),
+                ),
+            },
+            "verification": verification,
+            "scan_policies": {
+                name: {
+                    "require_verified": self.server.state.config.scan_policies.get(name).require_verified,
+                    "max_runtime_seconds": self.server.state.config.scan_policies.get(name).max_runtime_seconds,
+                }
+                for name in ("passive", "quick", "full")
+            },
+            "allowed_scan_modes": [
+                name
+                for name in ("passive", "quick", "full")
+                if not self.server.state.config.scan_policies.get(name).require_verified
+                or str(asset.get("verification_status") or "unverified") == "verified"
+            ],
+            "recent_scans": asset.get("recent_scans", []),
+            "comparison": asset.get("comparison", {}),
+        }
+
+    def _scan_request_context(self, payload: dict[str, Any]) -> dict[str, str]:
+        forwarded_for = str(self.headers.get("X-Forwarded-For") or "").strip()
+        requester_ip = forwarded_for.split(",")[0].strip() if forwarded_for else str(self.client_address[0] or "")
+        user_id = (
+            str(payload.get("user_id") or self.headers.get("X-SiteWatch-User") or "local-operator").strip()
+            or "local-operator"
+        )
+        return {
+            "user_id": user_id,
+            "requester_ip": requester_ip,
+            "requester_user_agent": str(self.headers.get("User-Agent") or "").strip(),
+            "scan_reason": str(payload.get("scan_reason") or "").strip() or "Requested from the SiteWatch interface.",
+        }
+
+    def _read_json_body(self) -> dict[str, Any]:
+        content_length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(content_length)
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError("Request body must be valid JSON.") from exc
+
+    def _export_scan_json(self, raw_path: str) -> None:
+        scan_id = self._parse_scan_export_id(raw_path, "export.json")
+        if scan_id is None:
+            self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+            return
+        scan = self.server.state.database.get_scan_detail(scan_id)
+        if not scan:
+            self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
+            return
+        export_payload = self._scan_report_export(scan)
+        self._file_response(
+            json.dumps(with_contract_version(export_payload), indent=2).encode("utf-8"),
+            content_type="application/json; charset=utf-8",
+            filename=f"sitewatch-scan-{scan_id}.json",
+        )
+
+    def _export_scan_report(self, raw_path: str) -> None:
+        scan_id = self._parse_scan_export_id(raw_path, "report.txt")
+        if scan_id is None:
+            self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+            return
+        scan = self.server.state.database.get_scan_detail(scan_id)
+        if not scan:
+            self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
+            return
+        report = self._scan_report_export(scan)
+        summary = report["summary"]
+        comparison = report["comparison"]
+        metadata = report["metadata"]
+        scan_policy = metadata.get("scan_policy") or self.server.state.scan_manager.scan_policy(
+            str(scan.get("scanner") or ""),
+            str(scan.get("mode") or "quick"),
+        )
+        remediation = report["remediation"]
+        lines = [
+            f"SiteWatch Remediation Report #{scan['id']}",
+            f"Asset: {metadata['asset']['name']} ({metadata['asset']['base_url']})",
+            f"Verified Asset: {metadata['asset']['verification_status']}",
+            f"Verification method: {metadata['asset']['verification_method'] or 'n/a'}",
+            f"Authorized Scan: {metadata['scanner']} ({metadata['mode']})",
+            f"Policy: {scan_policy['name']}",
+            f"Status: {metadata['status']}",
+            f"Recorded contract: {metadata.get('recorded_contract_version') or 'legacy_scan'}",
+            f"Requested: {metadata['requested_at']}",
+            f"Started: {metadata.get('started_at') or 'n/a'}",
+            f"Completed: {metadata.get('completed_at') or 'n/a'}",
+            f"Max runtime: {metadata.get('max_runtime_seconds', 0)} seconds",
+            f"Target: {metadata.get('target') or 'n/a'}",
+            f"User: {metadata['requester']['user_id']}",
+            f"Requester IP: {metadata['requester']['requester_ip'] or 'n/a'}",
+            f"Reason: {metadata.get('scan_reason') or 'n/a'}",
+            f"Auth profile: {(metadata.get('auth_profile') or {}).get('name') or 'none'}",
+            "",
+            "Severity summary:",
+            (
+                f"  critical={summary['severity_counts']['critical']} "
+                f"high={summary['severity_counts']['high']} "
+                f"medium={summary['severity_counts']['medium']} "
+                f"low={summary['severity_counts']['low']} "
+                f"info={summary['severity_counts']['info']}"
+            ),
+            f"Confirmed findings: {summary['confirmed_count']}",
+            f"Informational findings: {summary['informational_count']}",
+            f"Tool errors: {summary['tool_error_count']}",
+            f"Raw artifacts: {summary.get('raw_artifact_count', 0)}",
+            "",
+        ]
+        if report["tool_errors"]:
+            lines.append("Tool errors:")
+            for item in report["tool_errors"]:
+                lines.append(f"  - {item['label']}: {item['body'][:180]}")
+            lines.append("")
+        if comparison.get("status") == "comparable" and comparison.get("previous_scan"):
+            lines.extend(
+                [
+                    f"Compared to previous scan #{comparison['previous_scan']['id']}:",
+                    f"  New findings: {comparison['new_count']}",
+                    f"  Resolved findings: {comparison['resolved_count']}",
+                    "",
+                ]
+            )
+        elif comparison.get("status") in {"baseline_required", "legacy_scan"}:
+            lines.extend(
+                [
+                    f"Comparison status: {comparison.get('status')}",
+                    f"Reason: {comparison.get('reason') or 'n/a'}",
+                    "",
+                ]
+            )
+        lines.append("Confirmed findings:")
+        if not report["findings"]:
+            lines.append("  No normalized findings stored.")
+        else:
+            for finding in report["findings"]:
+                lines.extend(
+                    [
+                        f"  - [{finding['severity']}] {finding['title']}",
+                        f"    URL: {finding['url']}",
+                        f"    Description: {finding['description']}",
+                    ]
+                )
+        lines.extend(["", "Remediation:", remediation["text"]])
+        self._file_response(
+            "\n".join(lines).encode("utf-8"),
+            content_type="text/plain; charset=utf-8",
+            filename=f"sitewatch-scan-{scan_id}.txt",
+        )
+
+    def _scan_detail_payload(self, scan: dict[str, Any]) -> dict[str, Any]:
+        payload = dict(scan)
+        scan_policy = self.server.state.scan_manager.scan_policy(
+            str(payload.get("scanner") or ""),
+            str(payload.get("mode") or "quick"),
+        )
+        payload["scan_policy"] = scan_policy
+        payload["report"] = self._scan_report_export(payload)
+        return payload
+
+    def _scan_report_export(self, scan: dict[str, Any]) -> dict[str, Any]:
+        report = dict(scan["report"])
+        report["metadata"] = dict(report["metadata"])
+        report["metadata"]["scan_policy"] = self.server.state.scan_manager.scan_policy(
+            str(scan.get("scanner") or ""),
+            str(scan.get("mode") or "quick"),
+        )
+        return report
+
+    def _serve_static(self, raw_path: str) -> None:
+        state = self.server.state
+        requested = "index.html" if raw_path in {"", "/"} else raw_path.lstrip("/")
+        target = (state.static_dir / requested).resolve()
+
+        try:
+            target.relative_to(state.static_dir.resolve())
+        except ValueError:
+            self._json_error("forbidden", "Forbidden", category="gating", phase="request", status=HTTPStatus.FORBIDDEN)
+            return
+
+        if not target.exists() or not target.is_file():
+            self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+
+        mime_type, _ = mimetypes.guess_type(target.name)
+        content = target.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", mime_type or "application/octet-stream")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def _file_response(self, content: bytes, *, content_type: str, filename: str) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def _json_response(self, payload: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
+        encoded = json.dumps(with_contract_version(payload)).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def _json_error(
+        self,
+        code: str,
+        message: str,
+        *,
+        category: str,
+        phase: str,
+        retryable: bool = False,
+        details: dict[str, Any] | None = None,
+        status: HTTPStatus | None = None,
+    ) -> None:
+        payload = error_payload(
+            code,
+            message,
+            category=category,
+            phase=phase,
+            retryable=retryable,
+            details=details,
+        )
+        self._json_response(payload, status or response_status_for_error(payload["error"]))
+
+    @staticmethod
+    def _parse_asset_id(raw_path: str, suffix: str | None = None) -> int | None:
+        prefix = "/api/assets/"
+        if not raw_path.startswith(prefix):
+            return None
+        value = raw_path[len(prefix) :]
+        if suffix is not None:
+            expected = f"/{suffix}"
+            if not value.endswith(expected):
+                return None
+            value = value[: -len(expected)]
+        try:
+            return int(value)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _parse_scan_export_id(raw_path: str, suffix: str) -> int | None:
+        prefix = "/api/scans/"
+        if not raw_path.startswith(prefix) or not raw_path.endswith(f"/{suffix}"):
+            return None
+        value = raw_path[len(prefix) : -len(f"/{suffix}")]
+        try:
+            return int(value)
+        except ValueError:
+            return None
+
+
+def create_server(
+    config: AppConfig,
+    database: Database,
+    scan_manager: ScanManager,
+    base_dir: Path,
+) -> SiteWatchHTTPServer:
+    state = AppState(
+        config=config,
+        database=database,
+        scan_manager=scan_manager,
+        verifier=AssetVerificationService(config),
+        static_dir=(base_dir / "static").resolve(),
+    )
+    return SiteWatchHTTPServer((config.host, config.port), state)

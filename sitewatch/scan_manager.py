@@ -1,0 +1,621 @@
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from dataclasses import asdict, is_dataclass
+from typing import Any
+
+from urllib.parse import urlparse
+
+from sitewatch.api_contract import structured_error
+from sitewatch.assets import host_within_scope, normalize_hostname
+from sitewatch.config import AppConfig
+from sitewatch.db import Database
+from sitewatch.scanners.models import (
+    ScanArtifact,
+    ScanError,
+    ScanResult,
+    ScannerExecutionError,
+    UnifiedFinding,
+    error_artifact,
+    normalize_scan_result,
+)
+from sitewatch.scanners.registry import ScannerRegistry
+
+
+class ScanManager:
+    _EXECUTION_JOIN_GRACE_SECONDS = 0.5
+
+    def __init__(
+        self,
+        config: AppConfig,
+        database: Database,
+        scanner_registry: ScannerRegistry | None = None,
+    ) -> None:
+        self.config = config
+        self.database = database
+        self.scanner_registry = scanner_registry or ScannerRegistry(config)
+        self.logger = logging.getLogger("sitewatch.scan_manager")
+        self._queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._stop_event = threading.Event()
+        self._submission_lock = threading.Lock()
+        self._workers = [
+            threading.Thread(
+                target=self._worker_loop,
+                name=f"sitewatch-scan-worker-{index + 1}",
+                daemon=True,
+            )
+            for index in range(max(1, self.config.queue.max_concurrent_scans))
+        ]
+        self._watchdog_thread = threading.Thread(
+            target=self._watchdog_loop,
+            name="sitewatch-scan-watchdog",
+            daemon=True,
+        )
+        for worker in self._workers:
+            worker.start()
+        self._watchdog_thread.start()
+        self.log_scanner_statuses()
+
+    def list_scanners(self) -> list[dict[str, Any]]:
+        return [asdict(item) for item in self.scanner_registry.list_infos()]
+
+    def get_scanner(self, scanner_id: str) -> dict[str, Any] | None:
+        scanner = self.scanner_registry.get(scanner_id)
+        return asdict(scanner.info()) if scanner else None
+
+    def normalize_mode(self, scanner_id: str, requested_mode: str | None) -> str:
+        scanner = self.scanner_registry.get(scanner_id)
+        if scanner is None:
+            return "quick"
+        mode = str(requested_mode or scanner.default_mode()).strip().lower() or scanner.default_mode()
+        return mode
+
+    @staticmethod
+    def policy_name_for_scan(scanner_id: str, mode: str) -> str:
+        if scanner_id == "builtin-passive":
+            return "passive"
+        if mode == "full":
+            return "full"
+        return "quick"
+
+    def scan_policy(self, scanner_id: str, mode: str) -> dict[str, Any]:
+        policy_name = self.policy_name_for_scan(scanner_id, mode)
+        policy = self.config.scan_policies.get(policy_name)
+        return {
+            "name": policy_name,
+            "require_verified": policy.require_verified,
+            "max_runtime_seconds": policy.max_runtime_seconds,
+        }
+
+    def validate_asset_scope(self, asset: dict[str, Any], scanner_id: str, mode: str) -> str | None:
+        root_hostname = str(asset.get("root_hostname") or asset.get("host") or "")
+        stored_host = str(asset.get("host") or "")
+        allow_subdomains = bool(asset.get("allow_subdomains"))
+        target_host = stored_host
+        try:
+            parsed_host = urlparse(str(asset.get("base_url") or "")).hostname
+            if parsed_host:
+                target_host = normalize_hostname(parsed_host)
+        except ValueError:
+            return "This asset has an invalid target URL and must be updated before scanning."
+
+        if stored_host and target_host and stored_host != target_host:
+            return "This asset has a mismatched stored hostname and target URL."
+        if not host_within_scope(target_host, root_hostname, allow_subdomains=allow_subdomains):
+            if allow_subdomains:
+                return "This asset target falls outside its registered hostname scope."
+            if host_within_scope(target_host, root_hostname, allow_subdomains=True):
+                return "This authorized asset is limited to its exact verified hostname."
+            return "This asset target falls outside its registered hostname scope."
+
+        policy = self.scan_policy(scanner_id, mode)
+        if policy["require_verified"] and str(asset.get("verification_status") or "unverified") != "verified":
+            return (
+                f"{policy['name'].title()} scans require a verified asset. "
+                "Complete DNS, file, or meta-tag verification first."
+            )
+        return None
+
+    def normalize_request_context(self, request_context: dict[str, Any] | None = None) -> dict[str, str]:
+        context = dict(request_context or {})
+        user_id = str(context.get("user_id") or "local-operator").strip() or "local-operator"
+        return {
+            "user_id": user_id[:120],
+            "requester_ip": str(context.get("requester_ip") or "").strip()[:120],
+            "requester_user_agent": str(context.get("requester_user_agent") or "").strip()[:512],
+            "scan_reason": str(context.get("scan_reason") or "Requested from the SiteWatch interface.").strip()[:1000],
+        }
+
+    def validate_submission(
+        self,
+        asset: dict[str, Any],
+        scanner_id: str,
+        mode: str,
+        *,
+        request_context: dict[str, Any] | None = None,
+    ) -> str | None:
+        issue = self.validate_submission_issue(
+            asset,
+            scanner_id,
+            mode,
+            request_context=request_context,
+        )
+        return issue["message"] if issue else None
+
+    def validate_submission_issue(
+        self,
+        asset: dict[str, Any],
+        scanner_id: str,
+        mode: str,
+        *,
+        request_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        scanner = self.scanner_registry.get(scanner_id)
+        if scanner is None:
+            return structured_error(
+                "unknown_scanner",
+                f"Unknown scanner '{scanner_id}'.",
+                category="validation",
+                phase="submission",
+            )
+        if mode not in scanner.supported_modes():
+            supported = ", ".join(scanner.supported_modes())
+            return structured_error(
+                "unsupported_mode",
+                f"Scanner '{scanner_id}' only supports: {supported}.",
+                category="validation",
+                phase="submission",
+            )
+        asset_scope_error = self.validate_asset_scope(asset, scanner_id, mode)
+        if asset_scope_error:
+            return structured_error(
+                "asset_scope_rejected",
+                asset_scope_error,
+                category="gating",
+                phase="submission",
+                details={"asset_id": asset.get("id"), "scanner": scanner_id, "mode": mode},
+            )
+        if self.database.has_active_scan(int(asset["id"]), scanner_id, mode):
+            return structured_error(
+                "duplicate_active_scan",
+                "A matching authorized scan is already queued or running for this asset.",
+                category="conflict",
+                phase="submission",
+                retryable=True,
+                details={"asset_id": asset.get("id"), "scanner": scanner_id, "mode": mode},
+            )
+        if self.database.count_active_scans() >= (
+            self.config.queue.max_concurrent_scans + self.config.queue.max_queued_scans
+        ):
+            return structured_error(
+                "queue_full",
+                "The authorized scan queue is full right now. Wait for active jobs to finish.",
+                category="rate_limit",
+                phase="submission",
+                retryable=True,
+            )
+
+        now = datetime.now(timezone.utc)
+        normalized_context = self.normalize_request_context(request_context)
+        recent_requests = self.database.list_recent_scan_requests(
+            int(asset["id"]),
+            (now - timedelta(seconds=self.config.queue.per_asset_window_seconds)).isoformat(),
+        )
+        if len(recent_requests) >= self.config.queue.per_asset_max_submissions:
+            return structured_error(
+                "asset_window_limit",
+                (
+                    "Too many recent authorized scan requests for this asset. "
+                    "Let the queue drain before starting more."
+                ),
+                category="rate_limit",
+                phase="submission",
+                retryable=True,
+                details={"asset_id": asset.get("id")},
+            )
+        if recent_requests:
+            latest_requested_at = recent_requests[0].get("requested_at")
+            latest_requested = datetime.fromisoformat(str(latest_requested_at)) if latest_requested_at else None
+            if latest_requested is not None:
+                elapsed = (now - latest_requested).total_seconds()
+                if elapsed < self.config.queue.per_asset_cooldown_seconds:
+                    wait_seconds = int(self.config.queue.per_asset_cooldown_seconds - elapsed + 0.999)
+                    return structured_error(
+                        "asset_cooldown",
+                        f"Wait about {wait_seconds} seconds before queuing another authorized scan for this asset.",
+                        category="rate_limit",
+                        phase="submission",
+                        retryable=True,
+                        details={"asset_id": asset.get("id"), "wait_seconds": wait_seconds},
+                    )
+        recent_user_requests = self.database.list_recent_user_scan_requests(
+            normalized_context["user_id"],
+            (now - timedelta(seconds=self.config.queue.per_user_window_seconds)).isoformat(),
+        )
+        if len(recent_user_requests) >= self.config.queue.per_user_max_submissions:
+            return structured_error(
+                "user_window_limit",
+                (
+                    f"User '{normalized_context['user_id']}' reached the authorized scan request limit "
+                    f"for the last {self.config.queue.per_user_window_seconds} seconds."
+                ),
+                category="rate_limit",
+                phase="submission",
+                retryable=True,
+                details={"user_id": normalized_context["user_id"]},
+            )
+        return None
+
+    def runtime_limit_seconds(self, scanner_id: str, mode: str) -> int:
+        scanner = self.scanner_registry.get(scanner_id)
+        if scanner is None:
+            return 300
+        scanner_limit = int(scanner.max_runtime_seconds(mode))
+        policy_limit = int(self.scan_policy(scanner_id, mode)["max_runtime_seconds"])
+        return min(scanner_limit, policy_limit)
+
+    def submit_scan(
+        self,
+        asset: dict[str, Any],
+        scanner_id: str,
+        mode: str,
+        *,
+        request_context: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        with self._submission_lock:
+            normalized_context = self.normalize_request_context(request_context)
+            validation_error = self.validate_submission_issue(
+                asset,
+                scanner_id,
+                mode,
+                request_context=normalized_context,
+            )
+            if validation_error:
+                return None, validation_error
+
+            max_runtime_seconds = self.runtime_limit_seconds(scanner_id, mode)
+            scan = self.database.create_scan(
+                int(asset["id"]),
+                scanner=scanner_id,
+                target=str(asset.get("base_url") or ""),
+                mode=mode,
+                user_id=normalized_context["user_id"],
+                requester_ip=normalized_context["requester_ip"],
+                requester_user_agent=normalized_context["requester_user_agent"],
+                scan_reason=normalized_context["scan_reason"],
+                auth_profile_id=int(asset["auth_profile_id"]) if asset.get("auth_profile_id") else None,
+                max_runtime_seconds=max_runtime_seconds,
+            )
+            self.enqueue_scan(scan["id"], asset, scanner_id, mode, max_runtime_seconds)
+            return scan, None
+
+    def enqueue_scan(
+        self,
+        scan_id: int,
+        asset: dict[str, Any],
+        scanner_id: str,
+        mode: str,
+        max_runtime_seconds: int,
+    ) -> None:
+        self.logger.info(
+            "queued scan id=%s scanner=%s mode=%s asset_id=%s target=%s runtime_limit=%ss",
+            scan_id,
+            scanner_id,
+            mode,
+            asset.get("id"),
+            asset.get("base_url"),
+            max_runtime_seconds,
+        )
+        self._queue.put(
+            {
+                "scan_id": scan_id,
+                "asset": asset,
+                "scanner_id": scanner_id,
+                "mode": mode,
+                "max_runtime_seconds": max_runtime_seconds,
+            }
+        )
+
+    def import_findings(
+        self,
+        scan_id: int,
+        asset_id: int,
+        findings: list[UnifiedFinding | dict[str, Any]],
+        *,
+        artifacts: list[ScanArtifact | dict[str, Any]] | None = None,
+    ) -> None:
+        self.database.mark_scan_started(scan_id)
+        try:
+            self.database.add_findings(scan_id, asset_id, self._normalize_items(findings))
+            self.database.add_scan_artifacts(scan_id, self._normalize_items(artifacts or []))
+            self.database.mark_scan_completed(scan_id)
+        except Exception as exc:  # pragma: no cover - defensive guard
+            self.database.mark_scan_failed(scan_id, str(exc))
+            raise
+
+    def wait_for_idle(self, timeout_seconds: float = 5) -> bool:
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline:
+            if self._queue.unfinished_tasks == 0:
+                return True
+            time.sleep(0.01)
+        return self._queue.unfinished_tasks == 0
+
+    def shutdown(self) -> None:
+        self._stop_event.set()
+        for _ in self._workers:
+            self._queue.put({"shutdown": True})
+        for worker in self._workers:
+            worker.join(timeout=2)
+        self._watchdog_thread.join(timeout=2)
+
+    def log_scanner_statuses(self) -> None:
+        for info in self.list_scanners():
+            self.logger.info(
+                "scanner status id=%s available=%s path_hint=%s installed_path=%s",
+                info["id"],
+                info["available"],
+                info.get("path_hint", ""),
+                info.get("installed_path", ""),
+            )
+
+    def _worker_loop(self) -> None:
+        while not self._stop_event.is_set():
+            job = self._queue.get()
+            if job.get("shutdown"):
+                self._queue.task_done()
+                return
+
+            scan_id = int(job["scan_id"])
+            asset = self.database.get_asset(int(job["asset"]["id"])) or job["asset"]
+            scanner_id = str(job["scanner_id"])
+            mode = str(job.get("mode") or "quick")
+            max_runtime_seconds = int(job.get("max_runtime_seconds") or 300)
+            scanner = self.scanner_registry.get(scanner_id)
+            if scanner is None:
+                self.logger.error("scan failed id=%s scanner=%s reason=unregistered_scanner", scan_id, scanner_id)
+                self._fail_scan_with_error(
+                    scan_id,
+                    scanner_id=scanner_id,
+                    mode=mode,
+                    error=ScanError(
+                        code="unknown_scanner",
+                        message=f"Scanner '{scanner_id}' is not registered.",
+                        category="validation",
+                        phase="execution",
+                    ),
+                )
+                self._queue.task_done()
+                continue
+            if mode not in scanner.supported_modes():
+                self.logger.error(
+                    "scan failed id=%s scanner=%s mode=%s reason=unsupported_mode",
+                    scan_id,
+                    scanner_id,
+                    mode,
+                )
+                self._fail_scan_with_error(
+                    scan_id,
+                    scanner_id=scanner_id,
+                    mode=mode,
+                    error=ScanError(
+                        code="unsupported_mode",
+                        message=f"Scanner '{scanner_id}' does not support mode '{mode}'.",
+                        category="validation",
+                        phase="execution",
+                    ),
+                )
+                self._queue.task_done()
+                continue
+            if not self.config.is_host_allowed(asset.get("host")):
+                self.logger.error(
+                    "scan failed id=%s scanner=%s mode=%s reason=host_not_allowlisted",
+                    scan_id,
+                    scanner_id,
+                    mode,
+                )
+                self._fail_scan_with_error(
+                    scan_id,
+                    scanner_id=scanner_id,
+                    mode=mode,
+                    error=ScanError(
+                        code="host_not_allowlisted",
+                        message=f"{asset.get('host')} is no longer in the allowlist.",
+                        category="gating",
+                        phase="execution",
+                    ),
+                )
+                self._queue.task_done()
+                continue
+            asset_scope_error = self.validate_asset_scope(asset, scanner_id, mode)
+            if asset_scope_error:
+                self.logger.error(
+                    "scan failed id=%s scanner=%s mode=%s reason=asset_policy error=%s",
+                    scan_id,
+                    scanner_id,
+                    mode,
+                    asset_scope_error,
+                )
+                self._fail_scan_with_error(
+                    scan_id,
+                    scanner_id=scanner_id,
+                    mode=mode,
+                    error=ScanError(
+                        code="asset_scope_rejected",
+                        message=asset_scope_error,
+                        category="gating",
+                        phase="execution",
+                    ),
+                )
+                self._queue.task_done()
+                continue
+
+            self.database.mark_scan_started(scan_id)
+            self.logger.info(
+                "scan started id=%s scanner=%s mode=%s asset_id=%s target=%s",
+                scan_id,
+                scanner_id,
+                mode,
+                asset.get("id"),
+                asset.get("base_url"),
+            )
+            try:
+                result = self._execute_scan_job(scanner, asset, mode, max_runtime_seconds)
+                self._persist_result(scan_id, int(asset["id"]), result)
+                self.database.mark_scan_completed(scan_id)
+                self.logger.info(
+                    "scan completed id=%s scanner=%s mode=%s findings=%s artifacts=%s",
+                    scan_id,
+                    scanner_id,
+                    mode,
+                    len(result.findings),
+                    len(result.artifacts),
+                )
+            except ScannerExecutionError as exc:
+                failure_result = self._result_from_error(
+                    scanner_id,
+                    mode,
+                    exc,
+                    existing_result=exc.result,
+                )
+                self._persist_result(scan_id, int(asset["id"]), failure_result)
+                self.logger.error(
+                    "scan failed id=%s scanner=%s mode=%s error=%s",
+                    scan_id,
+                    scanner_id,
+                    mode,
+                    exc,
+                )
+                self.database.mark_scan_failed(scan_id, str(exc))
+            except Exception as exc:
+                failure_result = self._result_from_error(
+                    scanner_id,
+                    mode,
+                    exc,
+                )
+                self._persist_result(scan_id, int(asset["id"]), failure_result)
+                self.logger.exception(
+                    "scan failed id=%s scanner=%s mode=%s error=%s",
+                    scan_id,
+                    scanner_id,
+                    mode,
+                    exc,
+                )
+                self.database.mark_scan_failed(scan_id, str(exc))
+            finally:
+                self._queue.task_done()
+
+    def _persist_result(self, scan_id: int, asset_id: int, result: ScanResult) -> None:
+        normalized = normalize_scan_result(
+            result,
+            scanner=result.scanner or "",
+            mode=result.mode or "quick",
+        )
+        self.database.add_pages(scan_id, self._normalize_items(normalized.pages))
+        self.database.add_findings(scan_id, asset_id, self._normalize_items(normalized.findings))
+        self.database.add_scan_artifacts(scan_id, self._normalize_items(normalized.artifacts))
+
+    @staticmethod
+    def _normalize_items(items: list[Any]) -> list[dict[str, Any]]:
+        normalized: list[dict[str, Any]] = []
+        for item in items:
+            normalized.append(asdict(item) if is_dataclass(item) else dict(item))
+        return normalized
+
+    def _execute_scan_job(
+        self,
+        scanner: Any,
+        asset: dict[str, Any],
+        mode: str,
+        max_runtime_seconds: int,
+    ) -> ScanResult:
+        result_holder: dict[str, ScanResult] = {}
+        error_holder: dict[str, BaseException] = {}
+
+        def _run() -> None:
+            try:
+                result_holder["result"] = scanner.run(asset, mode=mode)
+            except BaseException as exc:  # pragma: no cover - defensive worker capture
+                error_holder["error"] = exc
+
+        worker = threading.Thread(
+            target=_run,
+            name=f"sitewatch-task-{scanner.scanner_id}-{asset.get('id')}",
+            daemon=True,
+        )
+        worker.start()
+        worker.join(timeout=max_runtime_seconds + self._EXECUTION_JOIN_GRACE_SECONDS)
+        if worker.is_alive():
+            raise ScannerExecutionError(
+                f"Scan exceeded its {max_runtime_seconds} second runtime limit.",
+                ScanResult(
+                    scanner=scanner.scanner_id,
+                    mode=mode,
+                    errors=[
+                        ScanError(
+                            code="runtime_limit_exceeded",
+                            message=f"Scan exceeded its {max_runtime_seconds} second runtime limit.",
+                            category="runtime",
+                            phase="execution",
+                        )
+                    ],
+                ),
+                code="runtime_limit_exceeded",
+                category="runtime",
+                phase="execution",
+            )
+        if "error" in error_holder:
+            error = error_holder["error"]
+            if isinstance(error, BaseException):
+                raise error
+        return result_holder["result"]
+
+    def _result_from_error(
+        self,
+        scanner_id: str,
+        mode: str,
+        exc: BaseException,
+        *,
+        existing_result: ScanResult | None = None,
+    ) -> ScanResult:
+        if isinstance(exc, ScannerExecutionError):
+            scan_error = ScanError(
+                code=exc.code,
+                message=str(exc),
+                category=exc.category,
+                phase=exc.phase,
+                retryable=exc.retryable,
+                details=exc.details,
+            )
+        else:
+            scan_error = ScanError(
+                code="scanner_unhandled_exception",
+                message=str(exc),
+                category="scanner",
+                phase="execution",
+            )
+        result = existing_result or ScanResult(scanner=scanner_id, mode=mode)
+        normalized = normalize_scan_result(result, scanner=scanner_id, mode=mode)
+        normalized.errors.append(scan_error)
+        return normalize_scan_result(normalized, scanner=scanner_id, mode=mode)
+
+    def _fail_scan_with_error(self, scan_id: int, *, scanner_id: str, mode: str, error: ScanError) -> None:
+        self.database.add_scan_artifacts(
+            scan_id,
+            [error_artifact(scanner_id, error)],
+        )
+        self.database.mark_scan_failed(scan_id, error.message)
+
+    def _watchdog_loop(self) -> None:
+        interval = max(1, self.config.queue.watchdog_interval_seconds)
+        while not self._stop_event.wait(interval):
+            expired = self.database.expire_stale_scans(
+                queued_ttl_seconds=self.config.queue.queued_scan_ttl_seconds,
+                running_grace_seconds=self.config.queue.running_scan_grace_seconds,
+            )
+            if expired:
+                self.logger.warning("watchdog failed %s stale scan(s)", expired)

@@ -1,0 +1,42 @@
+{
+  "started_at": "2026-04-15T13:30:25.698798+00:00",
+  "ended_at": "2026-04-15T13:32:25.769976+00:00",
+  "config": {
+    "duration_minutes": 2,
+    "restart_interval_seconds": 60,
+    "sample_interval_seconds": 5.0,
+    "capacity": 5,
+    "max_concurrent_scans": 1,
+    "max_queued_scans": 4
+  },
+  "summary": {
+    "duration_seconds": 120,
+    "submitted_scans": 35,
+    "submission_status_counts": {
+      "201": 35
+    },
+    "completed_scans": 23,
+    "failed_scans": 12,
+    "recovered_scans": 10,
+    "scanner_failures": 2,
+    "final_active_scans": 0,
+    "restart_events": [
+      {
+        "event": "restart",
+        "at": "2026-04-15T13:31:25.718548+00:00"
+      }
+    ],
+    "avg_wait_seconds": 13.54,
+    "p95_wait_seconds": 37.65,
+    "avg_runtime_seconds": 4.434,
+    "max_queue_depth": 4,
+    "avg_queue_depth": 4,
+    "max_running": 1,
+    "avg_running": 1,
+    "max_active": 5,
+    "avg_active": 5,
+    "samples_over_running_limit": 0,
+    "samples_over_capacity": 0
+  },
+  "results_dir": "/Users/rob/Desktop/PenTesting/load_test_results/20260415T133025Z"
+}

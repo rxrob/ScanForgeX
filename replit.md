@@ -1,0 +1,31 @@
+# SiteWatch
+
+A local security platform for authorized website assessment. Provides an asset inventory, passive scanner, queued external scanner execution (Nuclei, testssl.sh), and OWASP ZAP JSON report import.
+
+## Architecture
+
+- **Entry point**: `app.py` — loads config, initializes DB, starts the HTTP server
+- **Server**: `sitewatch/server.py` — custom `ThreadingHTTPServer` using Python's standard `http.server`; serves both JSON API (`/api/*`) and static frontend (`static/`)
+- **Database**: SQLite via `sitewatch/db.py`; file is `sitewatch.db`
+- **Config**: `config.json` in project root; merged over defaults in `sitewatch/config.py`
+- **Scanners**: `sitewatch/scanners/` — built-in passive scanner, Nuclei, testssl.sh wrappers
+- **Logs**: `sitewatch.log`
+
+## Runtime
+
+- **Language**: Python 3.11 (no external packages — stdlib only)
+- **Port**: 5000 (bound on `0.0.0.0` for Replit preview)
+- **Workflow**: `Start application` — `python app.py`
+
+## Config
+
+Key settings in `config.json`:
+- `host`: `"0.0.0.0"` (required for Replit preview)
+- `port`: `5000`
+- `allowlist_hosts`: domains permitted for scanning
+- `scanner_tools`: paths to Nuclei and testssl.sh binaries
+
+## Notes
+
+- The `nuclei` scanner is marked unavailable (binary not installed); `testssl.sh` is available at `tools/testssl.sh/testssl.sh`
+- A SQL syntax bug in `db.py:list_assets` (missing `(` on first subquery) was fixed during initial setup

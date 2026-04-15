@@ -1,0 +1,1298 @@
+const state = {
+  config: null,
+  assets: [],
+  assetDetail: null,
+  findings: [],
+  scans: [],
+  scanners: [],
+  scanDetail: null,
+  selectedAssetId: null,
+  selectedScanId: null,
+  testTarget: null,
+  loading: false,
+};
+
+const flashEl = document.getElementById("flash");
+const assetForm = document.getElementById("asset-form");
+const scanForm = document.getElementById("scan-form");
+const zapForm = document.getElementById("zap-form");
+const filterForm = document.getElementById("finding-filters");
+const zapFileInput = document.getElementById("zap-file");
+const zapJsonInput = document.getElementById("zap-json");
+
+function flash(message, isError = false) {
+  flashEl.textContent = message;
+  flashEl.classList.toggle("error", isError);
+  window.clearTimeout(flashEl._timer);
+  flashEl._timer = window.setTimeout(() => {
+    flashEl.textContent = "";
+    flashEl.classList.remove("error");
+  }, 4000);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const payload = await response.json();
+  if (!response.ok) {
+    const errorMessage = typeof payload.error === "string"
+      ? payload.error
+      : payload.error?.message;
+    throw new Error(errorMessage || "Request failed");
+  }
+  return payload;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function formatDate(value) {
+  if (!value) return "Never";
+  return new Date(value).toLocaleString();
+}
+
+function formatDuration(durationMs) {
+  if (durationMs == null) return "n/a";
+  if (durationMs < 1000) return `${durationMs} ms`;
+  const seconds = Math.round(durationMs / 100) / 10;
+  return `${seconds}s`;
+}
+
+function severityBadge(severity) {
+  const normalized = severity || "info";
+  return `<span class="badge badge-${normalized}">${normalized}</span>`;
+}
+
+function verificationStatusLabel(status) {
+  if (status === "verified") return "Verified";
+  if (status === "failed") return "Verification failed";
+  return "Unverified";
+}
+
+function verificationBadge(status, label = null) {
+  let badgeClass = "badge-info";
+  if (status === "verified") {
+    badgeClass = "badge-completed";
+  } else if (status === "failed") {
+    badgeClass = "badge-failed";
+  }
+  return `<span class="badge ${badgeClass}">${escapeHtml(label || verificationStatusLabel(status))}</span>`;
+}
+
+function modeLabel(mode, scannerId = "") {
+  if (scannerId === "builtin-passive") {
+    return "Passive";
+  }
+  return mode === "full" ? "Full" : "Quick";
+}
+
+function policyNameForScan(scannerId, mode) {
+  if (scannerId === "builtin-passive") {
+    return "passive";
+  }
+  if (mode === "full") {
+    return "full";
+  }
+  return "quick";
+}
+
+function policyLabel(policyName) {
+  if (policyName === "passive") return "Passive";
+  if (policyName === "full") return "Full";
+  return "Quick";
+}
+
+function getScanPolicy(scannerId, mode) {
+  const policyName = policyNameForScan(scannerId, mode);
+  return {
+    name: policyName,
+    ...(state.config?.scan_policies?.[policyName] || {}),
+  };
+}
+
+function getScanner(scannerId) {
+  return state.scanners.find((item) => item.id === scannerId) || null;
+}
+
+function getAssetById(assetId) {
+  const numericId = Number(assetId);
+  return state.assets.find((asset) => Number(asset.id) === numericId) || null;
+}
+
+function getCurrentScanReason() {
+  return document.getElementById("scan-reason")?.value.trim() || "";
+}
+
+function scopeSummary(asset) {
+  const scopeHost = asset.scope_hostname || asset.root_hostname || asset.host || "";
+  return asset.allow_subdomains
+    ? `${scopeHost} and verified subdomains`
+    : `${scopeHost} only`;
+}
+
+function syncSelectedAssetControls() {
+  const assetId = state.selectedAssetId ? String(state.selectedAssetId) : "";
+  for (const elementId of ["scan-asset-id", "zap-asset-id"]) {
+    const element = document.getElementById(elementId);
+    if (assetId && [...element.options].some((option) => option.value === assetId)) {
+      element.value = assetId;
+    }
+  }
+}
+
+function getSelectedAssetForScanForm() {
+  return getAssetById(document.getElementById("scan-asset-id").value);
+}
+
+function evaluateScanEligibility(asset, scannerId, mode) {
+  if (!asset) {
+    return { allowed: false, reason: "Choose an asset first.", policy: null };
+  }
+  const scanner = getScanner(scannerId);
+  if (!scanner) {
+    return { allowed: false, reason: "Choose a scanner first.", policy: null };
+  }
+  if (!scanner.available) {
+    return {
+      allowed: false,
+      reason: `Install ${scanner.name} before running this scan.`,
+      policy: getScanPolicy(scannerId, mode),
+    };
+  }
+
+  const supportedModes = scanner.supported_modes?.length ? scanner.supported_modes : ["quick"];
+  if (!supportedModes.includes(mode)) {
+    return {
+      allowed: false,
+      reason: `${scanner.name} does not support ${modeLabel(mode, scannerId)} mode.`,
+      policy: getScanPolicy(scannerId, mode),
+    };
+  }
+
+  const policy = getScanPolicy(scannerId, mode);
+  if (policy.require_verified && asset.verification_status !== "verified") {
+    return {
+      allowed: false,
+      reason: `${policyLabel(policy.name)} scans require a verified asset first.`,
+      policy,
+    };
+  }
+
+  return { allowed: true, reason: "", policy };
+}
+
+function refreshAssetSelects() {
+  const selects = [
+    document.getElementById("filter-asset"),
+    document.getElementById("zap-asset-id"),
+    document.getElementById("scan-asset-id"),
+  ];
+
+  for (const select of selects) {
+    const current = select.value;
+    const firstOption = select.id === "filter-asset"
+      ? `<option value="">All assets</option>`
+      : `<option value="">Choose an asset</option>`;
+    select.innerHTML = `${firstOption}${state.assets
+      .map((asset) => {
+        const label = `${asset.name} (${verificationStatusLabel(asset.verification_status)})`;
+        return `<option value="${asset.id}">${escapeHtml(label)}</option>`;
+      })
+      .join("")}`;
+    if ([...select.options].some((option) => option.value === current)) {
+      select.value = current;
+    }
+  }
+
+  syncSelectedAssetControls();
+}
+
+function refreshScannerSelect() {
+  const select = document.getElementById("scan-scanner");
+  const current = select.value;
+  select.innerHTML = `<option value="">Choose a scanner</option>${state.scanners
+    .filter((scanner) => scanner.id !== "zap-report")
+    .map((scanner) => `
+      <option value="${scanner.id}" ${scanner.available ? "" : "disabled"}>
+        ${escapeHtml(scanner.name)}${scanner.available ? "" : " (not installed)"}
+      </option>
+    `)
+    .join("")}`;
+  if ([...select.options].some((option) => option.value === current)) {
+    select.value = current;
+  }
+  syncModeSelect();
+  updateScannerNote();
+}
+
+function syncModeSelect() {
+  const modeSelect = document.getElementById("scan-mode");
+  const scannerId = document.getElementById("scan-scanner").value;
+  const scanner = getScanner(scannerId);
+  const supportedModes = scanner?.supported_modes?.length ? scanner.supported_modes : ["quick"];
+  const current = modeSelect.value;
+  modeSelect.innerHTML = supportedModes
+    .map((mode) => `<option value="${mode}">${modeLabel(mode, scannerId)}</option>`)
+    .join("");
+  const nextValue = supportedModes.includes(current)
+    ? current
+    : (scanner?.default_mode || supportedModes[0] || "quick");
+  modeSelect.value = nextValue;
+}
+
+function updateScannerNote() {
+  const scannerId = document.getElementById("scan-scanner").value;
+  const mode = document.getElementById("scan-mode").value || "quick";
+  const noteEl = document.getElementById("scan-scanner-note");
+  const submitButton = scanForm.querySelector('button[type="submit"]');
+  const scanner = getScanner(scannerId);
+  const asset = getSelectedAssetForScanForm();
+
+  if (!scanner) {
+    noteEl.textContent = "Select an asset and scanner. Install guidance is shown below for anything not yet available.";
+    submitButton.disabled = true;
+    return;
+  }
+
+  const eligibility = evaluateScanEligibility(asset, scannerId, mode);
+  const safety = scanner.safe_by_default ? "passive-safe defaults" : "custom behavior";
+  const availability = scanner.available
+    ? `installed at ${scanner.installed_path || scanner.path_hint || scanner.id}`
+    : `not installed, expected path ${scanner.path_hint || scanner.id}`;
+  const modeDescription = scanner.mode_descriptions?.[mode] || "No mode-specific notes.";
+  const policy = eligibility.policy || getScanPolicy(scannerId, mode);
+  const policyText = `${policyLabel(policy.name)} policy ${policy.require_verified ? "requires" : "allows"} unverified assets, with a max runtime of ${policy.max_runtime_seconds || "?"} seconds.`;
+  const assetText = asset
+    ? `${asset.name} is ${verificationStatusLabel(asset.verification_status).toLowerCase()} and scoped to ${scopeSummary(asset)}.`
+    : "Choose an asset to see whether this mode is allowed.";
+
+  noteEl.textContent = `${scanner.description} ${modeLabel(mode, scannerId)} mode uses ${safety}, is ${availability}, and has a scanner timeout of ${scanner.max_runtime_seconds?.[mode] || "?"} seconds. ${modeDescription} ${policyText} ${assetText}${eligibility.allowed ? " Ready for an authorized scan." : ` ${eligibility.reason}`}`;
+  submitButton.disabled = !eligibility.allowed;
+}
+
+function renderScannerCatalog() {
+  const catalog = document.getElementById("scanner-catalog");
+  catalog.innerHTML = state.scanners
+    .map((scanner) => {
+      const modeSummary = (scanner.supported_modes || ["quick"])
+        .map((mode) => `${modeLabel(mode, scanner.id)} (${scanner.max_runtime_seconds?.[mode] || "?"}s)`)
+        .join(" · ");
+      const installBlocks = Object.entries(scanner.install_guides || {})
+        .map(([platform, commands]) => `
+          <div>
+            <p class="muted"><strong>${escapeHtml(platform)}</strong></p>
+            <pre>${escapeHtml(commands.join("\n"))}</pre>
+          </div>
+        `)
+        .join("");
+      const sources = (scanner.source_links || [])
+        .map((link) => `<a href="${link.url}" target="_blank" rel="noreferrer">${escapeHtml(link.label)}</a>`)
+        .join(" · ");
+      const notes = (scanner.notes || []).map((note) => `<p class="muted">${escapeHtml(note)}</p>`).join("");
+      return `
+        <article class="scanner-item">
+          <div class="finding-head">
+            <strong>${escapeHtml(scanner.name)}</strong>
+            <span class="badge badge-${scanner.available ? "completed" : "failed"}">
+              ${scanner.available ? "installed" : "not installed"}
+            </span>
+          </div>
+          <p>${escapeHtml(scanner.description)}</p>
+          <p class="muted">Safe default: ${scanner.safe_by_default ? "yes" : "no"} · Installed path: ${escapeHtml(scanner.installed_path || "not detected")}</p>
+          <p class="muted">Modes: ${escapeHtml(modeSummary)}</p>
+          ${scanner.version ? `<p class="muted">Version: ${escapeHtml(scanner.version)}</p>` : ""}
+          ${installBlocks ? `<div class="detail-grid">${installBlocks}</div>` : ""}
+          ${sources ? `<p class="muted">Sources: ${sources}</p>` : ""}
+          ${notes}
+        </article>
+      `;
+    })
+    .join("");
+}
+
+function renderTestTarget() {
+  const noteEl = document.getElementById("test-target-note");
+  const actionsEl = document.getElementById("test-target-actions");
+  if (!state.testTarget) {
+    noteEl.textContent = "Test target information is unavailable.";
+    actionsEl.innerHTML = "";
+    return;
+  }
+
+  const selectedMode = document.getElementById("scan-mode").value || "quick";
+  noteEl.textContent = `${state.testTarget.base_url} · allowlisted: ${state.testTarget.allowlisted ? "yes" : "no"} · mode: ${modeLabel(selectedMode)}`;
+  const scanners = state.scanners.filter((scanner) => scanner.id !== "zap-report");
+  actionsEl.innerHTML = scanners
+    .map((scanner) => {
+      const supportedModes = scanner.supported_modes || ["quick"];
+      const enabled = scanner.available
+        && state.testTarget.allowlisted
+        && supportedModes.includes(selectedMode);
+      return `
+        <button
+          class="${scanner.id === "builtin-passive" ? "secondary" : ""}"
+          data-test-scan="${scanner.id}"
+          ${enabled ? "" : "disabled"}
+        >
+          Run ${escapeHtml(scanner.name)} ${modeLabel(selectedMode, scanner.id)} Validation
+        </button>
+      `;
+    })
+    .join("");
+
+  actionsEl.querySelectorAll("[data-test-scan]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const payload = await api("/api/test-target", {
+          method: "POST",
+          body: JSON.stringify({
+            scanner: button.dataset.testScan,
+            mode: document.getElementById("scan-mode").value || "quick",
+          }),
+        });
+        state.selectedScanId = payload.scan.id;
+        flash("Authorized validation scan queued.");
+        await loadData();
+      } catch (error) {
+        flash(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+}
+
+function renderDashboard(summary) {
+  document.getElementById("metric-assets").textContent = summary.asset_count;
+  document.getElementById("metric-scans").textContent = summary.scan_count;
+  document.getElementById("metric-findings").textContent = summary.finding_count;
+  document.getElementById("metric-severity").textContent = `${summary.severity_counts.critical} / ${summary.severity_counts.high} / ${summary.severity_counts.medium} / ${summary.severity_counts.low}`;
+}
+
+function bindAssetDetailClicks(root) {
+  root.querySelectorAll("[data-asset-id]").forEach((assetEl) => {
+    assetEl.addEventListener("click", async () => {
+      const assetId = Number(assetEl.dataset.assetId);
+      state.selectedAssetId = assetId;
+      syncSelectedAssetControls();
+      renderAssets();
+      await loadAssetDetail(assetId);
+      updateScannerNote();
+    });
+  });
+}
+
+function renderAssets() {
+  const tbody = document.getElementById("assets-table");
+  if (!state.assets.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty">No assets yet. Add one above after updating your allowlist.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = state.assets
+    .map((asset) => `
+      <tr
+        class="asset-row ${Number(asset.id) === Number(state.selectedAssetId) ? "is-active" : ""}"
+        data-asset-id="${asset.id}"
+      >
+        <td>
+          <strong>${escapeHtml(asset.name)}</strong>
+          <div class="muted">${escapeHtml(asset.host)}</div>
+        </td>
+        <td>
+          <div>${escapeHtml(scopeSummary(asset))}</div>
+          <div class="muted">${escapeHtml(asset.asset_type || "website")} · ${escapeHtml(asset.environment || "production")}</div>
+        </td>
+        <td>
+          ${verificationBadge(asset.verification_status)}
+          <div class="muted">${escapeHtml(asset.verification_method || "Not verified yet")}</div>
+        </td>
+        <td>
+          ${escapeHtml(asset.latest_scan_status || "Never")}
+          <div class="muted">${formatDate(asset.latest_scan_requested_at)}</div>
+        </td>
+        <td>
+          ${escapeHtml(asset.latest_scan_scanner || "None")}
+          <div class="muted">${asset.latest_scan_mode ? escapeHtml(modeLabel(asset.latest_scan_mode, asset.latest_scan_scanner)) : "No mode yet"}</div>
+        </td>
+        <td>${asset.finding_count}</td>
+      </tr>
+    `)
+    .join("");
+
+  bindAssetDetailClicks(tbody);
+}
+
+function renderFindings() {
+  const list = document.getElementById("findings-list");
+  if (!state.findings.length) {
+    list.innerHTML = `<p class="empty">No findings match your current filters.</p>`;
+    return;
+  }
+
+  list.innerHTML = state.findings
+    .map((finding) => `
+      <article class="finding">
+        <div class="finding-head">
+          <div>
+            <h3>${escapeHtml(finding.title)}</h3>
+            <p class="muted">${escapeHtml(finding.asset_name)} · <a href="${finding.url}" target="_blank" rel="noreferrer">${escapeHtml(finding.url)}</a></p>
+          </div>
+          ${severityBadge(finding.severity)}
+        </div>
+        <p>${escapeHtml(finding.description)}</p>
+        <p><strong>Evidence:</strong> ${escapeHtml(finding.evidence || "No evidence supplied.")}</p>
+        <p><strong>Recommendation:</strong> ${escapeHtml(finding.recommendation)}</p>
+        <p class="muted">Source: ${escapeHtml(finding.source)} · Scanner: ${escapeHtml(finding.scanner || "unknown")}</p>
+      </article>
+    `)
+    .join("");
+}
+
+function renderScans() {
+  const list = document.getElementById("scans-list");
+  if (!state.scans.length) {
+    list.innerHTML = `<p class="empty">No scans have been run yet.</p>`;
+    return;
+  }
+
+  list.innerHTML = state.scans
+    .map((scan) => `
+      <article class="scan" data-scan-detail-id="${scan.id}">
+        <div class="finding-head">
+          <div>
+            <h3>${escapeHtml(scan.asset_name)}</h3>
+            <p class="muted">Authorized Scan · ${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))} · requested ${formatDate(scan.requested_at)}</p>
+          </div>
+          <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
+        </div>
+        <p class="muted">${escapeHtml(scan.asset_base_url)}</p>
+        <p class="muted">Verification: ${escapeHtml(verificationStatusLabel(scan.asset_verification_status))} · Findings: ${scan.finding_count || 0} · Raw artifacts: ${scan.artifact_count || 0} · Runtime cap: ${scan.max_runtime_seconds || "?"}s</p>
+        ${scan.error ? `<p><strong>Error:</strong> ${escapeHtml(scan.error)}</p>` : ""}
+      </article>
+    `)
+    .join("");
+
+  bindScanDetailClicks(list);
+}
+
+function renderComparison(scan) {
+  const comparison = scan.comparison;
+  if (scan.status !== "completed") {
+    return `<p class="empty">Diff becomes available after this scan reaches a final state.</p>`;
+  }
+  if (!comparison || !comparison.previous_scan) {
+    return `<p class="empty">No previous completed scan exists for this asset and scanner yet.</p>`;
+  }
+
+  const newItems = comparison.new_findings.length
+    ? comparison.new_findings.map((finding) => `<li>${escapeHtml(finding.title)} · ${escapeHtml(finding.url)}</li>`).join("")
+    : `<li>No new findings.</li>`;
+  const resolvedItems = comparison.resolved_findings.length
+    ? comparison.resolved_findings.map((finding) => `<li>${escapeHtml(finding.title)} · ${escapeHtml(finding.url)}</li>`).join("")
+    : `<li>No resolved findings.</li>`;
+
+  return `
+    <div class="detail-columns">
+      <article class="artifact artifact-new">
+        <div class="finding-head">
+          <div>
+            <h3>New Since Scan #${comparison.previous_scan.id}</h3>
+            <p class="muted">Compared to ${formatDate(comparison.previous_scan.completed_at)}</p>
+          </div>
+          <span class="badge badge-high">${comparison.new_count}</span>
+        </div>
+        <ul>${newItems}</ul>
+      </article>
+      <article class="artifact artifact-resolved">
+        <div class="finding-head">
+          <div>
+            <h3>Resolved Since Scan #${comparison.previous_scan.id}</h3>
+            <p class="muted">Same asset, scanner, and mode</p>
+          </div>
+          <span class="badge badge-low">${comparison.resolved_count}</span>
+        </div>
+        <ul>${resolvedItems}</ul>
+      </article>
+    </div>
+  `;
+}
+
+function renderSeveritySummary(summary) {
+  return `
+    <div class="summary-grid">
+      <article class="summary-tile">
+        <span>Critical / High</span>
+        <strong>${summary.severity_counts.critical} / ${summary.severity_counts.high}</strong>
+      </article>
+      <article class="summary-tile">
+        <span>Medium / Low</span>
+        <strong>${summary.severity_counts.medium} / ${summary.severity_counts.low}</strong>
+      </article>
+      <article class="summary-tile">
+        <span>Confirmed / Info</span>
+        <strong>${summary.confirmed_count} / ${summary.informational_count}</strong>
+      </article>
+      <article class="summary-tile">
+        <span>Tool Errors / Runtime</span>
+        <strong>${summary.tool_error_count} / ${formatDuration(summary.duration_ms)}</strong>
+      </article>
+    </div>
+  `;
+}
+
+function renderFindingCards(findings, emptyText) {
+  if (!findings.length) {
+    return `<p class="empty">${escapeHtml(emptyText)}</p>`;
+  }
+  return findings
+    .map((finding) => `
+      <article class="artifact">
+        <div class="finding-head">
+          <div>
+            <h3>${escapeHtml(finding.title)}</h3>
+            <p class="muted">${escapeHtml(finding.url)}</p>
+          </div>
+          ${severityBadge(finding.severity)}
+        </div>
+        <p>${escapeHtml(finding.description)}</p>
+        <p><strong>Evidence:</strong> ${escapeHtml(finding.evidence || "No evidence supplied.")}</p>
+        <p><strong>Recommendation:</strong> ${escapeHtml(finding.recommendation)}</p>
+      </article>
+    `)
+    .join("");
+}
+
+function renderArtifacts(artifacts, emptyText) {
+  if (!artifacts.length) {
+    return `<p class="empty">${escapeHtml(emptyText)}</p>`;
+  }
+  return artifacts
+    .map((artifact) => `
+      <article class="artifact">
+        <div class="finding-head">
+          <div>
+            <h3>${escapeHtml(artifact.label)}</h3>
+            <p class="muted">${escapeHtml(artifact.content_type)} · ${escapeHtml(artifact.scanner || "tool")}</p>
+          </div>
+          <span class="badge badge-info">${escapeHtml(artifact.artifact_type)}</span>
+        </div>
+        ${artifact.metadata && Object.keys(artifact.metadata).length
+          ? `<p class="muted">${escapeHtml(JSON.stringify(artifact.metadata))}</p>`
+          : ""
+        }
+        <pre>${escapeHtml(artifact.body || "")}</pre>
+      </article>
+    `)
+    .join("");
+}
+
+function renderToolErrors(errors) {
+  if (!errors.length) {
+    return `<p class="empty">No tool errors were recorded for this scan.</p>`;
+  }
+  return errors
+    .map((error) => `
+      <article class="artifact artifact-error">
+        <div class="finding-head">
+          <div>
+            <h3>${escapeHtml(error.label)}</h3>
+            <p class="muted">${escapeHtml(error.content_type || "text/plain")} · ${formatDate(error.created_at)}</p>
+          </div>
+          <span class="badge badge-failed">error</span>
+        </div>
+        ${error.metadata && Object.keys(error.metadata).length
+          ? `<p class="muted">${escapeHtml(JSON.stringify(error.metadata))}</p>`
+          : ""
+        }
+        <pre>${escapeHtml(error.body || "")}</pre>
+      </article>
+    `)
+    .join("");
+}
+
+function renderTimeline(scans, currentScanId) {
+  if (!scans?.length) {
+    return `<p class="empty">No scan history for this target yet.</p>`;
+  }
+  return `
+    <div class="timeline-list">
+      ${scans.map((scan) => `
+        <button
+          class="timeline-item ${scan.id === currentScanId ? "is-active" : ""}"
+          type="button"
+          data-scan-detail-id="${scan.id}"
+        >
+          <strong>#${scan.id}</strong>
+          <span>${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))}</span>
+          <span>${escapeHtml(scan.status)}</span>
+          <span>${formatDate(scan.requested_at)}</span>
+        </button>
+      `).join("")}
+    </div>
+  `;
+}
+
+function bindScanDetailClicks(root) {
+  root.querySelectorAll("[data-scan-detail-id]").forEach((scanEl) => {
+    scanEl.addEventListener("click", async () => {
+      const scanId = Number(scanEl.dataset.scanDetailId);
+      state.selectedScanId = scanId;
+      await loadScanDetail(scanId);
+    });
+  });
+}
+
+function renderVerificationInstructionCards(verification) {
+  const methods = verification.instructions?.methods || {};
+  return `
+    <div class="verification-grid">
+      <article class="artifact verification-method">
+        <div class="finding-head">
+          <div>
+            <h3>DNS TXT</h3>
+            <p class="muted">Add a TXT record to the root scope</p>
+          </div>
+          <span class="badge badge-info">dns</span>
+        </div>
+        <p><strong>Record:</strong> ${escapeHtml(methods.dns_txt?.record_name || "")}</p>
+        <pre>${escapeHtml(methods.dns_txt?.record_value || "")}</pre>
+      </article>
+      <article class="artifact verification-method">
+        <div class="finding-head">
+          <div>
+            <h3>File</h3>
+            <p class="muted">Expose the token over HTTPS</p>
+          </div>
+          <span class="badge badge-info">file</span>
+        </div>
+        <p><strong>URL:</strong> <a href="${methods.file?.url || "#"}" target="_blank" rel="noreferrer">${escapeHtml(methods.file?.url || "")}</a></p>
+        <pre>${escapeHtml(methods.file?.body || "")}</pre>
+      </article>
+      <article class="artifact verification-method">
+        <div class="finding-head">
+          <div>
+            <h3>Meta Tag</h3>
+            <p class="muted">Place in the document head</p>
+          </div>
+          <span class="badge badge-info">meta</span>
+        </div>
+        <p><strong>Page:</strong> <a href="${methods.meta_tag?.url || "#"}" target="_blank" rel="noreferrer">${escapeHtml(methods.meta_tag?.url || "")}</a></p>
+        <pre>${escapeHtml(methods.meta_tag?.tag || "")}</pre>
+      </article>
+    </div>
+  `;
+}
+
+function renderVerificationChecks(lastCheck) {
+  if (!lastCheck?.checks?.length) {
+    return "";
+  }
+  return `
+    <div class="stack">
+      ${lastCheck.checks.map((check) => `
+        <article class="artifact ${check.success ? "" : "artifact-error"}">
+          <div class="finding-head">
+            <div>
+              <h3>${escapeHtml(check.method)}</h3>
+              <p class="muted">${escapeHtml(check.message)}</p>
+            </div>
+            <span class="badge ${check.success ? "badge-completed" : "badge-failed"}">${check.success ? "passed" : "failed"}</span>
+          </div>
+        </article>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderPolicySummary() {
+  if (!state.config?.scan_policies) {
+    return "";
+  }
+  return Object.entries(state.config.scan_policies)
+    .map(([name, policy]) => `${policyLabel(name)}: ${policy.require_verified ? "verified asset required" : "unverified allowed"} · ${policy.max_runtime_seconds}s`)
+    .join(" | ");
+}
+
+function assetAllowedModes(asset) {
+  return ["passive", "quick", "full"]
+    .filter((policyName) => {
+      const policy = state.config?.scan_policies?.[policyName];
+      if (!policy) return false;
+      if (policy.require_verified) {
+        return asset.verification_status === "verified";
+      }
+      return true;
+    })
+    .map((policyName) => policyLabel(policyName))
+    .join(" · ");
+}
+
+function renderAssetScanActions(detail) {
+  const asset = detail.asset;
+  const scanners = state.scanners.filter((scanner) => scanner.id !== "zap-report");
+  if (!scanners.length) {
+    return `<p class="empty">No scanners are registered.</p>`;
+  }
+
+  return `
+    <div class="scan-action-grid">
+      ${scanners.map((scanner) => {
+        const supportedModes = scanner.supported_modes?.length ? scanner.supported_modes : ["quick"];
+        const buttons = supportedModes.map((mode) => {
+          const eligibility = evaluateScanEligibility(asset, scanner.id, mode);
+          const policy = eligibility.policy || getScanPolicy(scanner.id, mode);
+          const label = scanner.id === "builtin-passive"
+            ? `Run Authorized Scan`
+            : `Run ${modeLabel(mode, scanner.id)} Assessment`;
+          return `
+            <button
+              type="button"
+              data-run-asset-scan="${asset.id}"
+              data-scanner-id="${scanner.id}"
+              data-mode="${mode}"
+              ${eligibility.allowed ? "" : "disabled"}
+              title="${escapeHtml(eligibility.allowed ? `${policyLabel(policy.name)} policy allows this scan.` : eligibility.reason)}"
+            >
+              ${escapeHtml(label)}
+            </button>
+          `;
+        }).join("");
+        return `
+          <article class="scanner-item">
+            <div class="finding-head">
+              <strong>${escapeHtml(scanner.name)}</strong>
+              <span class="badge badge-${scanner.available ? "completed" : "failed"}">
+                ${scanner.available ? "ready" : "install"}
+              </span>
+            </div>
+            <p>${escapeHtml(scanner.description)}</p>
+            <p class="muted">Supported assessments: ${(scanner.supported_modes || ["quick"]).map((mode) => escapeHtml(modeLabel(mode, scanner.id))).join(" · ")}</p>
+            <div class="button-row">${buttons}</div>
+          </article>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function renderAssetDetail() {
+  const detailEl = document.getElementById("asset-detail");
+  const detail = state.assetDetail;
+  if (!detail) {
+    detailEl.innerHTML = `<p class="empty">Select an asset to review verification status and launch scans.</p>`;
+    return;
+  }
+
+  const asset = detail.asset;
+  const verification = detail.verification;
+  const scope = detail.scope || {
+    label: scopeSummary(asset),
+    allow_subdomains: !!asset.allow_subdomains,
+  };
+  detailEl.innerHTML = `
+    <article class="artifact">
+      <div class="finding-head">
+        <div>
+          <h3>${escapeHtml(asset.name)}</h3>
+          <p class="muted"><a href="${asset.base_url}" target="_blank" rel="noreferrer">${escapeHtml(asset.base_url)}</a></p>
+        </div>
+        ${verificationBadge(verification.status, verification.status_label)}
+      </div>
+      <div class="summary-grid asset-summary-grid">
+        <article class="summary-tile">
+          <span>Verified Scope</span>
+          <strong>${escapeHtml(scope.label)}</strong>
+        </article>
+        <article class="summary-tile">
+          <span>Verification Method</span>
+          <strong>${escapeHtml(verification.method || "Pending")}</strong>
+        </article>
+        <article class="summary-tile">
+          <span>Allowed Scan Modes</span>
+          <strong>${escapeHtml(assetAllowedModes(asset) || "Passive only")}</strong>
+        </article>
+        <article class="summary-tile">
+          <span>Verified At</span>
+          <strong>${asset.verified_at ? formatDate(asset.verified_at) : "Pending"}</strong>
+        </article>
+      </div>
+      <div class="summary-grid asset-summary-grid">
+        <article class="summary-tile">
+          <span>Type / Environment</span>
+          <strong>${escapeHtml(asset.asset_type || "website")} / ${escapeHtml(asset.environment || "production")}</strong>
+        </article>
+        <article class="summary-tile">
+          <span>Recent Scans / Findings</span>
+          <strong>${asset.scan_count || 0} / ${asset.finding_count || 0}</strong>
+        </article>
+        <article class="summary-tile">
+          <span>Hostname</span>
+          <strong>${escapeHtml(asset.host || asset.root_hostname || "")}</strong>
+        </article>
+        <article class="summary-tile">
+          <span>Security Assessment Status</span>
+          <strong>${escapeHtml(verification.status_label)}</strong>
+        </article>
+      </div>
+    </article>
+    <article class="artifact">
+      <div class="finding-head">
+        <div>
+          <h3>Verified Asset Checks</h3>
+          <p class="muted">Run a verification check after placing the token in DNS, a file, or a meta tag.</p>
+        </div>
+      </div>
+      <p><strong>Status:</strong> ${escapeHtml(verification.status_label)}</p>
+      <p><strong>Last checked:</strong> ${formatDate(verification.checked_at)}</p>
+      <p><strong>Method:</strong> ${escapeHtml(verification.method || "Not verified yet")}</p>
+      ${verification.error ? `<p><strong>Last error:</strong> ${escapeHtml(verification.error)}</p>` : ""}
+      <div class="button-row">
+        <button type="button" data-verify-asset="${asset.id}" data-method="auto">Check All Methods</button>
+        <button type="button" class="secondary" data-verify-asset="${asset.id}" data-method="dns_txt">Check DNS TXT</button>
+        <button type="button" class="secondary" data-verify-asset="${asset.id}" data-method="file">Check File</button>
+        <button type="button" class="secondary" data-verify-asset="${asset.id}" data-method="meta_tag">Check Meta Tag</button>
+      </div>
+      ${renderVerificationChecks(verification.last_check)}
+    </article>
+    <article class="artifact">
+      <div class="finding-head">
+        <div>
+          <h3>Verification Instructions</h3>
+          <p class="muted">Verification token: ${escapeHtml(verification.instructions?.token || "")}</p>
+        </div>
+      </div>
+      ${renderVerificationInstructionCards(verification)}
+    </article>
+    <article class="artifact">
+      <div class="finding-head">
+        <div>
+          <h3>Authorized Scan Actions</h3>
+          <p class="muted">Use passive assessments while ownership is still being proven. Quick and full assessments follow the verification policy.</p>
+        </div>
+      </div>
+      <p class="muted">${escapeHtml(renderPolicySummary())}</p>
+      ${renderAssetScanActions(detail)}
+    </article>
+    <article class="artifact">
+      <div class="finding-head">
+        <div>
+          <h3>Asset Timeline</h3>
+          <p class="muted">Recent scans for this asset</p>
+        </div>
+        <span class="badge badge-info">${(detail.recent_scans || []).length}</span>
+      </div>
+      ${renderTimeline(detail.recent_scans || [], state.selectedScanId)}
+    </article>
+  `;
+
+  detailEl.querySelectorAll("[data-verify-asset]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const result = await api(`/api/assets/${asset.id}/verify`, {
+          method: "POST",
+          body: JSON.stringify({ method: button.dataset.method }),
+        });
+        state.assetDetail = result;
+        flash(result.verification.status === "verified" ? "Asset verified." : "Verification check completed.", result.verification.status !== "verified");
+        await loadData();
+      } catch (error) {
+        flash(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+
+  detailEl.querySelectorAll("[data-run-asset-scan]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const scannerId = button.dataset.scannerId;
+      const mode = button.dataset.mode || "quick";
+      button.disabled = true;
+      try {
+        const scan = await api("/api/scans", {
+          method: "POST",
+          body: JSON.stringify({
+            asset_id: Number(asset.id),
+            scanner: scannerId,
+            mode,
+            scan_reason: getCurrentScanReason() || "Requested from the Authorized Scan controls.",
+          }),
+        });
+        state.selectedScanId = scan.id;
+        flash(`${getScanner(scannerId)?.name || scannerId} ${modeLabel(mode, scannerId)} security assessment queued.`);
+        await loadData();
+      } catch (error) {
+        flash(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+
+  bindScanDetailClicks(detailEl);
+}
+
+function renderScanDetail() {
+  const detailEl = document.getElementById("scan-detail");
+  const scan = state.scanDetail;
+  if (!scan) {
+    detailEl.innerHTML = `<p class="empty">Select a scan to inspect the raw output and normalized results.</p>`;
+    return;
+  }
+
+  const report = scan.report || {};
+  const summary = report.summary || scan.summary || {
+    severity_counts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+    confirmed_count: 0,
+    informational_count: 0,
+    tool_error_count: 0,
+    duration_ms: null,
+  };
+  const metadata = report.metadata || {};
+  const asset = metadata.asset || scan.asset || {};
+  const verificationStatus = asset.verification_status || scan.asset_verification_status || "unverified";
+  const scanPolicy = metadata.scan_policy || scan.scan_policy || getScanPolicy(scan.scanner, scan.mode || "quick");
+  const findings = report.findings || [];
+  const informationalResults = report.informational_results || [];
+  const toolOutputs = report.tool_outputs || [];
+  const toolErrors = report.tool_errors || [];
+  const rawArtifacts = report.raw_artifacts || [];
+  const remediation = report.remediation || { text: "No remediation guidance generated yet.", items: [] };
+  const events = report.events || scan.events || [];
+
+  detailEl.innerHTML = `
+    <article class="artifact">
+      <div class="finding-head">
+        <div>
+          <h3>Security Assessment #${scan.id} · ${escapeHtml(scan.asset_name)}</h3>
+          <p class="muted">Authorized Scan · ${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))} · ${escapeHtml(scan.status)}</p>
+        </div>
+        <div class="status-stack">
+          ${verificationBadge(verificationStatus)}
+          <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
+        </div>
+      </div>
+      <div class="button-row detail-actions">
+        <a class="button-link" href="/api/scans/${scan.id}/export.json" target="_blank" rel="noreferrer">Export JSON</a>
+        <a class="button-link secondary" href="/api/scans/${scan.id}/report.txt" target="_blank" rel="noreferrer">Export Remediation Report</a>
+      </div>
+      <p><strong>Target:</strong> <a href="${metadata.target || scan.asset_base_url}" target="_blank" rel="noreferrer">${escapeHtml(metadata.target || scan.asset_base_url)}</a></p>
+      <p><strong>Scope:</strong> ${escapeHtml(scopeSummary(asset))}</p>
+      <p><strong>Asset:</strong> ${escapeHtml(asset.asset_type || scan.asset_type || "website")} · ${escapeHtml(asset.environment || scan.asset_environment || "production")}</p>
+      <p><strong>Verified Asset:</strong> ${escapeHtml(verificationStatusLabel(verificationStatus))} ${(asset.verification_checked_at || scan.asset_verification_checked_at) ? `· checked ${escapeHtml(formatDate(asset.verification_checked_at || scan.asset_verification_checked_at))}` : ""}</p>
+      <p><strong>Policy:</strong> ${escapeHtml(policyLabel(scanPolicy.name || policyNameForScan(scan.scanner, scan.mode || "quick")))} · runtime cap ${scan.max_runtime_seconds || scanPolicy.max_runtime_seconds || "?"} seconds</p>
+      <p><strong>Requested:</strong> ${formatDate(metadata.requested_at || scan.requested_at)}</p>
+      <p><strong>Started:</strong> ${formatDate(metadata.started_at || scan.started_at)}</p>
+      <p><strong>Completed:</strong> ${formatDate(metadata.completed_at || scan.completed_at)}</p>
+      <p><strong>User:</strong> ${escapeHtml(metadata.requester?.user_id || scan.user_id || "local-operator")} · <strong>Requester IP:</strong> ${escapeHtml(metadata.requester?.requester_ip || scan.requester_ip || "n/a")}</p>
+      <p><strong>Assessment Note:</strong> ${escapeHtml(metadata.scan_reason || scan.scan_reason || "No note recorded.")}</p>
+      ${scan.error ? `<p><strong>Final error:</strong> ${escapeHtml(scan.error)}</p>` : ""}
+    </article>
+    ${renderSeveritySummary(summary)}
+    <article class="artifact">
+      <div class="finding-head">
+        <div>
+          <h3>Remediation Report</h3>
+          <p class="muted">Priority guidance for this security assessment</p>
+        </div>
+        <span class="badge badge-info">${remediation.count || 0}</span>
+      </div>
+      <pre>${escapeHtml(remediation.text || "No remediation guidance generated.")}</pre>
+    </article>
+    <article class="artifact">
+      <div class="finding-head">
+        <div>
+          <h3>Target Timeline</h3>
+          <p class="muted">Recent scans for this asset</p>
+        </div>
+        <span class="badge badge-info">${(scan.timeline || []).length}</span>
+      </div>
+      ${renderTimeline(scan.timeline || [], scan.id)}
+    </article>
+    <article class="artifact">
+      <div class="finding-head">
+        <div>
+          <h3>Assessment Diff</h3>
+          <p class="muted">New versus resolved findings</p>
+        </div>
+      </div>
+      ${renderComparison(scan)}
+    </article>
+    <section class="stack">
+      <h3>Confirmed Findings</h3>
+      ${renderFindingCards(findings, "This security assessment stored no confirmed findings.")}
+    </section>
+    <section class="stack">
+      <h3>Informational Output</h3>
+      ${renderFindingCards(informationalResults, "No informational results were normalized for this security assessment.")}
+    </section>
+    <section class="stack">
+      <h3>Tool Output</h3>
+      ${renderArtifacts(toolOutputs, "No tool output artifacts were stored for this security assessment.")}
+    </section>
+    <section class="stack">
+      <h3>Tool Errors</h3>
+      ${renderToolErrors(toolErrors)}
+    </section>
+    <section class="stack">
+      <h3>Raw Artifacts</h3>
+      ${renderArtifacts(rawArtifacts, "No raw artifacts were stored for this security assessment.")}
+    </section>
+    <section class="stack">
+      <h3>Audit Trail</h3>
+      ${renderArtifacts(
+        events.map((event) => ({
+          label: event.event_type,
+          scanner: "audit",
+          artifact_type: "audit-event",
+          content_type: "text/plain",
+          body: event.message,
+          metadata: event.metadata || {},
+        })),
+        "No audit events were recorded for this security assessment."
+      )}
+    </section>
+  `;
+  bindScanDetailClicks(detailEl);
+}
+
+async function loadScanDetail(scanId) {
+  try {
+    state.scanDetail = await api(`/api/scans/${scanId}`);
+    state.selectedScanId = scanId;
+    renderScanDetail();
+  } catch (error) {
+    state.scanDetail = null;
+    renderScanDetail();
+    flash(error.message, true);
+  }
+}
+
+async function loadAssetDetail(assetId) {
+  if (!assetId) {
+    state.assetDetail = null;
+    renderAssetDetail();
+    return;
+  }
+
+  try {
+    state.assetDetail = await api(`/api/assets/${assetId}`);
+    state.selectedAssetId = assetId;
+    syncSelectedAssetControls();
+    renderAssetDetail();
+  } catch (error) {
+    state.assetDetail = null;
+    renderAssetDetail();
+    flash(error.message, true);
+  }
+}
+
+async function loadData() {
+  if (state.loading) return;
+  state.loading = true;
+  try {
+    const [
+      configPayload,
+      summary,
+      assetsPayload,
+      findingsPayload,
+      scansPayload,
+      scannersPayload,
+      testTargetPayload,
+    ] = await Promise.all([
+      api("/api/config"),
+      api("/api/dashboard"),
+      api("/api/assets"),
+      api(buildFindingsPath()),
+      api("/api/scans"),
+      api("/api/scanners"),
+      api("/api/test-target"),
+    ]);
+
+    state.config = configPayload;
+    state.assets = assetsPayload.assets;
+    state.findings = findingsPayload.findings;
+    state.scans = scansPayload.scans;
+    state.scanners = scannersPayload.scanners;
+    state.testTarget = testTargetPayload;
+
+    if (!state.selectedAssetId || !state.assets.some((asset) => Number(asset.id) === Number(state.selectedAssetId))) {
+      state.selectedAssetId = state.assets[0]?.id || null;
+    }
+
+    renderDashboard(summary);
+    refreshAssetSelects();
+    refreshScannerSelect();
+    renderScannerCatalog();
+    renderTestTarget();
+    renderAssets();
+    renderFindings();
+    renderScans();
+
+    if (state.selectedAssetId) {
+      await loadAssetDetail(state.selectedAssetId);
+    } else {
+      state.assetDetail = null;
+      renderAssetDetail();
+    }
+
+    const desiredScanId = state.selectedScanId || state.scans[0]?.id || null;
+    if (desiredScanId) {
+      await loadScanDetail(desiredScanId);
+    } else {
+      state.scanDetail = null;
+      renderScanDetail();
+    }
+  } finally {
+    state.loading = false;
+  }
+}
+
+function buildFindingsPath() {
+  const params = new URLSearchParams();
+  const assetId = document.getElementById("filter-asset").value;
+  const severity = document.getElementById("filter-severity").value;
+  const query = document.getElementById("filter-query").value.trim();
+  if (assetId) params.set("asset_id", assetId);
+  if (severity) params.set("severity", severity);
+  if (query) params.set("q", query);
+  const suffix = params.toString();
+  return suffix ? `/api/findings?${suffix}` : "/api/findings";
+}
+
+assetForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const formData = new FormData(assetForm);
+  const payload = {
+    name: formData.get("name"),
+    root_hostname: formData.get("root_hostname"),
+    allow_subdomains: formData.get("allow_subdomains") === "on",
+    asset_type: formData.get("asset_type"),
+    environment: formData.get("environment"),
+    authorized: formData.get("authorized") === "on",
+  };
+
+  try {
+    const result = await api("/api/assets", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    assetForm.reset();
+    state.selectedAssetId = result.asset.id;
+    flash("Asset created. Finish one of the verification steps before running quick or full authorized scans.");
+    await loadData();
+  } catch (error) {
+    flash(error.message, true);
+  }
+});
+
+scanForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const assetId = document.getElementById("scan-asset-id").value;
+  const scannerId = document.getElementById("scan-scanner").value;
+  const mode = document.getElementById("scan-mode").value;
+  const scanReason = getCurrentScanReason();
+  if (!assetId || !scannerId) {
+    flash("Choose an asset and scanner.", true);
+    return;
+  }
+
+  try {
+    const scan = await api("/api/scans", {
+      method: "POST",
+      body: JSON.stringify({
+        asset_id: Number(assetId),
+        scanner: scannerId,
+        mode,
+        scan_reason: scanReason || "Requested from the SiteWatch interface.",
+      }),
+    });
+    state.selectedAssetId = Number(assetId);
+    state.selectedScanId = scan.id;
+    flash("Authorized scan queued.");
+    await loadData();
+  } catch (error) {
+    flash(error.message, true);
+  }
+});
+
+filterForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const findingsPayload = await api(buildFindingsPath());
+    state.findings = findingsPayload.findings;
+    renderFindings();
+  } catch (error) {
+    flash(error.message, true);
+  }
+});
+
+document.getElementById("scan-scanner").addEventListener("change", () => {
+  syncModeSelect();
+  updateScannerNote();
+  renderTestTarget();
+});
+
+document.getElementById("scan-mode").addEventListener("change", () => {
+  updateScannerNote();
+  renderTestTarget();
+});
+
+document.getElementById("scan-asset-id").addEventListener("change", async () => {
+  state.selectedAssetId = Number(document.getElementById("scan-asset-id").value || 0) || null;
+  syncSelectedAssetControls();
+  renderAssets();
+  updateScannerNote();
+  if (state.selectedAssetId) {
+    await loadAssetDetail(state.selectedAssetId);
+  } else {
+    state.assetDetail = null;
+    renderAssetDetail();
+  }
+});
+
+zapFileInput.addEventListener("change", async (event) => {
+  const [file] = event.target.files;
+  if (!file) return;
+  zapJsonInput.value = await file.text();
+});
+
+zapForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const assetId = document.getElementById("zap-asset-id").value;
+  const reportJson = zapJsonInput.value.trim();
+  if (!assetId || !reportJson) {
+    flash("Choose an asset and provide a ZAP JSON report.", true);
+    return;
+  }
+
+  try {
+    const detail = await api("/api/zap-import", {
+      method: "POST",
+      body: JSON.stringify({ asset_id: Number(assetId), report_json: reportJson }),
+    });
+    state.selectedAssetId = Number(assetId);
+    state.selectedScanId = detail.id;
+    zapForm.reset();
+    flash("ZAP security assessment imported.");
+    await loadData();
+  } catch (error) {
+    flash(error.message, true);
+  }
+});
+
+loadData().catch((error) => flash(error.message, true));
+window.setInterval(() => {
+  loadData().catch(() => {});
+}, 5000);

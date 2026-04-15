@@ -184,6 +184,15 @@ function formatDuration(durationMs) {
   return `${seconds}s`;
 }
 
+function timeAgo(value) {
+  if (!value) return "";
+  const diffMs = Date.now() - new Date(value).getTime();
+  if (diffMs < 30000) return "just now";
+  if (diffMs < 3600000) return `${Math.floor(diffMs / 60000)}m ago`;
+  if (diffMs < 86400000) return `${Math.floor(diffMs / 3600000)}h ago`;
+  return formatDate(value);
+}
+
 function severityBadge(severity) {
   const normalized = severity || "info";
   return `<span class="badge badge-${normalized}">${normalized}</span>`;
@@ -299,7 +308,7 @@ function evaluateScanEligibility(asset, scannerId, mode) {
   if (policy.require_verified && asset.verification_status !== "verified") {
     return {
       allowed: false,
-      reason: `${policyLabel(policy.name)} scans require a verified asset first.`,
+      reason: `${policyLabel(policy.name)} scans require ownership verification. Complete a DNS TXT or HTTP file check first.`,
       policy,
     };
   }
@@ -363,11 +372,12 @@ function syncModeSelect() {
     .map((mode) => {
       const policy = getScanPolicy(scannerId, mode);
       const requiresVerification = policy?.require_verified;
-      const suffix = requiresVerification ? " (verified asset required)" : "";
       if (asset) {
         const eligibility = evaluateScanEligibility(asset, scannerId, mode);
+        const suffix = !eligibility.allowed && requiresVerification ? " — verification required" : "";
         return `<option value="${mode}" ${eligibility.allowed ? "" : "disabled"}>${modeLabel(mode, scannerId)}${suffix}</option>`;
       }
+      const suffix = requiresVerification ? " — verification required" : "";
       return `<option value="${mode}">${modeLabel(mode, scannerId)}${suffix}</option>`;
     })
     .join("");
@@ -514,6 +524,60 @@ function renderDashboard(summary) {
   document.getElementById("metric-severity").textContent = `${summary.severity_counts.critical} / ${summary.severity_counts.high} / ${summary.severity_counts.medium} / ${summary.severity_counts.low}`;
   document.querySelectorAll(".card.metric[data-nav]").forEach((card) => {
     card.classList.add("metric-clickable");
+  });
+  renderLiveQueue();
+}
+
+function renderLiveQueue() {
+  const el = document.getElementById("live-queue");
+  if (!el) return;
+
+  const now = Date.now();
+  const running = state.scans.filter((s) => s.status === "running");
+  const queued = state.scans.filter((s) => s.status === "queued");
+  const recentFailed = state.scans
+    .filter((s) => s.status === "failed")
+    .slice(0, 3);
+  const recentCompleted = state.scans
+    .filter((s) => s.status === "completed" && s.completed_at && (now - new Date(s.completed_at).getTime() < 3600000))
+    .slice(0, 3);
+
+  const chips = [...running, ...queued, ...recentFailed, ...recentCompleted];
+
+  if (!chips.length) {
+    el.innerHTML = "";
+    el.style.display = "none";
+    return;
+  }
+
+  el.style.display = "";
+  el.innerHTML = `
+    <span class="live-queue-label">Live queue</span>
+    ${chips.map((scan) => {
+      const pulse = scan.status === "running" ? `<span class="queue-pulse"></span>` : "";
+      const timeRef = timeAgo(scan.completed_at || scan.started_at || scan.requested_at);
+      return `
+        <button type="button" class="queue-chip is-${scan.status}" data-queue-chip-scan="${scan.id}" title="${escapeHtml(scan.asset_name)} · ${escapeHtml(scan.scanner)} · ${escapeHtml(scan.status)}">
+          ${pulse}
+          <span class="chip-id">#${scan.id}</span>
+          <span class="chip-sep">·</span>
+          <span class="chip-scanner">${escapeHtml(scan.scanner)}</span>
+          <span class="chip-sep">·</span>
+          <span class="chip-asset">${escapeHtml(scan.asset_name)}</span>
+          <span class="badge badge-${scan.status} chip-status-badge">${escapeHtml(scan.status)}</span>
+          ${timeRef ? `<span class="chip-time">${escapeHtml(timeRef)}</span>` : ""}
+        </button>
+      `;
+    }).join("")}
+  `;
+
+  el.querySelectorAll("[data-queue-chip-scan]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const scanId = Number(btn.dataset.queueChipScan);
+      state.selectedScanId = scanId;
+      await loadScanDetail(scanId);
+      navigateTo("section-detail");
+    });
   });
 }
 
@@ -673,14 +737,15 @@ function renderScans() {
         ? `<span class="badge badge-high" title="findings">${scan.finding_count} findings</span>`
         : "";
       return `
-      <article class="scan${isSelected ? " scan-selected" : ""}${isActive ? " scan-active" : ""}" data-scan-detail-id="${scan.id}">
+      <article class="scan${isSelected ? " scan-selected" : ""}${isActive ? ` scan-active scan-status-${scan.status}` : ""}" data-scan-detail-id="${scan.id}">
         <div class="finding-head">
           <div>
             <h3>#${scan.id} · ${escapeHtml(scan.asset_name)}</h3>
-            <p class="muted">${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))} · ${formatDate(scan.requested_at)}</p>
+            <p class="muted">${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))} · <span title="${escapeHtml(formatDate(scan.requested_at))}">${escapeHtml(timeAgo(scan.requested_at) || formatDate(scan.requested_at))}</span></p>
           </div>
           <div class="scan-item-badges">
             ${findingBadge}
+            ${scan.status === "running" ? `<span class="scan-card-pulse" title="Running"></span>` : ""}
             <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
             <button type="button" class="btn-sm secondary" data-asset-jump-id="${scan.asset_id}" title="Go to asset detail">↑ Asset</button>
           </div>
@@ -1452,10 +1517,24 @@ function renderScanDetail() {
   const comparison = scan.comparison || {};
   const comparisonStatus = comparison.status;
 
+  const isQueued = scan.status === "queued";
+  const isRunning = scan.status === "running";
   const progressBanner = isInProgress
-    ? `<div class="scan-progress-banner">
+    ? `<div class="scan-progress-banner scan-progress-banner--${scan.status}">
         <span class="scan-progress-pulse"></span>
-        <span>Scan #${scan.id} is <strong>${escapeHtml(scan.status)}</strong> — auto-refreshing until complete.</span>
+        <div class="scan-progress-content">
+          <strong>${isQueued ? "Accepted — waiting in queue" : "Scan is executing"}</strong>
+          <p class="scan-progress-detail">
+            ${isQueued
+              ? "The scanner will start shortly. This view refreshes automatically every 3 seconds."
+              : "The scanner is active. Any findings shown here may be incomplete until the scan finishes."
+            }
+          </p>
+          <div class="scan-progress-times">
+            ${scan.requested_at ? `<span>Requested ${timeAgo(scan.requested_at)}</span>` : ""}
+            ${scan.started_at ? `<span>Started ${timeAgo(scan.started_at)}</span>` : isRunning ? "" : ""}
+          </div>
+        </div>
       </div>`
     : "";
 
@@ -1472,7 +1551,9 @@ function renderScanDetail() {
       ? `<div class="comparison-summary">${parts.join(", ")}${prevRef}</div>`
       : `<div class="comparison-summary">No changes detected${prevRef}</div>`;
   } else if (scan.status === "completed" && comparisonStatus === "baseline_required") {
-    comparisonSummaryHtml = `<div class="comparison-summary comparison-summary-baseline">This is the first scan for this asset + scanner + mode combination. Run one more scan to establish a comparison baseline.</div>`;
+    comparisonSummaryHtml = `<div class="comparison-summary comparison-summary-baseline">First scan for this asset / scanner / mode — all findings are treated as baseline. Run a second scan to unlock change tracking.</div>`;
+  } else if (scan.status === "completed" && comparisonStatus === "legacy_scan") {
+    comparisonSummaryHtml = `<div class="comparison-summary comparison-summary-baseline">The previous scan used an older format and cannot be directly compared. Comparison will be available after the next completed scan.</div>`;
   }
 
   const target = metadata.target || scan.asset_base_url || "";
@@ -1679,10 +1760,18 @@ function startScanPoll(scanId) {
       const scan = await api(`/api/scans/${scanId}`);
       if (state.selectedScanId !== scanId) { stopScanPoll(); return; }
       state.scanDetail = scan;
+      state.scans = state.scans.map((s) =>
+        s.id === scanId
+          ? { ...s, status: scan.status, finding_count: scan.finding_count, started_at: scan.started_at, completed_at: scan.completed_at, error: scan.error }
+          : s
+      );
       renderScanDetail();
+      renderScans();
+      renderLiveQueue();
       if (scan.status === "completed" || scan.status === "failed") {
         stopScanPoll();
-        flash(`Scan #${scanId} ${scan.status}.`);
+        const statusLabel = scan.status === "completed" ? "completed" : "failed";
+        flash(`Scan #${scanId} ${statusLabel}. ${scan.finding_count ? `${scan.finding_count} finding(s) found.` : "No new findings."}`);
         await loadData();
       }
     } catch (_) {
@@ -1937,8 +2026,10 @@ scanForm.addEventListener("submit", async (event) => {
     });
     state.selectedAssetId = Number(assetId);
     state.selectedScanId = scan.id;
-    flash(`Scan #${scan.id} queued — ${escapeHtml(getScanner(scannerId)?.name || scannerId)} ${modeLabel(mode, scannerId)} assessment.`);
+    const scannerName = getScanner(scannerId)?.name || scannerId;
+    flash(`Scan #${scan.id} queued — ${escapeHtml(scannerName)} ${modeLabel(mode, scannerId)} on ${escapeHtml(getAssetById(assetId)?.name || "asset")}.`);
     await loadData();
+    navigateTo("section-findings");
     startScanPoll(scan.id);
   } catch (error) {
     flash(error.message, true);

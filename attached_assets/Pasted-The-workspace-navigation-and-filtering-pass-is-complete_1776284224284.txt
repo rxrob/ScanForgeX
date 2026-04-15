@@ -1,0 +1,83 @@
+The workspace navigation and filtering pass is complete. Next, improve queue clarity, scan progress visibility, and operator confidence without changing the backend contract.
+
+Do not rewrite the backend. Use the existing API responses exactly as they are.
+
+Focus only on frontend workflow clarity for in-flight and recent scan operations:
+
+1. Queue visibility
+
+* Make the queue state easier to understand from the main workspace
+* Surface:
+
+  * running scans
+  * queued scans
+  * failed recent scans
+  * recently completed scans
+* Present this in a compact operator-friendly way near the scan area or dashboard
+* Do not invent fake progress percentages unless the backend actually provides them
+
+2. Scan status readability
+
+* Make scan cards easier to read at a glance
+* Emphasize:
+
+  * scanner
+  * mode
+  * status
+  * target asset
+  * start / end / last update time if available
+* Make running, queued, completed, and failed states visually distinct but consistent with the current design
+
+3. In-flight scan detail experience
+
+* When a selected scan is running or queued, make the detail panel clearly reflect that
+* Add a stronger in-progress state so the user knows:
+
+  * the scan has been accepted
+  * whether it is waiting or executing
+  * that findings may still be incomplete until terminal state
+* Keep it grounded in actual backend fields
+
+4. Scan submission feedback
+
+* After queueing a scan, make the result more obvious in the UI
+* The newly created scan should be easy to locate and visibly selected
+* If possible with the current data flow, automatically move the user to the scan section and highlight the new scan
+* Preserve the current structured error handling
+
+5. Recent activity panel
+
+* Add a compact “Recent activity” or equivalent section using existing scan data
+* Prioritize what an operator needs first:
+
+  * newest failures
+  * newest running/queued jobs
+  * newest completed jobs
+* Make the entries clickable and route into scan detail cleanly
+
+6. Empty / blocked action clarity
+
+* If scan modes are blocked by verification or policy, make that feel deliberate and readable, not just disabled
+* Improve the wording around:
+
+  * verified required
+  * baseline required
+  * legacy scan history
+  * comparison unavailable
+* Do not add new business logic, just present the current contract more clearly
+
+7. Polling / live refresh polish
+
+* While polling a selected running scan, keep the related scan card and status indicators clearly in sync
+* Avoid flicker or confusing jumps in the selected state
+* Make sure filtered views still update correctly while a selected scan changes state
+
+8. Validation
+
+* Verify queueing a scan still works end to end
+* Verify the newly queued scan becomes visible and selected
+* Verify running / queued / failed / completed scans all render clearly
+* Verify no browser console errors and no broken section navigation
+
+Goal:
+Make the frontend feel trustworthy during live scan operations so an operator can tell what is happening, what finished, what failed, and what needs attention without digging through the whole workspace.

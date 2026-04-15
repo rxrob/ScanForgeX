@@ -729,11 +729,119 @@ th {
   border-left: 3px solid var(--brand);
 }
 
-.scan-progress-banner {
+.scan-active.scan-status-running {
+  border-left-color: #33883b;
+}
+
+.scan-active.scan-status-queued {
+  border-left-color: var(--brand);
+}
+
+.live-queue-bar {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
-  padding: 0.75rem 1.1rem;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0;
+  margin-bottom: 0.25rem;
+}
+
+.live-queue-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  flex-shrink: 0;
+  padding-right: 0.25rem;
+}
+
+.queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.26rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--surface-strong);
+  color: var(--text);
+  transition: background 100ms ease;
+  white-space: nowrap;
+  font-family: inherit;
+}
+
+.queue-chip:hover {
+  background: rgba(63, 43, 19, 0.08);
+}
+
+.queue-chip.is-running {
+  border-color: rgba(51, 112, 51, 0.45);
+  background: rgba(51, 112, 51, 0.07);
+}
+
+.queue-chip.is-queued {
+  border-color: rgba(157, 77, 36, 0.38);
+  background: rgba(157, 77, 36, 0.06);
+}
+
+.queue-chip.is-failed {
+  border-color: rgba(167, 46, 46, 0.38);
+  background: rgba(167, 46, 46, 0.06);
+}
+
+.queue-chip.is-completed {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--muted);
+}
+
+.queue-pulse {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #33883b;
+  animation: pulse-glow 1.2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+@keyframes pulse-glow {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.65); }
+}
+
+.chip-id {
+  font-weight: 700;
+}
+
+.chip-sep {
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+.chip-asset {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip-status-badge {
+  font-size: 0.68rem;
+  padding: 0.1em 0.45em;
+}
+
+.chip-time {
+  font-size: 0.71rem;
+  color: var(--muted);
+}
+
+.scan-progress-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 1rem 1.1rem;
   background: rgba(157, 77, 36, 0.09);
   border: 1px solid rgba(157, 77, 36, 0.22);
   border-radius: var(--radius);
@@ -741,14 +849,53 @@ th {
   font-size: 0.9rem;
 }
 
+.scan-progress-banner--running {
+  background: rgba(51, 112, 51, 0.08);
+  border-color: rgba(51, 112, 51, 0.28);
+}
+
+.scan-progress-content {
+  flex: 1;
+}
+
+.scan-progress-detail {
+  margin: 0.2rem 0 0;
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
+.scan-progress-times {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-top: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.scan-card-pulse {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #33883b;
+  animation: pulse-glow 1.2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
 .scan-progress-pulse {
   display: inline-block;
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
   background: var(--brand);
-  animation: pulse-dot 1.4s ease-in-out infinite;
+  animation: pulse-glow 1.3s ease-in-out infinite;
   flex-shrink: 0;
+  margin-top: 3px;
+}
+
+.scan-progress-banner--running .scan-progress-pulse {
+  background: #33883b;
 }
 
 @keyframes pulse-dot {

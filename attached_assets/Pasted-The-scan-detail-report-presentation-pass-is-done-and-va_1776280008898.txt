@@ -1,0 +1,72 @@
+The scan detail/report presentation pass is done and validated. Next, improve operator workflow speed and navigation without changing the backend contract.
+
+Do not rewrite the backend. Use the current API responses as the source of truth.
+
+Focus only on frontend workflow improvements:
+
+1. Add top-level workspace navigation
+
+* Make the page easier to move through quickly
+* Introduce clear sections or tabs for:
+
+  * Assets
+  * Scans
+  * Findings / recent results
+  * Auth Profiles
+* Keep it lightweight and compatible with the existing static frontend
+* Do not turn this into a heavy SPA rewrite
+
+2. Asset filtering and search
+
+* Add client-side search/filter for assets
+* Support filtering by:
+
+  * verification state
+  * scope type if available
+  * whether baseline is required
+  * whether quick/full scans are allowed
+* Make the filter state obvious and easy to clear
+
+3. Scan filtering and sorting
+
+* Add client-side filtering for scans by:
+
+  * status
+  * scanner
+  * mode
+  * comparison state if present
+* Make newest scans appear first
+* Add a simple “show only actionable” or equivalent filter if it can be grounded in existing data
+
+4. Selection and navigation quality
+
+* Make it easier to move from:
+
+  * asset → recent scans
+  * scan → owning asset
+  * scan → previous comparison scan when available
+* Preserve current selection visibly
+* Avoid confusing reload jumps or lost context
+
+5. Dashboard usefulness
+
+* Make the top dashboard cards clickable where it makes sense
+* If the user clicks Assets, Scans, Findings, or severity stats, move them to the relevant section or apply the relevant filter
+* Keep this grounded in current frontend data, not new backend calls
+
+6. Table/list usability
+
+* Improve readability of long asset and scan lists
+* Sticky headers or better section headers are fine if they fit the current structure
+* Make selected rows/cards visually obvious
+* Keep hover/active states consistent with the current style
+
+7. Validation
+
+* Verify search/filter interactions work without breaking scan submission
+* Verify selecting an asset and then running a scan still behaves correctly
+* Verify deep links inside the page still work after filtering
+* Verify no browser console errors
+
+Goal:
+Turn the current frontend from a readable report surface into a faster day-to-day operator workspace for managing many assets and scans.

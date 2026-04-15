@@ -11,7 +11,119 @@ const state = {
   selectedScanId: null,
   testTarget: null,
   loading: false,
+  assetFilter: { q: "", verification: "" },
+  scanFilter: { status: "", scanner: "", actionable: false, assetId: null },
+  _filtersBound: false,
 };
+
+function navigateTo(sectionId) {
+  document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function applyAssetFilter(assets) {
+  const { q, verification } = state.assetFilter;
+  let result = assets;
+  if (q) {
+    const lower = q.toLowerCase();
+    result = result.filter((a) =>
+      a.name.toLowerCase().includes(lower) ||
+      (a.host || "").toLowerCase().includes(lower) ||
+      (a.asset_type || "").toLowerCase().includes(lower) ||
+      (a.environment || "").toLowerCase().includes(lower)
+    );
+  }
+  if (verification) {
+    result = result.filter((a) => a.verification_status === verification);
+  }
+  return result;
+}
+
+function applyScanFilter(scans) {
+  const { status, scanner, actionable, assetId } = state.scanFilter;
+  let result = scans;
+  if (status) result = result.filter((s) => s.status === status);
+  if (scanner) result = result.filter((s) => s.scanner === scanner);
+  if (actionable) result = result.filter((s) => (s.finding_count || 0) > 0 && s.status === "completed");
+  if (assetId) result = result.filter((s) => Number(s.asset_id) === Number(assetId));
+  return result;
+}
+
+function populateScanFilterScanners() {
+  const select = document.getElementById("scan-filter-scanner");
+  if (!select) return;
+  const current = select.value;
+  const unique = [...new Set(state.scans.map((s) => s.scanner).filter(Boolean))].sort();
+  select.innerHTML = `<option value="">All scanners</option>${unique.map((s) => `<option value="${s}" ${s === current ? "selected" : ""}>${escapeHtml(s)}</option>`).join("")}`;
+}
+
+let _filtersBound = false;
+function bindFilterBars() {
+  if (_filtersBound) return;
+  _filtersBound = true;
+
+  const assetQ = document.getElementById("asset-filter-q");
+  const assetVer = document.getElementById("asset-filter-verification");
+  const assetClear = document.getElementById("asset-filter-clear");
+  if (assetQ) {
+    const applyAsset = () => {
+      state.assetFilter.q = assetQ.value.trim();
+      state.assetFilter.verification = assetVer?.value || "";
+      renderAssets();
+    };
+    assetQ.addEventListener("input", applyAsset);
+    assetVer?.addEventListener("change", applyAsset);
+    assetClear?.addEventListener("click", () => {
+      assetQ.value = "";
+      if (assetVer) assetVer.value = "";
+      state.assetFilter = { q: "", verification: "" };
+      renderAssets();
+    });
+  }
+
+  const scanStatus = document.getElementById("scan-filter-status");
+  const scanScanner = document.getElementById("scan-filter-scanner");
+  const scanActionable = document.getElementById("scan-filter-actionable");
+  const scanClear = document.getElementById("scan-filter-clear");
+  if (scanStatus) {
+    const applyScan = () => {
+      state.scanFilter.status = scanStatus.value;
+      state.scanFilter.scanner = scanScanner?.value || "";
+      state.scanFilter.actionable = scanActionable?.checked || false;
+      renderScans();
+    };
+    scanStatus.addEventListener("change", applyScan);
+    scanScanner?.addEventListener("change", applyScan);
+    scanActionable?.addEventListener("change", applyScan);
+    scanClear?.addEventListener("click", () => {
+      if (scanStatus) scanStatus.value = "";
+      if (scanScanner) scanScanner.value = "";
+      if (scanActionable) scanActionable.checked = false;
+      state.scanFilter = { status: "", scanner: "", actionable: false, assetId: null };
+      updateScanFilterHint();
+      renderScans();
+    });
+  }
+
+  document.querySelectorAll(".card.metric[data-nav]").forEach((card) => {
+    card.addEventListener("click", () => navigateTo(card.dataset.nav));
+  });
+}
+
+function updateScanFilterHint() {
+  const hint = document.getElementById("scan-filter-hint");
+  if (!hint) return;
+  if (state.scanFilter.assetId) {
+    const asset = state.assets.find((a) => Number(a.id) === Number(state.scanFilter.assetId));
+    const name = asset ? escapeHtml(asset.name) : `Asset #${state.scanFilter.assetId}`;
+    hint.innerHTML = `Filtered to scans for <strong>${name}</strong> &nbsp;<button type="button" id="scan-asset-filter-clear" class="btn-sm secondary">Clear</button>`;
+    document.getElementById("scan-asset-filter-clear")?.addEventListener("click", () => {
+      state.scanFilter.assetId = null;
+      renderScans();
+    });
+  } else {
+    hint.textContent = "";
+  }
+}
 
 const flashEl = document.getElementById("flash");
 const assetForm = document.getElementById("asset-form");
@@ -400,11 +512,15 @@ function renderDashboard(summary) {
   document.getElementById("metric-scans").textContent = summary.scan_count;
   document.getElementById("metric-findings").textContent = summary.finding_count;
   document.getElementById("metric-severity").textContent = `${summary.severity_counts.critical} / ${summary.severity_counts.high} / ${summary.severity_counts.medium} / ${summary.severity_counts.low}`;
+  document.querySelectorAll(".card.metric[data-nav]").forEach((card) => {
+    card.classList.add("metric-clickable");
+  });
 }
 
 function bindAssetDetailClicks(root) {
   root.querySelectorAll("[data-asset-id]").forEach((assetEl) => {
-    assetEl.addEventListener("click", async () => {
+    assetEl.addEventListener("click", async (e) => {
+      if (e.target.closest("[data-jump-to-scans]")) return;
       const assetId = Number(assetEl.dataset.assetId);
       state.selectedAssetId = assetId;
       syncSelectedAssetControls();
@@ -413,22 +529,49 @@ function bindAssetDetailClicks(root) {
       updateScannerNote();
     });
   });
+  root.querySelectorAll("[data-jump-to-scans]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const assetId = Number(btn.dataset.jumpToScans);
+      state.scanFilter.assetId = assetId;
+      renderScans();
+      updateScanFilterHint();
+      navigateTo("section-findings");
+    });
+  });
 }
 
 function renderAssets() {
   const tbody = document.getElementById("assets-table");
+  const hint = document.getElementById("asset-filter-hint");
+  const filtered = applyAssetFilter(state.assets);
+
   if (!state.assets.length) {
-    tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state"><span class="empty-state-icon">&#9737;</span><p>No assets registered yet. Add one above after updating your domain allowlist.</p></div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><span class="empty-state-icon">&#9737;</span><p>No assets registered yet. Add one above after updating your domain allowlist.</p></div></td></tr>`;
+    if (hint) hint.textContent = "";
     return;
   }
 
-  tbody.innerHTML = state.assets
+  const isFiltered = filtered.length !== state.assets.length;
+  if (hint) {
+    hint.textContent = isFiltered
+      ? `Showing ${filtered.length} of ${state.assets.length} assets`
+      : "";
+  }
+
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="7"><p class="empty">No assets match the current filter.</p></td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered
     .map((asset) => {
       const scanStatus = asset.latest_scan_status;
       const scanBadgeClass = scanStatus === "completed" ? "badge-completed"
         : scanStatus === "failed" ? "badge-failed"
         : (scanStatus === "running" || scanStatus === "queued") ? "badge-running"
         : "";
+      const scanCount = state.scans.filter((s) => Number(s.asset_id) === Number(asset.id)).length;
       return `
       <tr
         class="asset-row ${Number(asset.id) === Number(state.selectedAssetId) ? "is-active" : ""}"
@@ -458,6 +601,9 @@ function renderAssets() {
           <div class="muted">${asset.latest_scan_mode ? escapeHtml(modeLabel(asset.latest_scan_mode, asset.latest_scan_scanner)) : ""}</div>
         </td>
         <td>${asset.finding_count}</td>
+        <td>
+          ${scanCount > 0 ? `<button type="button" class="btn-sm secondary" data-jump-to-scans="${asset.id}" title="Filter scans to this asset">Scans (${scanCount}) ↓</button>` : ""}
+        </td>
       </tr>
     `})
     .join("");
@@ -495,27 +641,58 @@ function renderFindings() {
 
 function renderScans() {
   const list = document.getElementById("scans-list");
+  const hint = document.getElementById("scan-filter-hint");
+  populateScanFilterScanners();
+  updateScanFilterHint();
+
   if (!state.scans.length) {
     list.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#9881;</span><p>No scans have been run yet. Select an asset and use the scan form above to queue one.</p></div>`;
+    if (hint) hint.textContent = "";
     return;
   }
 
-  list.innerHTML = state.scans
+  const filtered = applyScanFilter(state.scans);
+  const isFiltered = filtered.length !== state.scans.length;
+  const hintEl = document.getElementById("scan-filter-hint");
+  if (hintEl && !state.scanFilter.assetId) {
+    hintEl.textContent = isFiltered
+      ? `Showing ${filtered.length} of ${state.scans.length} scans`
+      : "";
+  }
+
+  if (!filtered.length) {
+    list.innerHTML = `<p class="empty">No scans match the current filter.</p>`;
+    return;
+  }
+
+  list.innerHTML = filtered
     .map((scan) => {
       const isSelected = state.selectedScanId === scan.id;
       const isActive = scan.status === "queued" || scan.status === "running";
+      const findingBadge = scan.finding_count > 0
+        ? `<span class="badge badge-high" title="findings">${scan.finding_count} findings</span>`
+        : "";
       return `
       <article class="scan${isSelected ? " scan-selected" : ""}${isActive ? " scan-active" : ""}" data-scan-detail-id="${scan.id}">
         <div class="finding-head">
           <div>
             <h3>#${scan.id} · ${escapeHtml(scan.asset_name)}</h3>
-            <p class="muted">Authorized Scan · ${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))} · requested ${formatDate(scan.requested_at)}</p>
+            <p class="muted">${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))} · ${formatDate(scan.requested_at)}</p>
           </div>
-          <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
+          <div class="scan-item-badges">
+            ${findingBadge}
+            <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
+            <button type="button" class="btn-sm secondary" data-asset-jump-id="${scan.asset_id}" title="Go to asset detail">↑ Asset</button>
+          </div>
         </div>
-        <p class="muted">${escapeHtml(scan.asset_base_url)}</p>
-        <p class="muted">Verification: ${escapeHtml(verificationStatusLabel(scan.asset_verification_status))} · Findings: ${scan.finding_count || 0} · Raw artifacts: ${scan.artifact_count || 0} · Runtime cap: ${scan.max_runtime_seconds || "?"}s</p>
-        ${scan.error ? `<p><strong>Error:</strong> ${escapeHtml(scan.error)}</p>` : ""}
+        <p class="muted scan-item-target">${escapeHtml(scan.asset_base_url)}</p>
+        <div class="scan-item-meta">
+          <span>${escapeHtml(verificationStatusLabel(scan.asset_verification_status))}</span>
+          ${scan.finding_count ? `<span>${scan.finding_count} findings</span>` : ""}
+          ${scan.artifact_count ? `<span>${scan.artifact_count} artifacts</span>` : ""}
+          <span>cap ${scan.max_runtime_seconds || "?"}s</span>
+        </div>
+        ${scan.error ? `<p class="scan-item-error"><strong>Error:</strong> ${escapeHtml(scan.error)}</p>` : ""}
       </article>
     `; })
     .join("");
@@ -873,10 +1050,24 @@ function renderTimeline(scans, currentScanId) {
 
 function bindScanDetailClicks(root) {
   root.querySelectorAll("[data-scan-detail-id]").forEach((scanEl) => {
-    scanEl.addEventListener("click", async () => {
+    scanEl.addEventListener("click", async (e) => {
+      if (e.target.closest("[data-asset-jump-id]")) return;
       const scanId = Number(scanEl.dataset.scanDetailId);
       state.selectedScanId = scanId;
       await loadScanDetail(scanId);
+      navigateTo("section-detail");
+    });
+  });
+  root.querySelectorAll("[data-asset-jump-id]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const assetId = Number(btn.dataset.assetJumpId);
+      state.selectedAssetId = assetId;
+      syncSelectedAssetControls();
+      renderAssets();
+      await loadAssetDetail(assetId);
+      updateScannerNote();
+      navigateTo("section-assets");
     });
   });
 }
@@ -1572,6 +1763,7 @@ async function loadData() {
     }
 
     renderDashboard(summary);
+    bindFilterBars();
     refreshAssetSelects();
     refreshScannerSelect();
     renderScannerCatalog();

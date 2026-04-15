@@ -7,8 +7,15 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <nav class="workspace-nav" id="workspace-nav">
+      <a class="workspace-tab" href="#section-register">Queue Scan</a>
+      <a class="workspace-tab" href="#section-assets">Assets</a>
+      <a class="workspace-tab" href="#section-findings">Findings &amp; Scans</a>
+      <a class="workspace-tab" href="#section-auth">Auth Profiles</a>
+      <a class="workspace-tab" href="#section-detail">Report</a>
+    </nav>
     <main class="shell">
-      <section class="hero">
+      <section class="hero" id="section-welcome">
         <div>
           <p class="eyebrow">Authorized Security Assessment Workspace</p>
           <h1>Register assets, verify ownership, and queue scans with guardrails.</h1>
@@ -29,25 +36,25 @@
       </section>
 
       <section class="cards" id="summary-cards">
-        <article class="card metric">
+        <article class="card metric" data-nav="section-assets" title="Go to Assets">
           <span>Assets</span>
           <strong id="metric-assets">0</strong>
         </article>
-        <article class="card metric">
+        <article class="card metric" data-nav="section-findings" title="Go to Scans">
           <span>Scans</span>
           <strong id="metric-scans">0</strong>
         </article>
-        <article class="card metric">
+        <article class="card metric" data-nav="section-findings" title="Go to Findings">
           <span>Findings</span>
           <strong id="metric-findings">0</strong>
         </article>
-        <article class="card metric severity-card">
+        <article class="card metric severity-card" data-nav="section-findings" title="Go to Findings">
           <span>Critical / High / Medium / Low</span>
           <strong id="metric-severity">0 / 0 / 0 / 0</strong>
         </article>
       </section>
 
-      <section class="grid">
+      <section class="grid" id="section-register">
         <article class="card">
           <header class="section-head">
             <div>
@@ -140,7 +147,7 @@
         </article>
       </section>
 
-      <section class="grid">
+      <section class="grid" id="section-assets">
         <article class="card">
           <header class="section-head">
             <div>
@@ -149,6 +156,17 @@
             </div>
             <p class="small-note">Select any row to open asset detail and verification instructions.</p>
           </header>
+          <div class="filter-bar" id="asset-filter-bar">
+            <input id="asset-filter-q" placeholder="Search name, host, type…" autocomplete="off" />
+            <select id="asset-filter-verification">
+              <option value="">All verification states</option>
+              <option value="verified">Verified</option>
+              <option value="unverified">Unverified</option>
+              <option value="failed">Verification failed</option>
+            </select>
+            <button type="button" id="asset-filter-clear" class="secondary btn-sm">Clear</button>
+          </div>
+          <p class="filter-result-hint" id="asset-filter-hint"></p>
           <div class="table-wrap">
             <table>
               <thead>
@@ -159,6 +177,7 @@
                   <th>Latest Scan</th>
                   <th>Scanner</th>
                   <th>Findings</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody id="assets-table"></tbody>
@@ -179,7 +198,7 @@
         </article>
       </section>
 
-      <section class="card">
+      <section class="card" id="section-zap">
         <header class="section-head">
           <div>
             <p class="eyebrow">OWASP ZAP</p>
@@ -207,7 +226,7 @@
         </form>
       </section>
 
-      <section class="grid">
+      <section class="grid" id="section-auth">
         <article class="card">
           <header class="section-head">
             <div>
@@ -244,7 +263,7 @@
         </article>
       </section>
 
-      <section class="grid">
+      <section class="grid" id="section-findings">
         <article class="card">
           <header class="section-head">
             <div>
@@ -277,11 +296,29 @@
               <h2>Security assessment status and history</h2>
             </div>
           </header>
+          <div class="filter-bar" id="scan-filter-bar">
+            <select id="scan-filter-status">
+              <option value="">All statuses</option>
+              <option value="completed">Completed</option>
+              <option value="failed">Failed</option>
+              <option value="queued">Queued</option>
+              <option value="running">Running</option>
+            </select>
+            <select id="scan-filter-scanner">
+              <option value="">All scanners</option>
+            </select>
+            <label class="filter-checkbox">
+              <input type="checkbox" id="scan-filter-actionable" />
+              <span>With findings</span>
+            </label>
+            <button type="button" id="scan-filter-clear" class="secondary btn-sm">Clear</button>
+          </div>
+          <p class="filter-result-hint" id="scan-filter-hint"></p>
           <div id="scans-list" class="stack"></div>
         </article>
       </section>
 
-      <section class="card">
+      <section class="card" id="section-detail">
         <header class="section-head">
           <div>
             <p class="eyebrow">Remediation Report</p>

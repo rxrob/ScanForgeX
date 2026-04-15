@@ -418,7 +418,7 @@ function bindAssetDetailClicks(root) {
 function renderAssets() {
   const tbody = document.getElementById("assets-table");
   if (!state.assets.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="empty">No assets yet. Add one above after updating your allowlist.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state"><span class="empty-state-icon">&#9737;</span><p>No assets registered yet. Add one above after updating your domain allowlist.</p></div></td></tr>`;
     return;
   }
 
@@ -468,7 +468,7 @@ function renderAssets() {
 function renderFindings() {
   const list = document.getElementById("findings-list");
   if (!state.findings.length) {
-    list.innerHTML = `<p class="empty">No findings match your current filters.</p>`;
+    list.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128270;</span><p>No findings match your current filters. Try broadening your search or running a scan.</p></div>`;
     return;
   }
 
@@ -482,10 +482,12 @@ function renderFindings() {
           </div>
           ${severityBadge(finding.severity)}
         </div>
-        <p>${escapeHtml(finding.description)}</p>
-        <p><strong>Evidence:</strong> ${escapeHtml(finding.evidence || "No evidence supplied.")}</p>
-        <p><strong>Recommendation:</strong> ${escapeHtml(finding.recommendation)}</p>
-        <p class="muted">Source: ${escapeHtml(finding.source)} · Scanner: ${escapeHtml(finding.scanner || "unknown")}</p>
+        <div class="finding-body">
+          <p>${escapeHtml(finding.description)}</p>
+          <p class="finding-evidence"><strong>Evidence:</strong> ${escapeHtml(finding.evidence || "No evidence supplied.")}</p>
+          <p><strong>Recommendation:</strong> ${escapeHtml(finding.recommendation)}</p>
+          <p class="muted">Source: ${escapeHtml(finding.source)} · Scanner: ${escapeHtml(finding.scanner || "unknown")}</p>
+        </div>
       </article>
     `)
     .join("");
@@ -494,7 +496,7 @@ function renderFindings() {
 function renderScans() {
   const list = document.getElementById("scans-list");
   if (!state.scans.length) {
-    list.innerHTML = `<p class="empty">No scans have been run yet.</p>`;
+    list.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#9881;</span><p>No scans have been run yet. Select an asset and use the scan form above to queue one.</p></div>`;
     return;
   }
 
@@ -668,9 +670,11 @@ function renderFindingCards(findings, emptyText) {
             ${severityBadge(finding.severity)}
           </div>
         </div>
-        <p>${escapeHtml(finding.description)}</p>
-        <p><strong>Evidence:</strong> ${escapeHtml(finding.evidence || "No evidence supplied.")}</p>
-        <p><strong>Recommendation:</strong> ${escapeHtml(finding.recommendation)}</p>
+        <div class="finding-body">
+          <p>${escapeHtml(finding.description)}</p>
+          <p class="finding-evidence"><strong>Evidence:</strong> ${escapeHtml(finding.evidence || "No evidence supplied.")}</p>
+          <p><strong>Recommendation:</strong> ${escapeHtml(finding.recommendation)}</p>
+        </div>
       </article>
     `)
     .join("");
@@ -919,7 +923,7 @@ function renderAssetDetail() {
   const detailEl = document.getElementById("asset-detail");
   const detail = state.assetDetail;
   if (!detail) {
-    detailEl.innerHTML = `<p class="empty">Select an asset to review verification status and launch scans.</p>`;
+    detailEl.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128274;</span><p>Select an asset from the table above to review verification status and launch scans.</p></div>`;
     return;
   }
 
@@ -1134,7 +1138,7 @@ function renderScanDetail() {
   const detailEl = document.getElementById("scan-detail");
   const scan = state.scanDetail;
   if (!scan) {
-    detailEl.innerHTML = `<p class="empty">Select a scan to inspect the raw output and normalized results.</p>`;
+    detailEl.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128203;</span><p>Select a scan from the list to inspect its output, findings, and comparison diff.</p></div>`;
     return;
   }
 
@@ -1172,30 +1176,32 @@ function renderScanDetail() {
       <div class="finding-head">
         <div>
           <h3>Security Assessment #${scan.id} · ${escapeHtml(scan.asset_name)}</h3>
-          <p class="muted">Authorized Scan · ${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))} · ${escapeHtml(scan.status)}</p>
-        </div>
-        <div class="status-stack">
-          ${verificationBadge(verificationStatus)}
-          <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
+          <div class="scan-meta">
+            <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
+            ${verificationBadge(verificationStatus)}
+            <span class="scan-meta-label">${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))}</span>
+          </div>
         </div>
       </div>
+      ${renderSeveritySummary(summary)}
       <div class="button-row detail-actions">
         <a class="button-link" href="/api/scans/${scan.id}/export.json" target="_blank" rel="noreferrer">Export JSON</a>
         <a class="button-link secondary" href="/api/scans/${scan.id}/report.txt" target="_blank" rel="noreferrer">Export Remediation Report</a>
       </div>
-      <p><strong>Target:</strong> <a href="${metadata.target || scan.asset_base_url}" target="_blank" rel="noreferrer">${escapeHtml(metadata.target || scan.asset_base_url)}</a></p>
-      <p><strong>Scope:</strong> ${escapeHtml(scopeSummary(asset))}</p>
-      <p><strong>Asset:</strong> ${escapeHtml(asset.asset_type || scan.asset_type || "website")} · ${escapeHtml(asset.environment || scan.asset_environment || "production")}</p>
-      <p><strong>Verified Asset:</strong> ${escapeHtml(verificationStatusLabel(verificationStatus))} ${(asset.verification_checked_at || scan.asset_verification_checked_at) ? `· checked ${escapeHtml(formatDate(asset.verification_checked_at || scan.asset_verification_checked_at))}` : ""}</p>
-      <p><strong>Policy:</strong> ${escapeHtml(policyLabel(scanPolicy.name || policyNameForScan(scan.scanner, scan.mode || "quick")))} · runtime cap ${scan.max_runtime_seconds || scanPolicy.max_runtime_seconds || "?"} seconds</p>
-      <p><strong>Requested:</strong> ${formatDate(metadata.requested_at || scan.requested_at)}</p>
-      <p><strong>Started:</strong> ${formatDate(metadata.started_at || scan.started_at)}</p>
-      <p><strong>Completed:</strong> ${formatDate(metadata.completed_at || scan.completed_at)}</p>
-      <p><strong>User:</strong> ${escapeHtml(metadata.requester?.user_id || scan.user_id || "local-operator")} · <strong>Requester IP:</strong> ${escapeHtml(metadata.requester?.requester_ip || scan.requester_ip || "n/a")}</p>
-      <p><strong>Assessment Note:</strong> ${escapeHtml(metadata.scan_reason || scan.scan_reason || "No note recorded.")}</p>
-      ${scan.error ? `<p><strong>Final error:</strong> ${escapeHtml(scan.error)}</p>` : ""}
+      <div class="scan-detail-header">
+        <p><strong>Target:</strong> <a href="${metadata.target || scan.asset_base_url}" target="_blank" rel="noreferrer">${escapeHtml(metadata.target || scan.asset_base_url)}</a></p>
+        <p><strong>Scope:</strong> ${escapeHtml(scopeSummary(asset))}</p>
+        <p><strong>Asset:</strong> ${escapeHtml(asset.asset_type || scan.asset_type || "website")} · ${escapeHtml(asset.environment || scan.asset_environment || "production")}</p>
+        <p><strong>Verified Asset:</strong> ${escapeHtml(verificationStatusLabel(verificationStatus))} ${(asset.verification_checked_at || scan.asset_verification_checked_at) ? `· checked ${escapeHtml(formatDate(asset.verification_checked_at || scan.asset_verification_checked_at))}` : ""}</p>
+        <p><strong>Policy:</strong> ${escapeHtml(policyLabel(scanPolicy.name || policyNameForScan(scan.scanner, scan.mode || "quick")))} · runtime cap ${scan.max_runtime_seconds || scanPolicy.max_runtime_seconds || "?"} seconds</p>
+        <p><strong>Requested:</strong> ${formatDate(metadata.requested_at || scan.requested_at)}</p>
+        <p><strong>Started:</strong> ${formatDate(metadata.started_at || scan.started_at)}</p>
+        <p><strong>Completed:</strong> ${formatDate(metadata.completed_at || scan.completed_at)}</p>
+        <p><strong>User:</strong> ${escapeHtml(metadata.requester?.user_id || scan.user_id || "local-operator")} · <strong>Requester IP:</strong> ${escapeHtml(metadata.requester?.requester_ip || scan.requester_ip || "n/a")}</p>
+        <p><strong>Assessment Note:</strong> ${escapeHtml(metadata.scan_reason || scan.scan_reason || "No note recorded.")}</p>
+        ${scan.error ? `<p class="scan-blocked"><strong>Final error:</strong> ${escapeHtml(scan.error)}</p>` : ""}
+      </div>
     </article>
-    ${renderSeveritySummary(summary)}
     <article class="artifact">
       <div class="finding-head">
         <div>

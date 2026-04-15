@@ -52,11 +52,16 @@ button {
   color: #fff;
   padding: 0.78rem 1.1rem;
   cursor: pointer;
-  transition: transform 120ms ease, opacity 120ms ease;
+  transition: transform 120ms ease, opacity 120ms ease, background 120ms ease;
 }
 
-button:hover {
+button:hover:not(:disabled) {
   transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+
+button:active:not(:disabled) {
+  transform: translateY(0);
 }
 
 .button-link {
@@ -68,6 +73,12 @@ button:hover {
   color: #fff;
   padding: 0.78rem 1.1rem;
   text-decoration: none;
+  transition: transform 120ms ease, filter 120ms ease;
+}
+
+.button-link:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
 }
 
 .button-link.secondary {
@@ -79,8 +90,8 @@ button.secondary {
 }
 
 button:disabled {
-  cursor: progress;
-  opacity: 0.65;
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 input,
@@ -91,6 +102,15 @@ textarea {
   border-radius: 14px;
   padding: 0.8rem 0.9rem;
   background: rgba(255, 255, 255, 0.78);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: rgba(157, 77, 36, 0.4);
+  box-shadow: 0 0 0 3px rgba(157, 77, 36, 0.08);
 }
 
 .shell {
@@ -310,10 +330,16 @@ th {
   border-radius: 18px;
   background: var(--surface-strong);
   padding: 1rem;
+  transition: background 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
 }
 
 .scan {
   cursor: pointer;
+}
+
+.scan:hover {
+  background: rgba(255, 250, 243, 1);
+  border-color: rgba(157, 77, 36, 0.25);
 }
 
 .finding-head {
@@ -337,9 +363,11 @@ th {
   padding: 0.3rem 0.65rem;
   border-radius: 999px;
   color: #fff;
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 700;
   text-transform: uppercase;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .badge-critical {
@@ -482,6 +510,7 @@ th {
   transform: translateY(12px);
   transition: opacity 180ms ease, transform 180ms ease;
   pointer-events: none;
+  z-index: 10;
 }
 
 .flash:not(:empty) {
@@ -495,6 +524,30 @@ th {
 
 .empty {
   color: var(--muted);
+  font-style: italic;
+  padding: 1.2rem 0;
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 2.5rem 1.5rem;
+  text-align: center;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.empty-state-icon {
+  font-size: 2rem;
+  opacity: 0.4;
+  font-style: normal;
+}
+
+.empty-state p {
+  margin: 0;
+  max-width: 36ch;
 }
 
 .timeline-list {
@@ -514,6 +567,11 @@ th {
   background: rgba(255, 255, 255, 0.62);
   color: var(--text);
   padding: 0.85rem 1rem;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.timeline-item:hover {
+  border-color: rgba(157, 77, 36, 0.3);
 }
 
 .timeline-item.is-active {
@@ -530,6 +588,7 @@ th {
   flex-wrap: wrap;
   justify-content: end;
   gap: 0.5rem;
+  flex-shrink: 0;
 }
 
 .badge-new {
@@ -597,6 +656,7 @@ th {
   gap: 0.35rem;
   align-items: center;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .severity-group {
@@ -684,6 +744,44 @@ th {
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.4; transform: scale(0.7); }
+}
+
+.finding-body {
+  margin-top: 0.65rem;
+}
+
+.finding-body p {
+  margin: 0.4rem 0;
+  line-height: 1.55;
+}
+
+.finding-body p strong {
+  color: var(--text);
+}
+
+.finding-evidence {
+  color: var(--muted);
+  font-size: 0.9rem;
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+.scan-meta {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 0.15rem;
+}
+
+.scan-meta-label {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.scan-detail-header p {
+  margin: 0.3rem 0;
+  line-height: 1.5;
 }
 
 @media (max-width: 980px) {

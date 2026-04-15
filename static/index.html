@@ -211,6 +211,43 @@
         <article class="card">
           <header class="section-head">
             <div>
+              <p class="eyebrow">Authentication</p>
+              <h2>Auth profiles</h2>
+            </div>
+          </header>
+          <div id="auth-profiles-list" class="stack"></div>
+        </article>
+        <article class="card">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">Authentication</p>
+              <h2>Create an auth profile</h2>
+            </div>
+          </header>
+          <form id="auth-profile-form" class="stack">
+            <label>
+              <span>Profile Name</span>
+              <input type="text" name="name" required placeholder="My API Bearer Token" />
+            </label>
+            <label>
+              <span>Profile Type</span>
+              <select id="auth-profile-type" name="profile_type" required>
+                <option value="bearer_token">Bearer Token</option>
+                <option value="cookie_session">Cookie Session</option>
+                <option value="custom_headers">Custom Headers</option>
+                <option value="login_profile">Login Profile (placeholder)</option>
+              </select>
+            </label>
+            <div id="auth-profile-dynamic-fields" class="stack"></div>
+            <button type="submit">Create Auth Profile</button>
+          </form>
+        </article>
+      </section>
+
+      <section class="grid">
+        <article class="card">
+          <header class="section-head">
+            <div>
               <p class="eyebrow">Search Findings</p>
               <h2>Filter by asset, severity, or keyword</h2>
             </div>

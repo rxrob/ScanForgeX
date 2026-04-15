@@ -6,6 +6,7 @@ const state = {
   scans: [],
   scanners: [],
   scanDetail: null,
+  authProfiles: [],
   selectedAssetId: null,
   selectedScanId: null,
   testTarget: null,
@@ -37,10 +38,15 @@ async function api(path, options = {}) {
   });
   const payload = await response.json();
   if (!response.ok) {
-    const errorMessage = typeof payload.error === "string"
-      ? payload.error
-      : payload.error?.message;
-    throw new Error(errorMessage || "Request failed");
+    const err = payload.error;
+    if (err && typeof err === "object") {
+      const parts = [err.message || "Request failed"];
+      if (err.code) parts.push(`[${err.code}]`);
+      if (err.category && err.phase) parts.push(`${err.category} · ${err.phase}`);
+      if (err.retryable) parts.push("(retryable)");
+      throw Object.assign(new Error(parts.join(" ")), { structured: err });
+    }
+    throw new Error(typeof err === "string" ? err : "Request failed");
   }
   return payload;
 }
@@ -399,9 +405,12 @@ function renderAssets() {
   }
 
   tbody.innerHTML = state.assets
-    .map((asset) => `
+    .map((asset) => {
+      const compStatus = (asset.comparison || {}).status;
+      const needsBaseline = compStatus === "baseline_required" || compStatus === "legacy_scan";
+      return `
       <tr
-        class="asset-row ${Number(asset.id) === Number(state.selectedAssetId) ? "is-active" : ""}"
+        class="asset-row ${Number(asset.id) === Number(state.selectedAssetId) ? "is-active" : ""} ${needsBaseline ? "asset-needs-baseline" : ""}"
         data-asset-id="${asset.id}"
       >
         <td>
@@ -424,9 +433,12 @@ function renderAssets() {
           ${escapeHtml(asset.latest_scan_scanner || "None")}
           <div class="muted">${asset.latest_scan_mode ? escapeHtml(modeLabel(asset.latest_scan_mode, asset.latest_scan_scanner)) : "No mode yet"}</div>
         </td>
-        <td>${asset.finding_count}</td>
+        <td>
+          ${asset.finding_count}
+          ${needsBaseline ? `<div><span class="badge badge-baseline">baseline needed</span></div>` : ""}
+        </td>
       </tr>
-    `)
+    `})
     .join("");
 
   bindAssetDetailClicks(tbody);
@@ -485,44 +497,98 @@ function renderScans() {
   bindScanDetailClicks(list);
 }
 
+function comparisonFindingList(items, emptyLabel) {
+  if (!items?.length) return `<li class="empty-inline">${escapeHtml(emptyLabel)}</li>`;
+  return items.map((f) => `
+    <li>
+      ${severityBadge(f.severity)}
+      <span>${escapeHtml(f.title)}</span>
+      ${f.url ? `<span class="muted"> · ${escapeHtml(f.url)}</span>` : ""}
+    </li>
+  `).join("");
+}
+
 function renderComparison(scan) {
-  const comparison = scan.comparison;
+  const comparison = scan.comparison || {};
+  const status = comparison.status;
+
   if (scan.status !== "completed") {
     return `<p class="empty">Diff becomes available after this scan reaches a final state.</p>`;
   }
-  if (!comparison || !comparison.previous_scan) {
-    return `<p class="empty">No previous completed scan exists for this asset and scanner yet.</p>`;
+
+  if (!status || status === "legacy_scan") {
+    return `
+      <article class="artifact artifact-warning">
+        <div class="finding-head">
+          <div><h3>Legacy Scan</h3><p class="muted">Contract version predates normalized diffing</p></div>
+          <span class="badge badge-legacy">legacy</span>
+        </div>
+        <p>${escapeHtml(comparison.reason || "This scan was recorded before the current fingerprint contract and cannot be compared safely.")}</p>
+      </article>
+    `;
   }
 
-  const newItems = comparison.new_findings.length
-    ? comparison.new_findings.map((finding) => `<li>${escapeHtml(finding.title)} · ${escapeHtml(finding.url)}</li>`).join("")
-    : `<li>No new findings.</li>`;
-  const resolvedItems = comparison.resolved_findings.length
-    ? comparison.resolved_findings.map((finding) => `<li>${escapeHtml(finding.title)} · ${escapeHtml(finding.url)}</li>`).join("")
-    : `<li>No resolved findings.</li>`;
+  if (status === "baseline_required") {
+    return `
+      <article class="artifact artifact-warning">
+        <div class="finding-head">
+          <div><h3>Baseline Required</h3><p class="muted">No comparable previous scan for this asset + scanner + mode</p></div>
+          <span class="badge badge-baseline">baseline</span>
+        </div>
+        <p>${escapeHtml(comparison.reason || "Run one more scan to establish a comparison baseline.")}</p>
+        ${comparison.previous_scan ? `<p class="muted">Previous scan: #${comparison.previous_scan.id} · ${escapeHtml(comparison.previous_scan.status)} · ${formatDate(comparison.previous_scan.completed_at)}</p>` : ""}
+      </article>
+    `;
+  }
+
+  const prev = comparison.previous_scan;
+  const prevLabel = prev ? `Scan #${prev.id} · ${formatDate(prev.completed_at)}` : "previous scan";
+  const notRechecked = comparison.not_rechecked_findings || [];
 
   return `
-    <div class="detail-columns">
+    <div class="comparison-grid">
       <article class="artifact artifact-new">
         <div class="finding-head">
           <div>
-            <h3>New Since Scan #${comparison.previous_scan.id}</h3>
-            <p class="muted">Compared to ${formatDate(comparison.previous_scan.completed_at)}</p>
+            <h3>New</h3>
+            <p class="muted">Not in ${escapeHtml(prevLabel)}</p>
           </div>
-          <span class="badge badge-high">${comparison.new_count}</span>
+          <span class="badge badge-high">${comparison.new_count ?? 0}</span>
         </div>
-        <ul>${newItems}</ul>
+        <ul class="comparison-list">${comparisonFindingList(comparison.new_findings, "No new findings.")}</ul>
+      </article>
+      <article class="artifact artifact-recurring">
+        <div class="finding-head">
+          <div>
+            <h3>Recurring</h3>
+            <p class="muted">Present in both scans</p>
+          </div>
+          <span class="badge badge-medium">${comparison.recurring_count ?? 0}</span>
+        </div>
+        <ul class="comparison-list">${comparisonFindingList(comparison.recurring_findings, "No recurring findings.")}</ul>
       </article>
       <article class="artifact artifact-resolved">
         <div class="finding-head">
           <div>
-            <h3>Resolved Since Scan #${comparison.previous_scan.id}</h3>
-            <p class="muted">Same asset, scanner, and mode</p>
+            <h3>Resolved</h3>
+            <p class="muted">Was in ${escapeHtml(prevLabel)}</p>
           </div>
-          <span class="badge badge-low">${comparison.resolved_count}</span>
+          <span class="badge badge-low">${comparison.resolved_count ?? 0}</span>
         </div>
-        <ul>${resolvedItems}</ul>
+        <ul class="comparison-list">${comparisonFindingList(comparison.resolved_findings, "No resolved findings.")}</ul>
       </article>
+      ${notRechecked.length ? `
+        <article class="artifact artifact-warning">
+          <div class="finding-head">
+            <div>
+              <h3>Not Rechecked</h3>
+              <p class="muted">Existed before this scan started</p>
+            </div>
+            <span class="badge badge-info">${comparison.not_rechecked_count ?? 0}</span>
+          </div>
+          <ul class="comparison-list">${comparisonFindingList(notRechecked, "None.")}</ul>
+        </article>
+      ` : ""}
     </div>
   `;
 }
@@ -550,6 +616,19 @@ function renderSeveritySummary(summary) {
   `;
 }
 
+function observationStateBadge(state) {
+  if (!state) return "";
+  const map = {
+    new: "badge-new",
+    recurring: "badge-recurring",
+    resolved: "badge-low",
+    baseline_required: "badge-baseline",
+    legacy_scan: "badge-legacy",
+    not_rechecked: "badge-info",
+  };
+  return `<span class="badge ${map[state] || "badge-info"}">${escapeHtml(state.replace(/_/g, " "))}</span>`;
+}
+
 function renderFindingCards(findings, emptyText) {
   if (!findings.length) {
     return `<p class="empty">${escapeHtml(emptyText)}</p>`;
@@ -562,12 +641,41 @@ function renderFindingCards(findings, emptyText) {
             <h3>${escapeHtml(finding.title)}</h3>
             <p class="muted">${escapeHtml(finding.url)}</p>
           </div>
-          ${severityBadge(finding.severity)}
+          <div class="badge-stack">
+            ${finding.observation_state ? observationStateBadge(finding.observation_state) : ""}
+            ${severityBadge(finding.severity)}
+          </div>
         </div>
         <p>${escapeHtml(finding.description)}</p>
         <p><strong>Evidence:</strong> ${escapeHtml(finding.evidence || "No evidence supplied.")}</p>
         <p><strong>Recommendation:</strong> ${escapeHtml(finding.recommendation)}</p>
       </article>
+    `)
+    .join("");
+}
+
+const SEVERITY_LEVELS = ["critical", "high", "medium", "low", "info"];
+
+function renderFindingsByGroup(findings, emptyText) {
+  if (!findings.length) {
+    return `<p class="empty">${escapeHtml(emptyText)}</p>`;
+  }
+  const grouped = {};
+  for (const sev of SEVERITY_LEVELS) grouped[sev] = [];
+  for (const f of findings) {
+    const key = SEVERITY_LEVELS.includes(f.severity) ? f.severity : "info";
+    grouped[key].push(f);
+  }
+  return SEVERITY_LEVELS
+    .filter((sev) => grouped[sev].length > 0)
+    .map((sev) => `
+      <div class="severity-group">
+        <div class="severity-group-header">
+          ${severityBadge(sev)}
+          <span>${grouped[sev].length} finding${grouped[sev].length !== 1 ? "s" : ""}</span>
+        </div>
+        ${renderFindingCards(grouped[sev], "")}
+      </div>
     `)
     .join("");
 }
@@ -886,6 +994,19 @@ function renderAssetDetail() {
     <article class="artifact">
       <div class="finding-head">
         <div>
+          <h3>Auth Profile</h3>
+          <p class="muted">Attached authentication credentials for authenticated scanning</p>
+        </div>
+        ${asset.auth_profile_id
+          ? `<span class="badge badge-completed">attached</span>`
+          : `<span class="badge badge-info">none</span>`
+        }
+      </div>
+      ${renderAssetAuthProfileSection(asset)}
+    </article>
+    <article class="artifact">
+      <div class="finding-head">
+        <div>
           <h3>Asset Timeline</h3>
           <p class="muted">Recent scans for this asset</p>
         </div>
@@ -931,6 +1052,49 @@ function renderAssetDetail() {
         });
         state.selectedScanId = scan.id;
         flash(`${getScanner(scannerId)?.name || scannerId} ${modeLabel(mode, scannerId)} security assessment queued.`);
+        await loadData();
+      } catch (error) {
+        flash(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+
+  detailEl.querySelectorAll("[data-attach-auth-profile]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const assetId = Number(button.dataset.attachAuthProfile);
+      const selectEl = detailEl.querySelector(`#attach-auth-profile-select-${assetId}`);
+      const profileId = selectEl ? Number(selectEl.value) : null;
+      if (!profileId) {
+        flash("Choose an auth profile to attach.", true);
+        return;
+      }
+      button.disabled = true;
+      try {
+        await api(`/api/assets/${assetId}/auth-profile`, {
+          method: "POST",
+          body: JSON.stringify({ auth_profile_id: profileId }),
+        });
+        flash("Auth profile attached.");
+        await loadData();
+      } catch (error) {
+        flash(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+
+  detailEl.querySelectorAll("[data-detach-auth-profile]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const assetId = Number(button.dataset.detachAuthProfile);
+      button.disabled = true;
+      try {
+        await api(`/api/assets/${assetId}/auth-profile`, {
+          method: "DELETE",
+        });
+        flash("Auth profile detached.");
         await loadData();
       } catch (error) {
         flash(error.message, true);
@@ -1031,7 +1195,7 @@ function renderScanDetail() {
     </article>
     <section class="stack">
       <h3>Confirmed Findings</h3>
-      ${renderFindingCards(findings, "This security assessment stored no confirmed findings.")}
+      ${renderFindingsByGroup(findings, "This security assessment stored no confirmed findings.")}
     </section>
     <section class="stack">
       <h3>Informational Output</h3>
@@ -1110,6 +1274,7 @@ async function loadData() {
       scansPayload,
       scannersPayload,
       testTargetPayload,
+      authProfilesPayload,
     ] = await Promise.all([
       api("/api/config"),
       api("/api/dashboard"),
@@ -1118,6 +1283,7 @@ async function loadData() {
       api("/api/scans"),
       api("/api/scanners"),
       api("/api/test-target"),
+      api("/api/auth-profiles"),
     ]);
 
     state.config = configPayload;
@@ -1126,6 +1292,7 @@ async function loadData() {
     state.scans = scansPayload.scans;
     state.scanners = scannersPayload.scanners;
     state.testTarget = testTargetPayload;
+    state.authProfiles = authProfilesPayload.auth_profiles || [];
 
     if (!state.selectedAssetId || !state.assets.some((asset) => Number(asset.id) === Number(state.selectedAssetId))) {
       state.selectedAssetId = state.assets[0]?.id || null;
@@ -1139,6 +1306,7 @@ async function loadData() {
     renderAssets();
     renderFindings();
     renderScans();
+    renderAuthProfiles();
 
     if (state.selectedAssetId) {
       await loadAssetDetail(state.selectedAssetId);
@@ -1157,6 +1325,85 @@ async function loadData() {
   } finally {
     state.loading = false;
   }
+}
+
+function authProfileTypeLabel(profileType) {
+  const labels = {
+    bearer_token: "Bearer Token",
+    cookie_session: "Cookie Session",
+    custom_headers: "Custom Headers",
+    login_profile: "Login Profile",
+  };
+  return labels[profileType] || profileType;
+}
+
+function authStorageBadge(storage) {
+  if (!storage) return "";
+  if (!storage.ready && storage.needs_migration) return `<span class="badge badge-warning">needs migration</span>`;
+  if (!storage.ready) return `<span class="badge badge-failed">not ready</span>`;
+  if (storage.encrypted_at_rest) return `<span class="badge badge-completed">encrypted</span>`;
+  return `<span class="badge badge-info">plain</span>`;
+}
+
+function renderAuthProfileCard(profile) {
+  const summary = profile.summary || {};
+  let summaryText = "";
+  if (profile.profile_type === "bearer_token") {
+    summaryText = `${escapeHtml(summary.scheme || "Bearer")} / header: ${escapeHtml(summary.header_name || "Authorization")} / secret: ${summary.has_secret ? "present" : "missing"}`;
+  } else if (profile.profile_type === "cookie_session") {
+    summaryText = `Cookies: ${escapeHtml((summary.cookie_names || []).join(", ") || "none")} / secret: ${summary.has_secret ? "present" : "missing"}`;
+  } else if (profile.profile_type === "custom_headers") {
+    summaryText = `Headers: ${escapeHtml((summary.header_names || []).join(", ") || "none")} / secret: ${summary.has_secret ? "present" : "missing"}`;
+  } else {
+    summaryText = `Login URL: ${escapeHtml(summary.login_url || "not set")}`;
+  }
+  return `
+    <article class="artifact auth-profile-card" data-auth-profile-id="${profile.id}">
+      <div class="finding-head">
+        <div>
+          <h3>${escapeHtml(profile.name)}</h3>
+          <p class="muted">${escapeHtml(authProfileTypeLabel(profile.profile_type))} · ${escapeHtml(summaryText)}</p>
+        </div>
+        <div class="badge-stack">
+          ${authStorageBadge(profile.storage)}
+          <span class="badge badge-info">#${profile.id}</span>
+        </div>
+      </div>
+      <p class="muted">Created: ${formatDate(profile.created_at)}</p>
+    </article>
+  `;
+}
+
+function renderAuthProfiles() {
+  const container = document.getElementById("auth-profiles-list");
+  if (!container) return;
+  if (!state.authProfiles.length) {
+    container.innerHTML = `<p class="empty">No auth profiles yet. Create one below to enable authenticated scanning.</p>`;
+    return;
+  }
+  container.innerHTML = state.authProfiles.map(renderAuthProfileCard).join("");
+}
+
+function renderAssetAuthProfileSection(asset) {
+  const attached = state.authProfiles.find((p) => p.id === asset.auth_profile_id);
+  const options = state.authProfiles.map((p) => `<option value="${p.id}" ${p.id === asset.auth_profile_id ? "selected" : ""}>${escapeHtml(p.name)} (${escapeHtml(authProfileTypeLabel(p.profile_type))})</option>`).join("");
+
+  return `
+    ${attached ? `
+      <p><strong>Attached:</strong> ${escapeHtml(attached.name)} · ${escapeHtml(authProfileTypeLabel(attached.profile_type))}</p>
+      <p class="muted">${authStorageBadge(attached.storage)} ${escapeHtml(Object.values(attached.summary || {}).map(String).join(" · "))}</p>
+    ` : `<p class="muted">No auth profile attached. Attach one below for authenticated scanning.</p>`}
+    ${state.authProfiles.length ? `
+      <div class="button-row">
+        <select id="attach-auth-profile-select-${asset.id}">
+          <option value="">Select auth profile…</option>
+          ${options}
+        </select>
+        <button type="button" data-attach-auth-profile="${asset.id}">Attach Profile</button>
+        ${attached ? `<button type="button" class="secondary" data-detach-auth-profile="${asset.id}">Detach</button>` : ""}
+      </div>
+    ` : `<p class="muted">Create an auth profile in the Auth Profiles section first.</p>`}
+  `;
 }
 
 function buildFindingsPath() {
@@ -1291,6 +1538,94 @@ zapForm.addEventListener("submit", async (event) => {
     flash(error.message, true);
   }
 });
+
+const authProfileForm = document.getElementById("auth-profile-form");
+const authProfileTypeSelect = document.getElementById("auth-profile-type");
+const authProfileFieldsEl = document.getElementById("auth-profile-dynamic-fields");
+
+function renderAuthProfileDynamicFields(profileType) {
+  if (!authProfileFieldsEl) return;
+  if (profileType === "bearer_token") {
+    authProfileFieldsEl.innerHTML = `
+      <label>Token (secret) <input type="password" name="token" required autocomplete="off" /></label>
+      <label>Header Name <input type="text" name="header_name" value="Authorization" /></label>
+      <label>Scheme <input type="text" name="scheme" value="Bearer" /></label>
+    `;
+  } else if (profileType === "cookie_session") {
+    authProfileFieldsEl.innerHTML = `
+      <label>Cookie Name <input type="text" name="cookie_name" required placeholder="session_id" /></label>
+      <label>Cookie Value (secret) <input type="password" name="cookie_value" required autocomplete="off" /></label>
+      <p class="muted">One cookie pair supported. Add more after creation if needed.</p>
+    `;
+  } else if (profileType === "custom_headers") {
+    authProfileFieldsEl.innerHTML = `
+      <label>Header Name <input type="text" name="header_name" required placeholder="X-API-Key" /></label>
+      <label>Header Value (secret) <input type="password" name="header_value" required autocomplete="off" /></label>
+      <p class="muted">One header pair supported.</p>
+    `;
+  } else {
+    authProfileFieldsEl.innerHTML = `
+      <label>Login URL <input type="url" name="login_url" placeholder="https://example.com/login" /></label>
+      <label>Username Field <input type="text" name="username_field" placeholder="username" /></label>
+      <label>Password Field <input type="text" name="password_field" placeholder="password" /></label>
+      <label>Notes <textarea name="notes" rows="2" placeholder="Placeholder for future authenticated scan automation."></textarea></label>
+    `;
+  }
+}
+
+if (authProfileTypeSelect) {
+  authProfileTypeSelect.addEventListener("change", () => {
+    renderAuthProfileDynamicFields(authProfileTypeSelect.value);
+  });
+  renderAuthProfileDynamicFields(authProfileTypeSelect.value);
+}
+
+if (authProfileForm) {
+  authProfileForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const formData = new FormData(authProfileForm);
+    const profileType = formData.get("profile_type");
+    let settings = {};
+    if (profileType === "bearer_token") {
+      settings = {
+        token: formData.get("token"),
+        header_name: formData.get("header_name") || "Authorization",
+        scheme: formData.get("scheme") || "Bearer",
+      };
+    } else if (profileType === "cookie_session") {
+      const cookieName = formData.get("cookie_name");
+      const cookieValue = formData.get("cookie_value");
+      settings = { cookies: { [cookieName]: cookieValue } };
+    } else if (profileType === "custom_headers") {
+      const headerName = formData.get("header_name");
+      const headerValue = formData.get("header_value");
+      settings = { headers: { [headerName]: headerValue } };
+    } else {
+      settings = {
+        login_url: formData.get("login_url") || "",
+        username_field: formData.get("username_field") || "",
+        password_field: formData.get("password_field") || "",
+        notes: formData.get("notes") || "",
+      };
+    }
+    try {
+      await api("/api/auth-profiles", {
+        method: "POST",
+        body: JSON.stringify({
+          name: formData.get("name"),
+          profile_type: profileType,
+          settings,
+        }),
+      });
+      authProfileForm.reset();
+      renderAuthProfileDynamicFields(authProfileTypeSelect?.value || "bearer_token");
+      flash("Auth profile created.");
+      await loadData();
+    } catch (error) {
+      flash(error.message, true);
+    }
+  });
+}
 
 loadData().catch((error) => flash(error.message, true));
 window.setInterval(() => {

@@ -746,6 +746,64 @@ th {
   50% { opacity: 0.4; transform: scale(0.7); }
 }
 
+.finding-state-new {
+  border-left: 3px solid var(--high);
+}
+
+.finding-state-recurring {
+  border-left: 3px solid var(--medium);
+  opacity: 0.92;
+}
+
+.finding-state-resolved {
+  border-left: 3px solid var(--low);
+  opacity: 0.65;
+}
+
+.finding-state-baseline {
+  border-left: 3px solid #8a6820;
+}
+
+.finding-state-not-rechecked {
+  border-left: 3px solid var(--info);
+  opacity: 0.8;
+}
+
+.comparison-summary {
+  margin: 0.75rem 0 0.25rem;
+  padding: 0.6rem 0.9rem;
+  border-radius: 14px;
+  background: rgba(39, 80, 67, 0.06);
+  border: 1px solid rgba(39, 80, 67, 0.14);
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.comparison-summary strong {
+  color: var(--high);
+}
+
+.comparison-resolved-text {
+  color: var(--success);
+}
+
+.comparison-summary a {
+  color: var(--brand-deep);
+}
+
+.comparison-summary-baseline {
+  background: rgba(138, 104, 32, 0.08);
+  border-color: rgba(138, 104, 32, 0.2);
+  color: #6b5520;
+}
+
+.severity-group-hint {
+  font-weight: 400;
+  font-size: 0.78rem;
+  margin-left: auto;
+}
+
 .finding-body {
   margin-top: 0.65rem;
 }

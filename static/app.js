@@ -653,13 +653,26 @@ function observationStateBadge(state) {
   return `<span class="badge ${map[state] || "badge-info"}">${escapeHtml(state.replace(/_/g, " "))}</span>`;
 }
 
+function observationStateClass(state) {
+  const map = {
+    new: "finding-state-new",
+    recurring: "finding-state-recurring",
+    resolved: "finding-state-resolved",
+    baseline_required: "finding-state-baseline",
+    not_rechecked: "finding-state-not-rechecked",
+  };
+  return map[state] || "";
+}
+
 function renderFindingCards(findings, emptyText) {
   if (!findings.length) {
     return `<p class="empty">${escapeHtml(emptyText)}</p>`;
   }
   return findings
-    .map((finding) => `
-      <article class="artifact">
+    .map((finding) => {
+      const stateClass = observationStateClass(finding.observation_state);
+      return `
+      <article class="artifact ${stateClass}">
         <div class="finding-head">
           <div>
             <h3>${escapeHtml(finding.title)}</h3>
@@ -676,11 +689,21 @@ function renderFindingCards(findings, emptyText) {
           <p><strong>Recommendation:</strong> ${escapeHtml(finding.recommendation)}</p>
         </div>
       </article>
-    `)
+    `; })
     .join("");
 }
 
 const SEVERITY_LEVELS = ["critical", "high", "medium", "low", "info"];
+
+const OBSERVATION_ORDER = ["new", "recurring", "not_rechecked", "resolved"];
+
+function sortFindingsByObservation(findings) {
+  return [...findings].sort((a, b) => {
+    const ai = OBSERVATION_ORDER.indexOf(a.observation_state || "recurring");
+    const bi = OBSERVATION_ORDER.indexOf(b.observation_state || "recurring");
+    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+  });
+}
 
 function renderFindingsByGroup(findings, emptyText) {
   if (!findings.length) {
@@ -694,15 +717,26 @@ function renderFindingsByGroup(findings, emptyText) {
   }
   return SEVERITY_LEVELS
     .filter((sev) => grouped[sev].length > 0)
-    .map((sev) => `
+    .map((sev) => {
+      const sorted = sortFindingsByObservation(grouped[sev]);
+      const stateCounts = {};
+      for (const f of sorted) {
+        const s = f.observation_state || "unknown";
+        stateCounts[s] = (stateCounts[s] || 0) + 1;
+      }
+      const stateHints = Object.entries(stateCounts)
+        .map(([s, c]) => `${c} ${s.replace(/_/g, " ")}`)
+        .join(", ");
+      return `
       <div class="severity-group">
         <div class="severity-group-header">
           ${severityBadge(sev)}
-          <span>${grouped[sev].length} finding${grouped[sev].length !== 1 ? "s" : ""}</span>
+          <span>${sorted.length} finding${sorted.length !== 1 ? "s" : ""}</span>
+          ${stateHints ? `<span class="muted severity-group-hint">${escapeHtml(stateHints)}</span>` : ""}
         </div>
-        ${renderFindingCards(grouped[sev], "")}
+        ${renderFindingCards(sorted, "")}
       </div>
-    `)
+    `; })
     .join("");
 }
 
@@ -1163,12 +1197,31 @@ function renderScanDetail() {
   const events = report.events || scan.events || [];
 
   const isInProgress = scan.status === "queued" || scan.status === "running";
+  const comparison = scan.comparison || {};
+  const comparisonStatus = comparison.status;
+
   const progressBanner = isInProgress
     ? `<div class="scan-progress-banner">
         <span class="scan-progress-pulse"></span>
         <span>Scan #${scan.id} is <strong>${escapeHtml(scan.status)}</strong> — auto-refreshing until complete.</span>
       </div>`
     : "";
+
+  let comparisonSummaryHtml = "";
+  if (scan.status === "completed" && comparisonStatus === "comparable") {
+    const prev = comparison.previous_scan;
+    const parts = [];
+    if (comparison.new_count) parts.push(`<strong>${comparison.new_count} new</strong>`);
+    if (comparison.recurring_count) parts.push(`${comparison.recurring_count} recurring`);
+    if (comparison.resolved_count) parts.push(`<span class="comparison-resolved-text">${comparison.resolved_count} resolved</span>`);
+    if (comparison.not_rechecked_count) parts.push(`${comparison.not_rechecked_count} not rechecked`);
+    const prevRef = prev ? ` since <a href="javascript:void(0)" data-scan-detail-id="${prev.id}">scan #${prev.id}</a> (${formatDate(prev.completed_at)})` : "";
+    comparisonSummaryHtml = parts.length
+      ? `<div class="comparison-summary">${parts.join(", ")}${prevRef}</div>`
+      : `<div class="comparison-summary">No changes detected${prevRef}</div>`;
+  } else if (scan.status === "completed" && comparisonStatus === "baseline_required") {
+    comparisonSummaryHtml = `<div class="comparison-summary comparison-summary-baseline">This is the first scan for this asset + scanner + mode combination. Run one more scan to establish a comparison baseline.</div>`;
+  }
 
   detailEl.innerHTML = `
     ${progressBanner}
@@ -1183,6 +1236,7 @@ function renderScanDetail() {
           </div>
         </div>
       </div>
+      ${comparisonSummaryHtml}
       ${renderSeveritySummary(summary)}
       <div class="button-row detail-actions">
         <a class="button-link" href="/api/scans/${scan.id}/export.json" target="_blank" rel="noreferrer">Export JSON</a>

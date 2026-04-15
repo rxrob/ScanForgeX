@@ -1,0 +1,146 @@
+The application now provides a guided workflow with next-best-action, attention signals, and scan storytelling.
+
+Now evolve the product into a deliverable-driven system.
+
+Do not change backend contracts.
+Do not break any existing flows.
+All current features must remain intact.
+
+Enhance the frontend with the following:
+
+1. Introduce a “Client-Ready Report Mode”
+
+- Add a toggle or button: “Generate Report”
+- This should transform the scan detail into a clean, client-facing format
+- Hide internal/system language (scanner names, raw debug terms)
+- Keep:
+  - findings
+  - severity
+  - recommendations
+- Reframe:
+  - use plain English
+  - remove technical noise
+
+Goal:
+This should look like something you could send to a client without editing.
+
+---
+
+2. Add “Executive Summary” at top of report
+
+For every scan detail:
+
+- Generate a short summary block:
+
+Examples:
+- “No security issues were detected. The system passed all checks.”
+- “7 issues detected. No new risks introduced since last scan.”
+- “3 high-risk issues detected. Immediate attention recommended.”
+
+Use:
+- severity counts
+- comparison data
+- scan status
+
+Keep it 1–2 sentences max.
+
+---
+
+3. Add “Recommended Actions” section
+
+Below summary:
+
+- Show top 3–5 actions:
+  - Fix failed scans
+  - Address high severity findings
+  - Re-run scan after fix
+
+Each item:
+- short
+- clear
+- non-technical
+
+---
+
+4. Add “Download / Export UX”
+
+Improve existing export section:
+
+- Add:
+  - “Download Client Report (PDF-style view)”
+  - “Copy Summary”
+- Make it feel like a deliverable, not a dev tool
+
+---
+
+5. Add “Severity Impact Labels”
+
+Translate severity into business language:
+
+- Critical → “Immediate risk”
+- High → “High priority”
+- Medium → “Moderate risk”
+- Low → “Low impact”
+
+Display alongside severity badges.
+
+---
+
+6. Improve Finding Cards for non-technical readers
+
+For each finding:
+
+- Add:
+  - “What this means” (1 line explanation)
+  - “Why it matters” (impact)
+  - “What to do” (recommendation)
+
+Keep original data, but layer clarity on top.
+
+---
+
+7. Add “Trust Indicators”
+
+Subtle but important:
+
+- “Scan completed successfully”
+- “Verified asset”
+- “Comparison baseline established”
+
+This builds confidence in the output.
+
+---
+
+8. Add “Report Clean Mode”
+
+- Hide:
+  - tool errors
+  - debug info
+  - raw artifacts (unless expanded)
+- Make report visually minimal and professional
+
+---
+
+9. Keep styling consistent
+
+- No new loud colors
+- No heavy UI elements
+- Keep everything aligned with existing design
+
+---
+
+10. Validation
+
+After changes:
+
+- verify UI loads
+- verify scan detail still works
+- verify export works
+- verify no console errors
+- verify report mode toggles correctly
+
+---
+
+Goal:
+
+Transform scan detail from a technical report into a client-facing deliverable that communicates risk, impact, and next steps clearly.

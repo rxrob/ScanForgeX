@@ -1979,3 +1979,224 @@ th {
     font-size: 1.4rem;
   }
 }
+
+/* ── Report mode toggle ─────────────────────────────────────── */
+
+.report-mode-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.report-mode-btn {
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.35rem 0.9rem;
+  border-radius: 20px;
+  border: 1.5px solid var(--brand-deep);
+  background: transparent;
+  color: var(--brand-deep);
+  cursor: pointer;
+  letter-spacing: 0.01em;
+  transition: background 0.15s, color 0.15s;
+}
+
+.report-mode-btn:hover {
+  background: var(--brand-deep);
+  color: #fff;
+}
+
+.report-mode-label {
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* ── Trust indicators ───────────────────────────────────────── */
+
+.trust-indicators {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.65rem;
+}
+
+.trust-chip {
+  font-size: 0.76rem;
+  font-weight: 500;
+  padding: 0.2rem 0.6rem;
+  border-radius: 20px;
+  background: rgba(39, 80, 67, 0.07);
+  border: 1px solid rgba(39, 80, 67, 0.18);
+  color: #275043;
+  letter-spacing: 0.01em;
+}
+
+/* ── Executive summary ──────────────────────────────────────── */
+
+.exec-summary {
+  margin: 1rem 0 0.75rem;
+  padding: 1rem 1.1rem;
+  background: rgba(39, 80, 67, 0.05);
+  border-left: 3px solid var(--brand-deep);
+  border-radius: 0 10px 10px 0;
+}
+
+.exec-summary-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--brand-deep);
+  margin-bottom: 0.35rem;
+}
+
+.exec-summary-text {
+  font-size: 1rem;
+  line-height: 1.65;
+  color: var(--text);
+  margin: 0;
+}
+
+/* ── Recommended actions ────────────────────────────────────── */
+
+.recommended-actions {
+  margin: 0.75rem 0;
+  padding: 0.85rem 1.1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.recommended-actions-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 0.5rem;
+}
+
+.recommended-action-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.recommended-action-item {
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+/* ── Clean mode header card ─────────────────────────────────── */
+
+.report-header-card-clean {
+  border-top: 3px solid var(--brand-deep);
+}
+
+/* ── Severity impact labels ─────────────────────────────────── */
+
+.severity-impact-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0.18rem 0.55rem;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+.severity-impact-critical {
+  background: rgba(185, 28, 28, 0.1);
+  color: #b91c1c;
+  border: 1px solid rgba(185, 28, 28, 0.25);
+}
+
+.severity-impact-high {
+  background: rgba(194, 65, 12, 0.1);
+  color: #c2410c;
+  border: 1px solid rgba(194, 65, 12, 0.25);
+}
+
+.severity-impact-medium {
+  background: rgba(138, 104, 32, 0.1);
+  color: #8a6820;
+  border: 1px solid rgba(138, 104, 32, 0.25);
+}
+
+.severity-impact-low {
+  background: rgba(100, 116, 139, 0.1);
+  color: #475569;
+  border: 1px solid rgba(100, 116, 139, 0.2);
+}
+
+.severity-impact-info {
+  background: rgba(100, 116, 139, 0.07);
+  color: #64748b;
+  border: 1px solid rgba(100, 116, 139, 0.15);
+}
+
+/* ── Clean-mode finding cards ───────────────────────────────── */
+
+.finding-card-clean {
+  border-left-width: 3px;
+}
+
+.finding-impact-text {
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* ── Print / download styles ────────────────────────────────── */
+
+.no-print {
+  /* marker class — used by @media print */
+}
+
+@media print {
+  .no-print,
+  .workspace-nav,
+  #system-status,
+  #next-action-panel,
+  #summary-cards,
+  #live-queue,
+  #attention-panel,
+  #activity-timeline,
+  #section-register,
+  #section-assets,
+  #section-zap,
+  #section-auth,
+  #section-findings .card > header,
+  #section-findings .scan-list-col,
+  #flash {
+    display: none !important;
+  }
+
+  body {
+    background: #fff;
+    color: #111;
+  }
+
+  .shell {
+    padding: 0;
+    max-width: 100%;
+  }
+
+  .report-header-card,
+  .artifact,
+  .exec-summary,
+  .recommended-actions {
+    box-shadow: none;
+    border: 1px solid #ddd;
+    break-inside: avoid;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+}

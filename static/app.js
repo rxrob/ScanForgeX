@@ -1307,6 +1307,37 @@ function renderFindingCards(findings, emptyText) {
   return findings
     .map((finding) => {
       const stateClass = observationStateClass(finding.observation_state);
+      if (_reportCleanMode) {
+        const impactNote = severityImpactNote(finding.severity);
+        return `
+        <article class="artifact ${stateClass} finding-card-clean">
+          <div class="finding-head">
+            <div>
+              <h3>${escapeHtml(finding.title)}</h3>
+            </div>
+            <div class="badge-stack">
+              <span class="severity-impact-label severity-impact-${finding.severity || "info"}">${escapeHtml(severityImpactLabel(finding.severity))}</span>
+              ${severityBadge(finding.severity)}
+            </div>
+          </div>
+          <div class="finding-body">
+            <div class="finding-field">
+              <span class="finding-field-label">What this means</span>
+              <p class="finding-field-text">${escapeHtml(finding.description)}</p>
+            </div>
+            ${impactNote ? `
+            <div class="finding-field">
+              <span class="finding-field-label">Why it matters</span>
+              <p class="finding-field-text finding-impact-text">${escapeHtml(impactNote)}</p>
+            </div>` : ""}
+            <div class="finding-field">
+              <span class="finding-field-label">What to do</span>
+              <p class="finding-field-text">${escapeHtml(finding.recommendation || "No recommendation recorded.")}</p>
+            </div>
+          </div>
+        </article>
+      `;
+      }
       const evidenceText = finding.evidence || "No evidence supplied.";
       return `
       <article class="artifact ${stateClass}">
@@ -1349,6 +1380,7 @@ function sortFindingsByObservation(findings) {
 }
 
 let _collapseIdCounter = 0;
+let _reportCleanMode = false;
 
 function renderFindingsByGroup(findings, emptyText) {
   if (!findings.length) {
@@ -1872,6 +1904,91 @@ function renderAssetDetail() {
   bindScanDetailClicks(detailEl);
 }
 
+function severityImpactLabel(severity) {
+  return { critical: "Immediate risk", high: "High priority", medium: "Moderate risk", low: "Low impact", info: "Informational" }[severity] || severity;
+}
+
+function severityImpactNote(severity) {
+  return {
+    critical: "This issue poses an immediate security risk and requires urgent remediation.",
+    high: "This is a high-priority concern that should be addressed promptly.",
+    medium: "This issue could be exploited under certain conditions and warrants attention.",
+    low: "This issue has limited direct impact but should be tracked and addressed.",
+    info: "This is an informational finding with no direct security impact.",
+  }[severity] || "";
+}
+
+function buildExecSummaryText(scan, findings, summary, comparison) {
+  const sev = summary.severity_counts || {};
+  const totalFindings = findings.length;
+  const compStatus = comparison.status;
+
+  if (scan.status === "failed") {
+    return "This assessment did not complete successfully. The results shown may be incomplete — please review the scan configuration and retry.";
+  }
+  if (totalFindings === 0) {
+    return "No security issues were detected during this assessment. All checks passed successfully.";
+  }
+
+  const critHigh = (sev.critical || 0) + (sev.high || 0);
+  const newCount = findings.filter((f) => f.observation_state === "new").length;
+  const recurringCount = findings.filter((f) => f.observation_state === "recurring").length;
+  let s1 = `${totalFindings} security issue${totalFindings !== 1 ? "s were" : " was"} identified during this assessment.`;
+  let s2 = "";
+
+  if (compStatus === "comparable") {
+    if (newCount > 0 && critHigh > 0) {
+      s2 = ` ${newCount} new issue${newCount !== 1 ? "s were" : " was"} introduced since the last scan, including high-priority items that require immediate attention.`;
+    } else if (newCount > 0) {
+      s2 = ` ${newCount} new issue${newCount !== 1 ? "s were" : " was"} not present in the previous assessment.`;
+    } else if (recurringCount > 0 && newCount === 0) {
+      s2 = " All findings were also present in the previous scan — no new risks have been introduced.";
+    }
+  } else if (compStatus === "baseline_required") {
+    s2 = " This is the first assessment of this type; results establish a baseline for future comparison.";
+  }
+
+  if (critHigh > 0 && s2 === "") {
+    s2 = ` ${critHigh} issue${critHigh !== 1 ? "s are" : " is"} rated high priority or above and should be addressed promptly.`;
+  }
+  return s1 + s2;
+}
+
+function buildRecommendedActions(scan, findings, summary, comparison) {
+  const sev = summary.severity_counts || {};
+  const critHigh = (sev.critical || 0) + (sev.high || 0);
+  const medium = sev.medium || 0;
+  const newCount = findings.filter((f) => f.observation_state === "new").length;
+  const recurringCount = findings.filter((f) => f.observation_state === "recurring").length;
+  const actions = [];
+
+  if (scan.status === "failed") {
+    actions.push("Review the assessment configuration and retry the scan.");
+    actions.push("Check that the target system is accessible and responding correctly.");
+    return actions;
+  }
+  if (critHigh > 0) {
+    actions.push(`Address ${critHigh} high-priority issue${critHigh !== 1 ? "s" : ""} as soon as possible.`);
+  }
+  if (newCount > 0) {
+    actions.push(`Investigate ${newCount} new issue${newCount !== 1 ? "s" : ""} that ${newCount !== 1 ? "were" : "was"} not present in the previous assessment.`);
+  }
+  if (medium > 0) {
+    actions.push(`Schedule remediation for ${medium} moderate-risk item${medium !== 1 ? "s" : ""} within your standard maintenance window.`);
+  }
+  if (recurringCount > 0 && newCount === 0) {
+    actions.push(`Review ${recurringCount} recurring issue${recurringCount !== 1 ? "s" : ""} to confirm remediation is progressing.`);
+  }
+  if (findings.length > 0) {
+    actions.push("Re-run this assessment after making changes to confirm issues have been resolved.");
+  }
+  if (!actions.length) {
+    actions.push("Continue monitoring with regular assessments to maintain your security posture.");
+    actions.push("Consider expanding assessment scope to cover additional vectors.");
+  }
+  return actions.slice(0, 5);
+}
+
 function renderScanDetail() {
   const detailEl = document.getElementById("scan-detail");
   const scan = state.scanDetail;
@@ -1879,6 +1996,9 @@ function renderScanDetail() {
     detailEl.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128203;</span><p>Select a scan from the Findings & Scans section to review its full report, comparison diff, and export options.</p></div>`;
     return;
   }
+
+  const internal = (html) => _reportCleanMode ? "" : html;
+  const clientOnly = (html) => _reportCleanMode ? html : "";
 
   const report = scan.report || {};
   const summary = report.summary || scan.summary || {
@@ -1909,7 +2029,6 @@ function renderScanDetail() {
     const totalFindings = findings.length;
     const newCount = findings.filter((f) => f.observation_state === "new").length;
     const recurringCount = findings.filter((f) => f.observation_state === "recurring").length;
-    const resolvedCount = comparison.resolved_count || 0;
     if (totalFindings === 0) {
       riskSummaryLine = `<div class="risk-summary risk-clear">No issues detected — target passed all checks.</div>`;
     } else if (newCount > 0) {
@@ -1981,21 +2100,57 @@ function renderScanDetail() {
       </div>`
     : "";
 
-  const noFindingsEmpty = scan.status === "failed"
-    ? "Scan did not complete — confirmed findings may be missing. Review Tool Errors for diagnostics."
-    : "No confirmed findings — this target passed all checks run by this scanner and mode.";
+  const noFindingsEmpty = _reportCleanMode
+    ? "No security issues were detected. This system passed all checks."
+    : (scan.status === "failed"
+      ? "Scan did not complete — confirmed findings may be missing. Review Tool Errors for diagnostics."
+      : "No confirmed findings — this target passed all checks run by this scanner and mode.");
+
+  const trustIndicators = [];
+  if (scan.status === "completed") trustIndicators.push("Assessment completed");
+  if (verificationStatus === "verified") trustIndicators.push("Asset ownership verified");
+  if (comparisonStatus === "comparable") trustIndicators.push("Comparison baseline established");
+  const trustHtml = trustIndicators.length
+    ? `<div class="trust-indicators">${trustIndicators.map((t) => `<span class="trust-chip">&#10003; ${escapeHtml(t)}</span>`).join("")}</div>`
+    : "";
+
+  const execSummaryText = buildExecSummaryText(scan, findings, summary, comparison);
+  const execSummaryHtml = `
+    <div class="exec-summary">
+      <div class="exec-summary-label">Executive Summary</div>
+      <p class="exec-summary-text">${escapeHtml(execSummaryText)}</p>
+    </div>
+  `;
+
+  const recommendedActions = buildRecommendedActions(scan, findings, summary, comparison);
+  const recommendedActionsHtml = recommendedActions.length ? `
+    <div class="recommended-actions">
+      <div class="recommended-actions-label">Recommended Actions</div>
+      <ol class="recommended-action-list">
+        ${recommendedActions.map((a) => `<li class="recommended-action-item">${escapeHtml(a)}</li>`).join("")}
+      </ol>
+    </div>
+  ` : "";
 
   detailEl.innerHTML = `
-    ${progressBanner}
-    ${failedBanner}
+    ${internal(progressBanner)}
+    ${internal(failedBanner)}
 
-    <article class="artifact report-header-card">
+    <div class="report-mode-toggle-row no-print">
+      <button type="button" id="report-mode-btn" class="report-mode-btn">
+        ${_reportCleanMode ? "← Technical View" : "Generate Client Report"}
+      </button>
+      ${_reportCleanMode ? `<span class="report-mode-label">Client report — suitable for sharing</span>` : ""}
+    </div>
+
+    <article class="artifact report-header-card${_reportCleanMode ? " report-header-card-clean" : ""}">
       <div class="report-header-top">
         <div>
-          <div class="report-header-eyebrow">Security Assessment #${scan.id}</div>
+          <div class="report-header-eyebrow">${_reportCleanMode ? "Security Assessment Report" : `Security Assessment #${scan.id}`}</div>
           <h3 class="report-header-title">${escapeHtml(scan.asset_name)}</h3>
           ${target ? `<p class="report-header-target"><a href="${escapeHtml(target)}" target="_blank" rel="noreferrer">${escapeHtml(target)}</a></p>` : ""}
-          ${riskSummaryLine}
+          ${internal(riskSummaryLine)}
+          ${trustHtml}
         </div>
         <div class="report-header-badges">
           <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
@@ -2003,144 +2158,155 @@ function renderScanDetail() {
         </div>
       </div>
 
-      ${comparisonSummaryHtml}
-      ${renderPriorityBlock(findings, summary, comparisonStatus)}
-      ${renderSeveritySummary(summary)}
+      ${clientOnly(execSummaryHtml)}
+      ${clientOnly(recommendedActionsHtml)}
+      ${internal(comparisonSummaryHtml)}
+      ${internal(renderPriorityBlock(findings, summary, comparisonStatus))}
+      ${internal(renderSeveritySummary(summary))}
 
-      <div class="report-meta-grid">
-        <div class="report-meta-cell">
-          <span class="report-meta-label">Scanner</span>
-          <span>${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))}</span>
+      ${internal(`
+        <div class="report-meta-grid">
+          <div class="report-meta-cell"><span class="report-meta-label">Scanner</span><span>${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Policy</span><span>${escapeHtml(policyName)} · cap ${maxRuntime}s</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Asset type</span><span>${escapeHtml(assetType)} · ${escapeHtml(environment)}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Scope</span><span>${escapeHtml(scopeSummary(asset))}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Requested</span><span>${formatDate(metadata.requested_at || scan.requested_at)}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Started</span><span>${formatDate(metadata.started_at || scan.started_at)}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Completed</span><span>${formatDate(metadata.completed_at || scan.completed_at)}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Duration</span><span>${escapeHtml(duration)}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Ownership verified</span><span>${escapeHtml(verificationStatusLabel(verificationStatus))}${verifiedAt ? ` · ${formatDate(verifiedAt)}` : ""}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Operator</span><span>${escapeHtml(operator)}</span></div>
         </div>
-        <div class="report-meta-cell">
-          <span class="report-meta-label">Policy</span>
-          <span>${escapeHtml(policyName)} · cap ${maxRuntime}s</span>
-        </div>
-        <div class="report-meta-cell">
-          <span class="report-meta-label">Asset type</span>
-          <span>${escapeHtml(assetType)} · ${escapeHtml(environment)}</span>
-        </div>
-        <div class="report-meta-cell">
-          <span class="report-meta-label">Scope</span>
-          <span>${escapeHtml(scopeSummary(asset))}</span>
-        </div>
-        <div class="report-meta-cell">
-          <span class="report-meta-label">Requested</span>
-          <span>${formatDate(metadata.requested_at || scan.requested_at)}</span>
-        </div>
-        <div class="report-meta-cell">
-          <span class="report-meta-label">Started</span>
-          <span>${formatDate(metadata.started_at || scan.started_at)}</span>
-        </div>
-        <div class="report-meta-cell">
-          <span class="report-meta-label">Completed</span>
-          <span>${formatDate(metadata.completed_at || scan.completed_at)}</span>
-        </div>
-        <div class="report-meta-cell">
-          <span class="report-meta-label">Duration</span>
-          <span>${escapeHtml(duration)}</span>
-        </div>
-        <div class="report-meta-cell">
-          <span class="report-meta-label">Ownership verified</span>
-          <span>${escapeHtml(verificationStatusLabel(verificationStatus))}${verifiedAt ? ` · ${formatDate(verifiedAt)}` : ""}</span>
-        </div>
-        <div class="report-meta-cell">
-          <span class="report-meta-label">Operator</span>
-          <span>${escapeHtml(operator)}</span>
-        </div>
-      </div>
+      `)}
 
-      ${note ? `<p class="report-assessment-note"><strong>Assessment note:</strong> ${escapeHtml(note)}</p>` : ""}
+      ${clientOnly(`
+        <div class="report-meta-grid">
+          <div class="report-meta-cell"><span class="report-meta-label">Assessment date</span><span>${formatDate(metadata.completed_at || scan.completed_at)}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Asset type</span><span>${escapeHtml(assetType)} · ${escapeHtml(environment)}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Scope</span><span>${escapeHtml(scopeSummary(asset))}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Ownership verification</span><span>${escapeHtml(verificationStatusLabel(verificationStatus))}</span></div>
+        </div>
+      `)}
 
-      <div class="export-panel">
-        <div class="export-panel-title">Export this assessment</div>
+      ${note ? `<p class="report-assessment-note"><strong>${_reportCleanMode ? "Context" : "Assessment note"}:</strong> ${escapeHtml(note)}</p>` : ""}
+
+      <div class="export-panel no-print">
+        <div class="export-panel-title">${_reportCleanMode ? "Export this report" : "Export this assessment"}</div>
         <div class="export-panel-actions">
-          <a class="button-link export-btn" href="/api/scans/${scan.id}/export.json" target="_blank" rel="noreferrer">
-            <span class="export-btn-label">Machine-readable JSON</span>
-            <span class="export-btn-desc">Full scan payload including findings, metadata, and comparison data</span>
-          </a>
-          <a class="button-link secondary export-btn" href="/api/scans/${scan.id}/report.txt" target="_blank" rel="noreferrer">
-            <span class="export-btn-label">Remediation report (.txt)</span>
-            <span class="export-btn-desc">Human-readable prioritised guidance for remediation teams</span>
-          </a>
+          ${_reportCleanMode ? `
+            <button type="button" class="export-btn" id="copy-summary-btn">
+              <span class="export-btn-label">Copy Executive Summary</span>
+              <span class="export-btn-desc">Copy the summary text to your clipboard</span>
+            </button>
+            <button type="button" class="export-btn secondary" id="print-report-btn">
+              <span class="export-btn-label">Download / Print Report</span>
+              <span class="export-btn-desc">Print or save as PDF from your browser</span>
+            </button>
+          ` : `
+            <a class="button-link export-btn" href="/api/scans/${scan.id}/export.json" target="_blank" rel="noreferrer">
+              <span class="export-btn-label">Machine-readable JSON</span>
+              <span class="export-btn-desc">Full scan payload including findings, metadata, and comparison data</span>
+            </a>
+            <a class="button-link secondary export-btn" href="/api/scans/${scan.id}/report.txt" target="_blank" rel="noreferrer">
+              <span class="export-btn-label">Remediation report (.txt)</span>
+              <span class="export-btn-desc">Human-readable prioritised guidance for remediation teams</span>
+            </a>
+          `}
         </div>
       </div>
     </article>
 
-    <article class="artifact">
-      <div class="finding-head">
-        <div>
-          <h3>Target Scan History</h3>
-          <p class="muted">All scans for this asset</p>
+    ${internal(`
+      <article class="artifact">
+        <div class="finding-head">
+          <div><h3>Target Scan History</h3><p class="muted">All scans for this asset</p></div>
+          <span class="badge badge-info">${(scan.timeline || []).length}</span>
         </div>
-        <span class="badge badge-info">${(scan.timeline || []).length}</span>
-      </div>
-      ${renderTimeline(scan.timeline || [], scan.id)}
-    </article>
+        ${renderTimeline(scan.timeline || [], scan.id)}
+      </article>
+    `)}
 
-    <article class="artifact">
-      <div class="finding-head">
-        <div>
-          <h3>Comparison Diff</h3>
-          <p class="muted">New, recurring, and resolved findings vs the previous scan</p>
+    ${internal(`
+      <article class="artifact">
+        <div class="finding-head">
+          <div><h3>Comparison Diff</h3><p class="muted">New, recurring, and resolved findings vs the previous scan</p></div>
         </div>
-      </div>
-      ${renderComparison(scan)}
-    </article>
+        ${renderComparison(scan)}
+      </article>
+    `)}
 
     <section class="stack">
-      <h3>Confirmed Findings</h3>
+      <h3>${_reportCleanMode ? "Security Findings" : "Confirmed Findings"}</h3>
       ${renderFindingsByGroup(findings, noFindingsEmpty)}
     </section>
 
-    <section class="stack">
-      <h3>Informational Output</h3>
-      ${renderFindingCards(informationalResults, "No informational results were recorded for this scan.")}
-    </section>
+    ${internal(`
+      <section class="stack">
+        <h3>Informational Output</h3>
+        ${renderFindingCards(informationalResults, "No informational results were recorded for this scan.")}
+      </section>
+    `)}
 
-    ${(toolErrors.length > 0 || toolOutputs.length > 0) ? `
-    <section class="stack">
-      <h3>Tool Diagnostics</h3>
-      ${toolErrors.length > 0 ? `
-        <div class="section-subheading">Tool Errors <span class="badge badge-failed">${toolErrors.length}</span></div>
-        ${renderToolErrors(toolErrors)}
-      ` : ""}
-      ${toolOutputs.length > 0 ? `
-        <div class="section-subheading">Tool Output</div>
-        ${renderArtifacts(toolOutputs, "")}
-      ` : ""}
-    </section>
-    ` : ""}
+    ${internal((toolErrors.length > 0 || toolOutputs.length > 0) ? `
+      <section class="stack">
+        <h3>Tool Diagnostics</h3>
+        ${toolErrors.length > 0 ? `<div class="section-subheading">Tool Errors <span class="badge badge-failed">${toolErrors.length}</span></div>${renderToolErrors(toolErrors)}` : ""}
+        ${toolOutputs.length > 0 ? `<div class="section-subheading">Tool Output</div>${renderArtifacts(toolOutputs, "")}` : ""}
+      </section>
+    ` : "")}
 
-    ${rawArtifacts.length > 0 ? `
-    <section class="stack">
-      <h3>Raw Artifacts</h3>
-      ${renderArtifacts(rawArtifacts, "No raw artifacts stored.")}
-    </section>
-    ` : ""}
+    ${internal(rawArtifacts.length > 0 ? `
+      <section class="stack">
+        <h3>Raw Artifacts</h3>
+        ${renderArtifacts(rawArtifacts, "No raw artifacts stored.")}
+      </section>
+    ` : "")}
 
-    <section class="stack">
-      <h3>Remediation Report</h3>
-      <article class="artifact">
-        <pre class="artifact-body">${escapeHtml(remediation.text || "No remediation guidance generated.")}</pre>
-      </article>
-    </section>
+    ${internal(`
+      <section class="stack">
+        <h3>Remediation Report</h3>
+        <article class="artifact">
+          <pre class="artifact-body">${escapeHtml(remediation.text || "No remediation guidance generated.")}</pre>
+        </article>
+      </section>
+    `)}
 
-    <section class="stack">
-      <h3>Audit Trail</h3>
-      ${renderArtifacts(
-        events.map((event) => ({
-          label: event.event_type,
-          scanner: "audit",
-          artifact_type: "audit-event",
-          content_type: "text/plain",
-          body: event.message,
-          metadata: event.metadata || {},
-        })),
-        "No audit events were recorded for this scan."
-      )}
-    </section>
+    ${internal(`
+      <section class="stack">
+        <h3>Audit Trail</h3>
+        ${renderArtifacts(
+          events.map((event) => ({
+            label: event.event_type,
+            scanner: "audit",
+            artifact_type: "audit-event",
+            content_type: "text/plain",
+            body: event.message,
+            metadata: event.metadata || {},
+          })),
+          "No audit events were recorded for this scan."
+        )}
+      </section>
+    `)}
   `;
+
+  document.getElementById("report-mode-btn")?.addEventListener("click", () => {
+    _reportCleanMode = !_reportCleanMode;
+    renderScanDetail();
+  });
+
+  document.getElementById("copy-summary-btn")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(execSummaryText);
+      flash("Executive summary copied to clipboard.");
+    } catch (_) {
+      flash("Could not copy — select the text and copy manually.", true);
+    }
+  });
+
+  document.getElementById("print-report-btn")?.addEventListener("click", () => {
+    window.print();
+  });
+
   bindScanDetailClicks(detailEl);
   bindCollapseToggles(detailEl);
 }

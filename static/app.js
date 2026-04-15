@@ -1381,6 +1381,25 @@ function sortFindingsByObservation(findings) {
 
 let _collapseIdCounter = 0;
 let _reportCleanMode = false;
+let _reportMeta = JSON.parse(localStorage.getItem("sw_report_meta") || "{}");
+let _reportStatuses = JSON.parse(localStorage.getItem("sw_report_statuses") || "{}");
+
+function saveReportMeta() {
+  localStorage.setItem("sw_report_meta", JSON.stringify(_reportMeta));
+}
+function saveReportStatuses() {
+  localStorage.setItem("sw_report_statuses", JSON.stringify(_reportStatuses));
+}
+function getReportStatus(scanId) {
+  return _reportStatuses[String(scanId)] || "draft";
+}
+function setReportStatus(scanId, status) {
+  _reportStatuses[String(scanId)] = status;
+  saveReportStatuses();
+}
+function reportStatusLabel(status) {
+  return { draft: "Draft", sent: "Sent", viewed: "Viewed" }[status] || "Draft";
+}
 
 function renderFindingsByGroup(findings, emptyText) {
   if (!findings.length) {
@@ -1904,6 +1923,42 @@ function renderAssetDetail() {
   bindScanDetailClicks(detailEl);
 }
 
+function computeConfidenceScore(findings, summary, scan) {
+  const sev = summary.severity_counts || {};
+  let score = 100;
+  score -= Math.min(40, (sev.critical || 0) * 15);
+  score -= Math.min(30, (sev.high || 0) * 8);
+  score -= Math.min(15, (sev.medium || 0) * 3);
+  score -= Math.min(5, (sev.low || 0) * 0.5);
+  if (scan.status === "failed") score -= 15;
+  score = Math.max(10, Math.round(score));
+  let label;
+  if (score >= 90) label = "Strong Security Posture";
+  else if (score >= 75) label = "Minor Concerns";
+  else if (score >= 50) label = "Needs Attention";
+  else label = "High Risk";
+  return { score, label };
+}
+
+function generateNextSteps(findings, summary, comparison, scan) {
+  const sev = summary.severity_counts || {};
+  const critHigh = (sev.critical || 0) + (sev.high || 0);
+  const newCount = findings.filter((f) => f.observation_state === "new").length;
+  const steps = [];
+  if (scan.status === "failed") {
+    steps.push("Retry the assessment once the underlying issue is resolved.");
+    steps.push("Share any error details with your security team for investigation.");
+    return steps;
+  }
+  if (critHigh > 0) steps.push(`Address the ${critHigh} high-priority issue${critHigh !== 1 ? "s" : ""} within 7 days to reduce immediate risk.`);
+  if (newCount > 0) steps.push(`Review the ${newCount} new issue${newCount !== 1 ? "s" : ""} not present in the previous assessment.`);
+  if (findings.length > 0) steps.push("Schedule a follow-up assessment after fixes are applied to confirm resolution.");
+  if (critHigh === 0 && findings.length > 0) steps.push("Continue monitoring with regular assessments to track remediation progress.");
+  if (findings.length === 0) steps.push("Maintain current security practices and continue regular assessments.");
+  steps.push("Share this report with your development team to coordinate remediation efforts.");
+  return steps.slice(0, 5);
+}
+
 function severityImpactLabel(severity) {
   return { critical: "Immediate risk", high: "High priority", medium: "Moderate risk", low: "Low impact", info: "Informational" }[severity] || severity;
 }
@@ -2024,11 +2079,12 @@ function renderScanDetail() {
   const comparison = scan.comparison || {};
   const comparisonStatus = comparison.status;
 
+  const newCount = findings.filter((f) => f.observation_state === "new").length;
+  const recurringCount = findings.filter((f) => f.observation_state === "recurring").length;
+
   let riskSummaryLine = "";
   if (scan.status === "completed") {
     const totalFindings = findings.length;
-    const newCount = findings.filter((f) => f.observation_state === "new").length;
-    const recurringCount = findings.filter((f) => f.observation_state === "recurring").length;
     if (totalFindings === 0) {
       riskSummaryLine = `<div class="risk-summary risk-clear">No issues detected — target passed all checks.</div>`;
     } else if (newCount > 0) {
@@ -2041,6 +2097,11 @@ function renderScanDetail() {
   } else if (scan.status === "failed") {
     riskSummaryLine = `<div class="risk-summary risk-failed">Scan did not complete — results may be incomplete.</div>`;
   }
+
+  const confidence = computeConfidenceScore(findings, summary, scan);
+  const reportStatus = getReportStatus(scan.id);
+  const generatedDate = formatDate(metadata.completed_at || scan.completed_at || new Date().toISOString());
+  const nextSteps = generateNextSteps(findings, summary, comparison, scan);
 
   const isQueued = scan.status === "queued";
   const isRunning = scan.status === "running";
@@ -2140,23 +2201,59 @@ function renderScanDetail() {
       <button type="button" id="report-mode-btn" class="report-mode-btn">
         ${_reportCleanMode ? "← Technical View" : "Generate Client Report"}
       </button>
-      ${_reportCleanMode ? `<span class="report-mode-label">Client report — suitable for sharing</span>` : ""}
+      ${_reportCleanMode ? `
+        <span class="report-status-badge report-status-${reportStatus}">${escapeHtml(reportStatusLabel(reportStatus))}</span>
+        <button type="button" id="share-report-btn" class="report-share-btn">&#128279; Share Report</button>
+        <span class="report-mode-label">Suitable for sharing with clients</span>
+      ` : ""}
     </div>
 
     <article class="artifact report-header-card${_reportCleanMode ? " report-header-card-clean" : ""}">
+      ${clientOnly(`
+        <div class="report-branding-bar">
+          <input class="report-branding-input" id="rm-company" type="text" placeholder="Your company name" value="${escapeHtml(_reportMeta.companyName || "")}" />
+        </div>
+      `)}
+
       <div class="report-header-top">
         <div>
-          <div class="report-header-eyebrow">${_reportCleanMode ? "Security Assessment Report" : `Security Assessment #${scan.id}`}</div>
-          <h3 class="report-header-title">${escapeHtml(scan.asset_name)}</h3>
-          ${target ? `<p class="report-header-target"><a href="${escapeHtml(target)}" target="_blank" rel="noreferrer">${escapeHtml(target)}</a></p>` : ""}
-          ${internal(riskSummaryLine)}
-          ${trustHtml}
+          ${_reportCleanMode ? `
+            <input class="report-title-input" id="rm-title" type="text" placeholder="Report Title" value="${escapeHtml(_reportMeta.reportTitle || "Website Security Assessment")}" />
+            <h3 class="report-header-title">${escapeHtml(scan.asset_name)}</h3>
+            <p class="report-client-for">Prepared for: <input class="report-client-input" id="rm-client" type="text" placeholder="Client name" value="${escapeHtml(_reportMeta.clientName || "")}" /></p>
+            ${target ? `<p class="report-header-target"><a href="${escapeHtml(target)}" target="_blank" rel="noreferrer">${escapeHtml(target)}</a></p>` : ""}
+            <p class="report-generated-info">Generated ${generatedDate} · Assessment #${scan.id}${comparisonStatus === "comparable" && comparison.previous_scan ? ` · Compared to #${comparison.previous_scan.id}` : ""}</p>
+            ${trustHtml}
+          ` : `
+            <div class="report-header-eyebrow">Security Assessment #${scan.id}</div>
+            <h3 class="report-header-title">${escapeHtml(scan.asset_name)}</h3>
+            ${target ? `<p class="report-header-target"><a href="${escapeHtml(target)}" target="_blank" rel="noreferrer">${escapeHtml(target)}</a></p>` : ""}
+            ${riskSummaryLine}
+            ${trustHtml}
+          `}
         </div>
         <div class="report-header-badges">
           <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
           ${verificationBadge(verificationStatus)}
         </div>
       </div>
+
+      ${clientOnly(`
+        <div class="report-confidence-row">
+          <div class="confidence-score-block confidence-score-${confidence.score >= 90 ? "high" : confidence.score >= 75 ? "mid" : confidence.score >= 50 ? "low" : "critical"}">
+            <div class="confidence-score-number">${confidence.score}%</div>
+            <div class="confidence-score-label">${escapeHtml(confidence.label)}</div>
+          </div>
+          ${comparisonStatus === "comparable" ? `
+            <div class="before-after-indicator ${newCount > 0 ? "before-after-warn" : "before-after-clear"}">
+              ${newCount > 0
+                ? `&#9650; ${newCount} new issue${newCount !== 1 ? "s" : ""} since last assessment`
+                : "&#10003; No new risks since last assessment"
+              }
+            </div>
+          ` : ""}
+        </div>
+      `)}
 
       ${clientOnly(execSummaryHtml)}
       ${clientOnly(recommendedActionsHtml)}
@@ -2287,11 +2384,36 @@ function renderScanDetail() {
         )}
       </section>
     `)}
+
+    ${clientOnly(`
+      <section class="stack next-steps-section">
+        <h3>Next Steps</h3>
+        <article class="artifact next-steps-card">
+          <ul class="next-steps-list">
+            ${nextSteps.map((s) => `<li class="next-steps-item">${escapeHtml(s)}</li>`).join("")}
+          </ul>
+        </article>
+      </section>
+    `)}
   `;
 
   document.getElementById("report-mode-btn")?.addEventListener("click", () => {
     _reportCleanMode = !_reportCleanMode;
     renderScanDetail();
+  });
+
+  document.getElementById("share-report-btn")?.addEventListener("click", async () => {
+    const shareUrl = `${location.origin}${location.pathname}#report:${scan.id}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setReportStatus(scan.id, "sent");
+      flash("Report link copied to clipboard — paste it to share with your client.");
+      renderScanDetail();
+    } catch (_) {
+      flash(`Share link: ${shareUrl}`, false);
+      setReportStatus(scan.id, "sent");
+      renderScanDetail();
+    }
   });
 
   document.getElementById("copy-summary-btn")?.addEventListener("click", async () => {
@@ -2306,6 +2428,16 @@ function renderScanDetail() {
   document.getElementById("print-report-btn")?.addEventListener("click", () => {
     window.print();
   });
+
+  const bindMetaInput = (id, key) => {
+    document.getElementById(id)?.addEventListener("input", (e) => {
+      _reportMeta[key] = e.target.value;
+      saveReportMeta();
+    });
+  };
+  bindMetaInput("rm-company", "companyName");
+  bindMetaInput("rm-title", "reportTitle");
+  bindMetaInput("rm-client", "clientName");
 
   bindScanDetailClicks(detailEl);
   bindCollapseToggles(detailEl);
@@ -2782,7 +2914,24 @@ if (authProfileForm) {
   });
 }
 
-loadData().catch((error) => flash(error.message, true));
+async function handleShareLink() {
+  const hash = location.hash;
+  if (!hash.startsWith("#report:")) return;
+  const scanId = parseInt(hash.slice(8), 10);
+  if (isNaN(scanId)) return;
+  history.replaceState(null, "", location.pathname);
+  _reportCleanMode = true;
+  if (getReportStatus(scanId) !== "viewed") {
+    setReportStatus(scanId, "viewed");
+  }
+  navigateTo("section-findings");
+  await loadScanDetail(scanId);
+}
+
+loadData()
+  .then(() => handleShareLink())
+  .catch((error) => flash(error.message, true));
+
 window.setInterval(() => {
   loadData().catch(() => {});
 }, 5000);

@@ -1,0 +1,144 @@
+The application now generates clean, client-facing reports with summaries, actions, and export functionality.
+
+Now evolve the product into a client delivery system.
+
+Do not change backend contracts.
+Do not break existing flows.
+
+Enhance the frontend with the following:
+
+1. Add “Share Report” capability
+
+- Add button: “Share Report”
+- Generate a unique shareable link (frontend-only for now using hash/state)
+- Link should open directly into client report mode
+
+Goal:
+User can send a link instead of downloading a PDF
+
+---
+
+2. Add “Client Name + Report Label”
+
+At top of report:
+
+- Add editable fields:
+  - Client Name
+  - Report Title (ex: “Website Security Assessment”)
+
+Persist in local state
+
+---
+
+3. Add “Report Timestamp + Versioning”
+
+Display:
+
+- “Generated on: [date]”
+- “Scan ID: [id]”
+
+Optional:
+- “Compared to previous scan”
+
+---
+
+4. Add “Status Tracking”
+
+Introduce simple status states:
+
+- Draft
+- Sent
+- Viewed
+
+UI:
+
+- Show status badge at top of report
+- When “Share Report” is clicked → mark as “Sent”
+- When link is opened → mark as “Viewed” (simulate with local flag)
+
+---
+
+5. Add “Follow-Up CTA”
+
+At bottom of report:
+
+- Add section:
+
+Title: “Next Steps”
+
+Examples:
+- “We recommend addressing high-priority items within 7 days”
+- “A follow-up scan is recommended after fixes are applied”
+
+Keep it non-technical
+
+---
+
+6. Add “Branding Layer”
+
+At top of report:
+
+- Add placeholder:
+  - Company name
+  - Logo (text fallback for now)
+
+Goal:
+Make it feel like a branded deliverable
+
+---
+
+7. Improve PDF/Print Output
+
+- Ensure:
+  - clean margins
+  - no UI buttons visible
+  - proper spacing between sections
+- Make it look like a real report, not a webpage
+
+---
+
+8. Add “Confidence Score”
+
+At top:
+
+- Generate simple score:
+
+Example:
+- 95% Secure
+- 72% Needs Attention
+- 40% High Risk
+
+Based on:
+- severity distribution
+- failed scans
+- findings count
+
+Display as:
+- number + label
+
+---
+
+9. Add “Before vs After indicator”
+
+If comparison exists:
+
+- Show:
+  - “No new risks introduced”
+  - or
+  - “2 new issues detected since last scan”
+
+---
+
+10. Validation
+
+- verify report still renders
+- verify toggle still works
+- verify export works
+- verify no console errors
+- verify share link opens correctly
+
+---
+
+Goal:
+
+Transform the app from a reporting tool into a client delivery system that can be shared, tracked, and used in real-world workflows.

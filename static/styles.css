@@ -2151,6 +2151,232 @@ th {
   font-style: italic;
 }
 
+/* ── Report share button + status badge ─────────────────────── */
+
+.report-share-btn {
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.35rem 0.9rem;
+  border-radius: 20px;
+  border: 1.5px solid var(--brand-deep);
+  background: var(--brand-deep);
+  color: #fff;
+  cursor: pointer;
+  letter-spacing: 0.01em;
+  transition: opacity 0.15s;
+}
+
+.report-share-btn:hover {
+  opacity: 0.85;
+}
+
+.report-status-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 0.2rem 0.65rem;
+  border-radius: 20px;
+}
+
+.report-status-draft {
+  background: rgba(100, 116, 139, 0.12);
+  color: #64748b;
+  border: 1px solid rgba(100, 116, 139, 0.25);
+}
+
+.report-status-sent {
+  background: rgba(138, 104, 32, 0.1);
+  color: #8a6820;
+  border: 1px solid rgba(138, 104, 32, 0.25);
+}
+
+.report-status-viewed {
+  background: rgba(39, 80, 67, 0.1);
+  color: #275043;
+  border: 1px solid rgba(39, 80, 67, 0.22);
+}
+
+/* ── Branding bar ───────────────────────────────────────────── */
+
+.report-branding-bar {
+  margin-bottom: 0.9rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.report-branding-input {
+  width: 100%;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--brand-deep);
+  background: transparent;
+  border: none;
+  border-bottom: 1.5px dashed rgba(39, 80, 67, 0.25);
+  padding: 0.2rem 0;
+  outline: none;
+}
+
+.report-branding-input:focus {
+  border-bottom-color: var(--brand-deep);
+}
+
+/* ── Editable title + client inputs ─────────────────────────── */
+
+.report-title-input {
+  width: 100%;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-bottom: 1.5px dashed rgba(0, 0, 0, 0.15);
+  padding: 0.15rem 0;
+  margin-bottom: 0.15rem;
+  outline: none;
+}
+
+.report-title-input:focus {
+  border-bottom-color: var(--brand-deep);
+}
+
+.report-client-for {
+  font-size: 0.88rem;
+  color: var(--muted);
+  margin: 0.2rem 0 0.35rem;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.report-client-input {
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-bottom: 1.5px dashed rgba(0, 0, 0, 0.15);
+  padding: 0.1rem 0;
+  outline: none;
+  min-width: 120px;
+}
+
+.report-client-input:focus {
+  border-bottom-color: var(--brand-deep);
+}
+
+.report-generated-info {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 0.4rem;
+}
+
+/* ── Confidence score ───────────────────────────────────────── */
+
+.report-confidence-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin: 0.85rem 0 0.25rem;
+  flex-wrap: wrap;
+}
+
+.confidence-score-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.55rem 1rem;
+  border-radius: 12px;
+  min-width: 90px;
+}
+
+.confidence-score-high {
+  background: rgba(39, 80, 67, 0.08);
+  border: 1px solid rgba(39, 80, 67, 0.2);
+  color: #275043;
+}
+
+.confidence-score-mid {
+  background: rgba(138, 104, 32, 0.08);
+  border: 1px solid rgba(138, 104, 32, 0.2);
+  color: #8a6820;
+}
+
+.confidence-score-low {
+  background: rgba(194, 65, 12, 0.08);
+  border: 1px solid rgba(194, 65, 12, 0.2);
+  color: #c2410c;
+}
+
+.confidence-score-critical {
+  background: rgba(185, 28, 28, 0.08);
+  border: 1px solid rgba(185, 28, 28, 0.2);
+  color: #b91c1c;
+}
+
+.confidence-score-number {
+  font-size: 1.5rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.confidence-score-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-top: 0.2rem;
+  text-align: center;
+}
+
+/* ── Before / After indicator ───────────────────────────────── */
+
+.before-after-indicator {
+  font-size: 0.88rem;
+  font-weight: 600;
+  padding: 0.4rem 0.85rem;
+  border-radius: 20px;
+}
+
+.before-after-clear {
+  background: rgba(39, 80, 67, 0.07);
+  color: #275043;
+  border: 1px solid rgba(39, 80, 67, 0.18);
+}
+
+.before-after-warn {
+  background: rgba(194, 65, 12, 0.08);
+  color: #c2410c;
+  border: 1px solid rgba(194, 65, 12, 0.2);
+}
+
+/* ── Next Steps ─────────────────────────────────────────────── */
+
+.next-steps-section h3 {
+  margin-bottom: 0.5rem;
+}
+
+.next-steps-card {
+  background: rgba(39, 80, 67, 0.04);
+  border-color: rgba(39, 80, 67, 0.15);
+}
+
+.next-steps-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.next-steps-item {
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: var(--text);
+}
+
 /* ── Print / download styles ────────────────────────────────── */
 
 .no-print {
@@ -2179,24 +2405,47 @@ th {
   body {
     background: #fff;
     color: #111;
+    font-size: 12pt;
   }
 
   .shell {
-    padding: 0;
+    padding: 1cm 1.5cm;
     max-width: 100%;
   }
 
   .report-header-card,
   .artifact,
   .exec-summary,
-  .recommended-actions {
+  .recommended-actions,
+  .next-steps-card {
     box-shadow: none;
-    border: 1px solid #ddd;
+    border: 1px solid #ccc;
     break-inside: avoid;
+    page-break-inside: avoid;
+    margin-bottom: 1rem;
+  }
+
+  .stack {
+    gap: 0.75rem;
+  }
+
+  .report-branding-input,
+  .report-title-input,
+  .report-client-input {
+    border-bottom: none;
   }
 
   a {
     color: inherit;
     text-decoration: none;
+  }
+
+  h3 {
+    margin-bottom: 0.4rem;
+    page-break-after: avoid;
+  }
+
+  section {
+    page-break-before: auto;
   }
 }

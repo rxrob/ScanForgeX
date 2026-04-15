@@ -1,0 +1,73 @@
+The comparison clarity pass is in place and validated. Next, make the scan detail and export views feel report-ready for a cybersecurity team consuming results from this app.
+
+Do not change backend APIs unless absolutely necessary. Use the existing normalized scan detail and export payloads.
+
+Focus on these frontend improvements:
+
+1. Report-Style Scan Header
+
+* Make the top of scan detail read like an assessment summary, not just raw metadata
+* Clearly surface:
+
+  * target / asset
+  * scan mode
+  * scanner
+  * status
+  * verification state
+  * started / completed timestamps
+  * comparison state
+* Keep it compact but more structured and visually scannable
+
+2. Remediation Priority Block
+
+* Near the top of scan detail, add a short “What needs attention” summary
+* Derive it from existing findings and severity counts only
+* Example style:
+
+  * Highest severity present
+  * Count of actionable findings
+  * Whether this is new risk, recurring risk, or baseline-required
+* Do not invent remediation logic beyond what the payload already supports
+
+3. Evidence and Recommendation Readability
+
+* Improve finding card formatting so evidence, recommendation, and technical details are easier to scan quickly
+* Make labels visually consistent
+* Ensure long URLs, code-like strings, and evidence blobs wrap cleanly
+* Preserve raw detail but reduce visual noise
+
+4. Tool Output / Tool Error Presentation
+
+* Make informational output, tool output, and tool errors clearly distinct sections
+* Tool errors should look important but not be confused with findings
+* Tool output should be readable in a monospace / preformatted style when helpful
+* Do not collapse critical detail into hidden UI by default
+
+5. Export UX
+
+* Improve the export section or buttons so it is obvious how to get a shareable report
+* Clearly label JSON export versus on-screen report view
+* If existing export endpoints already work, make the UI around them cleaner and more obvious
+* Do not add fake export types
+
+6. Empty / Low-Signal States
+
+* If a scan has no findings, make that state feel intentional and trustworthy rather than blank
+* If a scan failed, make the failure summary useful:
+
+  * what phase failed
+  * whether raw artifacts/tool errors exist
+  * what the user should inspect next
+
+7. Validation
+
+* Verify the updated scan detail works for:
+
+  * a completed scan with findings
+  * a completed scan with comparison data
+  * a baseline_required scan
+  * a failed scan if one exists
+* Verify export links/buttons still work against the running backend
+
+Goal:
+Make the scan detail page feel like a usable security assessment report that someone could review, act on, and export, while staying fully grounded in the existing backend contract.

@@ -106,7 +106,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 def load_config(base_dir: Path) -> AppConfig:
     default_data = {
         "app_name": "SiteWatch",
-        "host": "127.0.0.1",
+        "host": "0.0.0.0",
         "port": 8080,
         "database_path": "sitewatch.db",
         "log_path": "sitewatch.log",

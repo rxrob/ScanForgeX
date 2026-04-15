@@ -1,7 +1,7 @@
 {
   "app_name": "SiteWatch",
   "host": "0.0.0.0",
-  "port": 5000,
+  "port": 8080,
   "database_path": "sitewatch.db",
   "log_path": "sitewatch.log",
   "allowlist_hosts": [

@@ -116,7 +116,7 @@ textarea:focus {
 .shell {
   width: min(1180px, calc(100vw - 2rem));
   margin: 0 auto;
-  padding: 1rem 0 3rem;
+  padding: 0.5rem 0 2.5rem;
 }
 
 #section-register,
@@ -131,10 +131,10 @@ textarea:focus {
 
 .hero {
   display: grid;
-  grid-template-columns: 2.1fr 1fr;
+  grid-template-columns: 2.2fr 1fr;
   gap: 1.25rem;
-  align-items: stretch;
-  margin-bottom: 1.5rem;
+  align-items: start;
+  margin-bottom: 0.85rem;
 }
 
 .hero h1,
@@ -147,14 +147,15 @@ textarea:focus {
 
 .hero h1 {
   margin: 0;
-  font-size: clamp(2.4rem, 7vw, 4.5rem);
-  line-height: 0.95;
-  max-width: 12ch;
+  font-size: clamp(1.4rem, 3.5vw, 2.1rem);
+  line-height: 1.05;
 }
 
 .lede {
   max-width: 62ch;
   color: var(--muted);
+  font-size: 0.92rem;
+  margin-top: 0.25rem;
 }
 
 .hero-panel,
@@ -167,12 +168,31 @@ textarea:focus {
 }
 
 .hero-panel {
-  padding: 1.4rem;
+  padding: 1rem 1.1rem;
+  box-shadow: none;
+  background: rgba(255, 250, 243, 0.72);
+  border-color: rgba(63, 43, 19, 0.08);
+}
+
+.hero-panel-title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
 }
 
 .hero-panel ul {
-  margin: 0.75rem 0 0;
-  padding-left: 1.15rem;
+  margin: 0.5rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.86rem;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.hero-panel li + li {
+  margin-top: 0.15rem;
 }
 
 .cards,
@@ -183,32 +203,41 @@ textarea:focus {
 
 .cards {
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin-bottom: 1.5rem;
+  margin-bottom: 0.5rem;
 }
 
 .grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin-bottom: 1.5rem;
+  margin-bottom: 1.25rem;
 }
 
 .card {
-  padding: 1.3rem;
+  padding: 1.15rem;
 }
 
 .metric {
-  min-height: 124px;
+  min-height: 80px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  padding: 0.85rem 1rem;
+}
+
+.metric span {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
 
 .metric strong {
   font-family: var(--font-display);
-  font-size: 2.4rem;
+  font-size: 1.65rem;
 }
 
 .severity-card {
-  background: linear-gradient(135deg, rgba(157, 77, 36, 0.14), rgba(39, 80, 67, 0.12)), var(--surface);
+  background: linear-gradient(135deg, rgba(157, 77, 36, 0.1), rgba(39, 80, 67, 0.08)), var(--surface);
 }
 
 .section-head {
@@ -216,19 +245,19 @@ textarea:focus {
   justify-content: space-between;
   gap: 1rem;
   align-items: end;
-  margin-bottom: 1rem;
+  margin-bottom: 0.85rem;
 }
 
 .section-head h2 {
   margin: 0;
-  font-size: 1.55rem;
+  font-size: 1.3rem;
 }
 
 .eyebrow {
-  margin: 0 0 0.35rem;
+  margin: 0 0 0.2rem;
   text-transform: uppercase;
-  letter-spacing: 0.16em;
-  font-size: 0.74rem;
+  letter-spacing: 0.14em;
+  font-size: 0.7rem;
   color: var(--brand-deep);
 }
 
@@ -361,8 +390,8 @@ th {
 
 .finding h3,
 .scan h3 {
-  margin: 0 0 0.2rem;
-  font-size: 1.2rem;
+  margin: 0 0 0.15rem;
+  font-size: 1.05rem;
 }
 
 .badge {
@@ -742,8 +771,8 @@ th {
   align-items: center;
   gap: 0.45rem;
   flex-wrap: wrap;
-  padding: 0.55rem 0;
-  margin-bottom: 0.25rem;
+  padding: 0.4rem 0;
+  margin-bottom: 0.6rem;
 }
 
 .live-queue-label {
@@ -1426,8 +1455,18 @@ th {
 }
 
 @media (max-width: 980px) {
-  .hero,
-  .cards,
+  .hero {
+    grid-template-columns: 1fr;
+  }
+
+  .hero-panel {
+    padding: 0.75rem 1rem;
+  }
+
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .grid,
   .filters,
   .detail-grid,
@@ -1484,5 +1523,19 @@ th {
   .export-btn {
     min-width: unset;
     width: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .cards {
+    grid-template-columns: 1fr;
+  }
+
+  .hero h1 {
+    font-size: 1.4rem;
+  }
+
+  .metric strong {
+    font-size: 1.4rem;
   }
 }

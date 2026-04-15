@@ -1,0 +1,87 @@
+The current frontend is functional and the live-queue/operator-confidence pass is complete. Now do the next frontend pass as a combined layout + usability refinement focused on reducing visual crowding and making the app feel calmer, cleaner, and more professional for real operator use.
+
+Do not change the backend contract.
+Do not rewrite working backend routes.
+Do not add frontend-only business logic.
+Do not undo the recent live queue, polling, scan status, or blocked-action clarity improvements.
+
+Keep all existing workflows working:
+- asset registration
+- ownership verification
+- scan queueing
+- scan polling
+- scan detail view
+- auth profile flows
+- report/export flows
+
+Now improve the frontend in these specific ways:
+
+1. De-clutter the top of the page
+- Reduce the oversized hero headline substantially
+- Tighten the intro copy so it reads like a concise operator workspace description, not a marketing hero
+- Preserve the current tone and brand feel, but make the landing area feel more like a security console and less like a poster
+- Keep the first visible actions closer to the top
+
+2. Improve above-the-fold hierarchy
+- Make the primary workflow area clearer:
+  - Register asset
+  - Verify ownership
+  - Queue scan
+- Increase spacing between hero, stats, live queue, and action panels
+- Use whitespace and alignment for structure instead of large blocks competing for attention
+
+3. Rebalance the right-side Guardrails panel
+- Keep the content, but reduce its visual dominance
+- Make it feel like supporting context instead of a co-equal hero card
+- Align it more cleanly with the main intro/workflow content
+
+4. Refine summary metric presentation
+- Keep the metrics visible, but make them feel lighter and easier to scan
+- Improve numeric hierarchy and card spacing
+- Ensure the live queue strip visually belongs with the operational metrics instead of feeling bolted on
+
+5. Make sections feel less clustered
+- Improve spacing rhythm between major sections:
+  - workspace intro
+  - summary metrics
+  - live queue
+  - asset registration / scan form
+  - assets
+  - findings and scans
+  - auth profiles
+  - report/detail
+- Normalize card padding, heading sizes, and internal spacing so the page feels consistent
+
+6. Tighten scan form and action layout
+- Make the scan form feel more deliberate and easier to parse at a glance
+- Reduce visual noise around eligibility/blocked messaging while preserving clarity
+- Keep policy restrictions explicit, but present them in a calmer, cleaner way
+
+7. Improve responsive layout
+- On smaller screens and tablets, prevent the hero and top cards from feeling oversized or stacked awkwardly
+- Make the first screen still feel intentional and usable on mobile width
+- Preserve the sticky workspace nav behavior
+
+8. Preserve and polish the new live workflow visuals
+- Keep the live queue strip
+- Keep running / queued / failed differentiation
+- Keep scan card relative times and pulse indicators
+- Just make sure these elements feel visually integrated with the rest of the page
+
+9. Do not invent fake comparison logic or new backend assumptions
+- Continue using API responses as the source of truth
+- Only surface fields that are actually present
+- Keep structured error handling intact
+
+10. Validation
+After the layout changes:
+- verify homepage loads in Replit preview
+- verify assets load
+- verify queue scan still works
+- verify scan cards still update while polling
+- verify scan detail still renders cleanly
+- verify no browser console errors
+- verify no backend route changes were required unless absolutely necessary
+
+Goal:
+Keep the product structure and working workflows exactly intact, but make the interface feel less crowded, more premium, more operator-focused, and easier to work in for long sessions.

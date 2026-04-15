@@ -664,6 +664,42 @@ function observationStateClass(state) {
   return map[state] || "";
 }
 
+function renderPriorityBlock(findings, summary, comparisonStatus) {
+  const sev = summary.severity_counts || {};
+  const highestSeverity = ["critical", "high", "medium", "low", "info"].find((s) => sev[s] > 0) || null;
+  const actionable = summary.confirmed_count || 0;
+  if (actionable === 0 && !highestSeverity) return "";
+
+  const newCount = findings.filter((f) => f.observation_state === "new").length;
+  const recurringCount = findings.filter((f) => f.observation_state === "recurring").length;
+  let riskFrame = "";
+  if (comparisonStatus === "baseline_required") {
+    riskFrame = "First scan for this configuration — no prior run to compare against.";
+  } else if (comparisonStatus === "comparable") {
+    if (newCount > 0 && recurringCount > 0)
+      riskFrame = `${newCount} new finding${newCount !== 1 ? "s" : ""} alongside ${recurringCount} recurring.`;
+    else if (newCount > 0)
+      riskFrame = `${newCount} new finding${newCount !== 1 ? "s" : ""} not present in the previous scan.`;
+    else if (recurringCount > 0)
+      riskFrame = `All ${recurringCount} finding${recurringCount !== 1 ? "s" : ""} are recurring — no new risk introduced.`;
+    else
+      riskFrame = "No new or recurring findings detected.";
+  }
+
+  const sevLabel = highestSeverity
+    ? highestSeverity.charAt(0).toUpperCase() + highestSeverity.slice(1)
+    : null;
+
+  return `<div class="priority-block">
+    <div class="priority-block-title">What needs attention</div>
+    <div class="priority-block-body">
+      ${sevLabel ? `<div class="priority-item priority-sev-${highestSeverity}"><span class="priority-item-label">Highest severity</span><span class="priority-item-value">${escapeHtml(sevLabel)}</span></div>` : ""}
+      <div class="priority-item"><span class="priority-item-label">Actionable findings</span><span class="priority-item-value">${actionable}</span></div>
+      ${riskFrame ? `<div class="priority-item"><span class="priority-item-label">Risk framing</span><span class="priority-item-value">${escapeHtml(riskFrame)}</span></div>` : ""}
+    </div>
+  </div>`;
+}
+
 function renderFindingCards(findings, emptyText) {
   if (!findings.length) {
     return `<p class="empty">${escapeHtml(emptyText)}</p>`;
@@ -671,12 +707,13 @@ function renderFindingCards(findings, emptyText) {
   return findings
     .map((finding) => {
       const stateClass = observationStateClass(finding.observation_state);
+      const evidenceText = finding.evidence || "No evidence supplied.";
       return `
       <article class="artifact ${stateClass}">
         <div class="finding-head">
           <div>
             <h3>${escapeHtml(finding.title)}</h3>
-            <p class="muted">${escapeHtml(finding.url)}</p>
+            <p class="muted finding-url">${escapeHtml(finding.url)}</p>
           </div>
           <div class="badge-stack">
             ${finding.observation_state ? observationStateBadge(finding.observation_state) : ""}
@@ -684,9 +721,15 @@ function renderFindingCards(findings, emptyText) {
           </div>
         </div>
         <div class="finding-body">
-          <p>${escapeHtml(finding.description)}</p>
-          <p class="finding-evidence"><strong>Evidence:</strong> ${escapeHtml(finding.evidence || "No evidence supplied.")}</p>
-          <p><strong>Recommendation:</strong> ${escapeHtml(finding.recommendation)}</p>
+          <p class="finding-description">${escapeHtml(finding.description)}</p>
+          <div class="finding-field">
+            <span class="finding-field-label">Evidence</span>
+            <pre class="finding-field-evidence">${escapeHtml(evidenceText)}</pre>
+          </div>
+          <div class="finding-field">
+            <span class="finding-field-label">Recommendation</span>
+            <p class="finding-field-text">${escapeHtml(finding.recommendation || "No recommendation recorded.")}</p>
+          </div>
         </div>
       </article>
     `; })
@@ -740,27 +783,41 @@ function renderFindingsByGroup(findings, emptyText) {
     .join("");
 }
 
+function renderMetadataTable(meta) {
+  if (!meta || !Object.keys(meta).length) return "";
+  const rows = Object.entries(meta)
+    .filter(([, v]) => v !== null && v !== undefined && v !== "")
+    .map(([k, v]) => {
+      const display = typeof v === "object" ? JSON.stringify(v) : String(v);
+      return `<tr><td class="meta-table-key">${escapeHtml(k)}</td><td class="meta-table-val">${escapeHtml(display)}</td></tr>`;
+    })
+    .join("");
+  return rows ? `<table class="meta-table"><tbody>${rows}</tbody></table>` : "";
+}
+
 function renderArtifacts(artifacts, emptyText) {
   if (!artifacts.length) {
     return `<p class="empty">${escapeHtml(emptyText)}</p>`;
   }
   return artifacts
-    .map((artifact) => `
+    .map((artifact) => {
+      const isText = !artifact.content_type || artifact.content_type.startsWith("text/");
+      const bodyHtml = artifact.body
+        ? (isText ? `<pre class="artifact-body">${escapeHtml(artifact.body)}</pre>` : `<p class="muted">[binary content · ${escapeHtml(artifact.content_type)}]</p>`)
+        : "";
+      return `
       <article class="artifact">
         <div class="finding-head">
           <div>
-            <h3>${escapeHtml(artifact.label)}</h3>
-            <p class="muted">${escapeHtml(artifact.content_type)} · ${escapeHtml(artifact.scanner || "tool")}</p>
+            <h3>${escapeHtml(artifact.label || artifact.artifact_type)}</h3>
+            <p class="muted">${escapeHtml(artifact.content_type || "text/plain")}${artifact.scanner ? ` · ${escapeHtml(artifact.scanner)}` : ""}</p>
           </div>
           <span class="badge badge-info">${escapeHtml(artifact.artifact_type)}</span>
         </div>
-        ${artifact.metadata && Object.keys(artifact.metadata).length
-          ? `<p class="muted">${escapeHtml(JSON.stringify(artifact.metadata))}</p>`
-          : ""
-        }
-        <pre>${escapeHtml(artifact.body || "")}</pre>
+        ${renderMetadataTable(artifact.metadata)}
+        ${bodyHtml}
       </article>
-    `)
+    `; })
     .join("");
 }
 
@@ -769,22 +826,26 @@ function renderToolErrors(errors) {
     return `<p class="empty">No tool errors were recorded for this scan.</p>`;
   }
   return errors
-    .map((error) => `
+    .map((error) => {
+      const phaseTag = error.phase ? `<span class="badge badge-muted">${escapeHtml(error.phase)}</span>` : "";
+      const categoryTag = error.category ? `<span class="badge badge-muted">${escapeHtml(error.category)}</span>` : "";
+      const retryTag = error.retryable ? `<span class="badge badge-info">retryable</span>` : `<span class="badge badge-muted">non-retryable</span>`;
+      return `
       <article class="artifact artifact-error">
         <div class="finding-head">
           <div>
-            <h3>${escapeHtml(error.label)}</h3>
-            <p class="muted">${escapeHtml(error.content_type || "text/plain")} · ${formatDate(error.created_at)}</p>
+            <h3>${escapeHtml(error.message || error.label || "Tool error")}</h3>
+            <div class="badge-stack" style="margin-top:0.35rem">
+              ${phaseTag}${categoryTag}${retryTag}
+            </div>
           </div>
           <span class="badge badge-failed">error</span>
         </div>
-        ${error.metadata && Object.keys(error.metadata).length
-          ? `<p class="muted">${escapeHtml(JSON.stringify(error.metadata))}</p>`
-          : ""
-        }
-        <pre>${escapeHtml(error.body || "")}</pre>
+        ${error.code ? `<p class="tool-error-code">Error code: <code>${escapeHtml(error.code)}</code></p>` : ""}
+        ${error.body && error.body !== error.message ? `<pre class="artifact-body">${escapeHtml(error.body)}</pre>` : ""}
+        ${renderMetadataTable(error.metadata)}
       </article>
-    `)
+    `; })
     .join("");
 }
 
@@ -1223,88 +1284,169 @@ function renderScanDetail() {
     comparisonSummaryHtml = `<div class="comparison-summary comparison-summary-baseline">This is the first scan for this asset + scanner + mode combination. Run one more scan to establish a comparison baseline.</div>`;
   }
 
+  const target = metadata.target || scan.asset_base_url || "";
+  const assetType = asset.asset_type || scan.asset_type || "website";
+  const environment = asset.environment || scan.asset_environment || "production";
+  const verifiedAt = asset.verification_checked_at || scan.asset_verification_checked_at;
+  const policyName = policyLabel(scanPolicy.name || policyNameForScan(scan.scanner, scan.mode || "quick"));
+  const maxRuntime = scan.max_runtime_seconds || scanPolicy.max_runtime_seconds || "?";
+  const operator = metadata.requester?.user_id || scan.user_id || "local-operator";
+  const note = metadata.scan_reason || scan.scan_reason || "";
+  const duration = formatDuration(summary.duration_ms);
+  const hasToolErrors = toolErrors.length > 0;
+
+  const failedBanner = scan.status === "failed"
+    ? `<div class="scan-failed-banner">
+        <strong>Scan failed.</strong>
+        ${scan.error ? ` ${escapeHtml(scan.error)}` : ""}
+        ${hasToolErrors ? ` <span class="muted">See Tool Errors section below for diagnostics.</span>` : ""}
+      </div>`
+    : "";
+
+  const noFindingsEmpty = scan.status === "failed"
+    ? "Scan did not complete — confirmed findings may be missing. Review Tool Errors for diagnostics."
+    : "No confirmed findings — this target passed all checks run by this scanner and mode.";
+
   detailEl.innerHTML = `
     ${progressBanner}
-    <article class="artifact">
-      <div class="finding-head">
+    ${failedBanner}
+
+    <article class="artifact report-header-card">
+      <div class="report-header-top">
         <div>
-          <h3>Security Assessment #${scan.id} · ${escapeHtml(scan.asset_name)}</h3>
-          <div class="scan-meta">
-            <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
-            ${verificationBadge(verificationStatus)}
-            <span class="scan-meta-label">${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))}</span>
-          </div>
+          <div class="report-header-eyebrow">Security Assessment #${scan.id}</div>
+          <h3 class="report-header-title">${escapeHtml(scan.asset_name)}</h3>
+          ${target ? `<p class="report-header-target"><a href="${escapeHtml(target)}" target="_blank" rel="noreferrer">${escapeHtml(target)}</a></p>` : ""}
+        </div>
+        <div class="report-header-badges">
+          <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
+          ${verificationBadge(verificationStatus)}
         </div>
       </div>
+
       ${comparisonSummaryHtml}
+      ${renderPriorityBlock(findings, summary, comparisonStatus)}
       ${renderSeveritySummary(summary)}
-      <div class="button-row detail-actions">
-        <a class="button-link" href="/api/scans/${scan.id}/export.json" target="_blank" rel="noreferrer">Export JSON</a>
-        <a class="button-link secondary" href="/api/scans/${scan.id}/report.txt" target="_blank" rel="noreferrer">Export Remediation Report</a>
-      </div>
-      <div class="scan-detail-header">
-        <p><strong>Target:</strong> <a href="${metadata.target || scan.asset_base_url}" target="_blank" rel="noreferrer">${escapeHtml(metadata.target || scan.asset_base_url)}</a></p>
-        <p><strong>Scope:</strong> ${escapeHtml(scopeSummary(asset))}</p>
-        <p><strong>Asset:</strong> ${escapeHtml(asset.asset_type || scan.asset_type || "website")} · ${escapeHtml(asset.environment || scan.asset_environment || "production")}</p>
-        <p><strong>Verified Asset:</strong> ${escapeHtml(verificationStatusLabel(verificationStatus))} ${(asset.verification_checked_at || scan.asset_verification_checked_at) ? `· checked ${escapeHtml(formatDate(asset.verification_checked_at || scan.asset_verification_checked_at))}` : ""}</p>
-        <p><strong>Policy:</strong> ${escapeHtml(policyLabel(scanPolicy.name || policyNameForScan(scan.scanner, scan.mode || "quick")))} · runtime cap ${scan.max_runtime_seconds || scanPolicy.max_runtime_seconds || "?"} seconds</p>
-        <p><strong>Requested:</strong> ${formatDate(metadata.requested_at || scan.requested_at)}</p>
-        <p><strong>Started:</strong> ${formatDate(metadata.started_at || scan.started_at)}</p>
-        <p><strong>Completed:</strong> ${formatDate(metadata.completed_at || scan.completed_at)}</p>
-        <p><strong>User:</strong> ${escapeHtml(metadata.requester?.user_id || scan.user_id || "local-operator")} · <strong>Requester IP:</strong> ${escapeHtml(metadata.requester?.requester_ip || scan.requester_ip || "n/a")}</p>
-        <p><strong>Assessment Note:</strong> ${escapeHtml(metadata.scan_reason || scan.scan_reason || "No note recorded.")}</p>
-        ${scan.error ? `<p class="scan-blocked"><strong>Final error:</strong> ${escapeHtml(scan.error)}</p>` : ""}
-      </div>
-    </article>
-    <article class="artifact">
-      <div class="finding-head">
-        <div>
-          <h3>Remediation Report</h3>
-          <p class="muted">Priority guidance for this security assessment</p>
+
+      <div class="report-meta-grid">
+        <div class="report-meta-cell">
+          <span class="report-meta-label">Scanner</span>
+          <span>${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))}</span>
         </div>
-        <span class="badge badge-info">${remediation.count || 0}</span>
+        <div class="report-meta-cell">
+          <span class="report-meta-label">Policy</span>
+          <span>${escapeHtml(policyName)} · cap ${maxRuntime}s</span>
+        </div>
+        <div class="report-meta-cell">
+          <span class="report-meta-label">Asset type</span>
+          <span>${escapeHtml(assetType)} · ${escapeHtml(environment)}</span>
+        </div>
+        <div class="report-meta-cell">
+          <span class="report-meta-label">Scope</span>
+          <span>${escapeHtml(scopeSummary(asset))}</span>
+        </div>
+        <div class="report-meta-cell">
+          <span class="report-meta-label">Requested</span>
+          <span>${formatDate(metadata.requested_at || scan.requested_at)}</span>
+        </div>
+        <div class="report-meta-cell">
+          <span class="report-meta-label">Started</span>
+          <span>${formatDate(metadata.started_at || scan.started_at)}</span>
+        </div>
+        <div class="report-meta-cell">
+          <span class="report-meta-label">Completed</span>
+          <span>${formatDate(metadata.completed_at || scan.completed_at)}</span>
+        </div>
+        <div class="report-meta-cell">
+          <span class="report-meta-label">Duration</span>
+          <span>${escapeHtml(duration)}</span>
+        </div>
+        <div class="report-meta-cell">
+          <span class="report-meta-label">Ownership verified</span>
+          <span>${escapeHtml(verificationStatusLabel(verificationStatus))}${verifiedAt ? ` · ${formatDate(verifiedAt)}` : ""}</span>
+        </div>
+        <div class="report-meta-cell">
+          <span class="report-meta-label">Operator</span>
+          <span>${escapeHtml(operator)}</span>
+        </div>
       </div>
-      <pre>${escapeHtml(remediation.text || "No remediation guidance generated.")}</pre>
+
+      ${note ? `<p class="report-assessment-note"><strong>Assessment note:</strong> ${escapeHtml(note)}</p>` : ""}
+
+      <div class="export-panel">
+        <div class="export-panel-title">Export this assessment</div>
+        <div class="export-panel-actions">
+          <a class="button-link export-btn" href="/api/scans/${scan.id}/export.json" target="_blank" rel="noreferrer">
+            <span class="export-btn-label">Machine-readable JSON</span>
+            <span class="export-btn-desc">Full scan payload including findings, metadata, and comparison data</span>
+          </a>
+          <a class="button-link secondary export-btn" href="/api/scans/${scan.id}/report.txt" target="_blank" rel="noreferrer">
+            <span class="export-btn-label">Remediation report (.txt)</span>
+            <span class="export-btn-desc">Human-readable prioritised guidance for remediation teams</span>
+          </a>
+        </div>
+      </div>
     </article>
+
     <article class="artifact">
       <div class="finding-head">
         <div>
-          <h3>Target Timeline</h3>
-          <p class="muted">Recent scans for this asset</p>
+          <h3>Target Scan History</h3>
+          <p class="muted">All scans for this asset</p>
         </div>
         <span class="badge badge-info">${(scan.timeline || []).length}</span>
       </div>
       ${renderTimeline(scan.timeline || [], scan.id)}
     </article>
+
     <article class="artifact">
       <div class="finding-head">
         <div>
-          <h3>Assessment Diff</h3>
-          <p class="muted">New versus resolved findings</p>
+          <h3>Comparison Diff</h3>
+          <p class="muted">New, recurring, and resolved findings vs the previous scan</p>
         </div>
       </div>
       ${renderComparison(scan)}
     </article>
+
     <section class="stack">
       <h3>Confirmed Findings</h3>
-      ${renderFindingsByGroup(findings, "This security assessment stored no confirmed findings.")}
+      ${renderFindingsByGroup(findings, noFindingsEmpty)}
     </section>
+
     <section class="stack">
       <h3>Informational Output</h3>
-      ${renderFindingCards(informationalResults, "No informational results were normalized for this security assessment.")}
+      ${renderFindingCards(informationalResults, "No informational results were recorded for this scan.")}
     </section>
+
+    ${(toolErrors.length > 0 || toolOutputs.length > 0) ? `
     <section class="stack">
-      <h3>Tool Output</h3>
-      ${renderArtifacts(toolOutputs, "No tool output artifacts were stored for this security assessment.")}
+      <h3>Tool Diagnostics</h3>
+      ${toolErrors.length > 0 ? `
+        <div class="section-subheading">Tool Errors <span class="badge badge-failed">${toolErrors.length}</span></div>
+        ${renderToolErrors(toolErrors)}
+      ` : ""}
+      ${toolOutputs.length > 0 ? `
+        <div class="section-subheading">Tool Output</div>
+        ${renderArtifacts(toolOutputs, "")}
+      ` : ""}
     </section>
-    <section class="stack">
-      <h3>Tool Errors</h3>
-      ${renderToolErrors(toolErrors)}
-    </section>
+    ` : ""}
+
+    ${rawArtifacts.length > 0 ? `
     <section class="stack">
       <h3>Raw Artifacts</h3>
-      ${renderArtifacts(rawArtifacts, "No raw artifacts were stored for this security assessment.")}
+      ${renderArtifacts(rawArtifacts, "No raw artifacts stored.")}
     </section>
+    ` : ""}
+
+    <section class="stack">
+      <h3>Remediation Report</h3>
+      <article class="artifact">
+        <pre class="artifact-body">${escapeHtml(remediation.text || "No remediation guidance generated.")}</pre>
+      </article>
+    </section>
+
     <section class="stack">
       <h3>Audit Trail</h3>
       ${renderArtifacts(
@@ -1316,7 +1458,7 @@ function renderScanDetail() {
           body: event.message,
           metadata: event.metadata || {},
         })),
-        "No audit events were recorded for this security assessment."
+        "No audit events were recorded for this scan."
       )}
     </section>
   `;

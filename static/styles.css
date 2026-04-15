@@ -541,12 +541,13 @@ th {
 }
 
 .badge-legacy {
-  background: var(--muted);
-  color: var(--text);
+  background: #6b6560;
+  color: #fff;
 }
 
 .badge-baseline {
-  background: rgba(130, 100, 30, 0.75);
+  background: #8a6820;
+  color: #fff;
 }
 
 .badge-warning {
@@ -565,7 +566,7 @@ th {
 
 .comparison-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
 }
 
@@ -623,14 +624,6 @@ th {
 
 .severity-group > .artifact:first-of-type {
   border-top: none;
-}
-
-tr.asset-needs-baseline {
-  background: rgba(200, 155, 30, 0.06);
-}
-
-tr.asset-needs-baseline td:last-child {
-  vertical-align: top;
 }
 
 .auth-profile-card {

@@ -245,9 +245,21 @@ function syncModeSelect() {
   const scanner = getScanner(scannerId);
   const supportedModes = scanner?.supported_modes?.length ? scanner.supported_modes : ["quick"];
   const current = modeSelect.value;
+  const asset = getSelectedAssetForScanForm();
+
   modeSelect.innerHTML = supportedModes
-    .map((mode) => `<option value="${mode}">${modeLabel(mode, scannerId)}</option>`)
+    .map((mode) => {
+      const policy = getScanPolicy(scannerId, mode);
+      const requiresVerification = policy?.require_verified;
+      const suffix = requiresVerification ? " (verified asset required)" : "";
+      if (asset) {
+        const eligibility = evaluateScanEligibility(asset, scannerId, mode);
+        return `<option value="${mode}" ${eligibility.allowed ? "" : "disabled"}>${modeLabel(mode, scannerId)}${suffix}</option>`;
+      }
+      return `<option value="${mode}">${modeLabel(mode, scannerId)}${suffix}</option>`;
+    })
     .join("");
+
   const nextValue = supportedModes.includes(current)
     ? current
     : (scanner?.default_mode || supportedModes[0] || "quick");
@@ -406,11 +418,14 @@ function renderAssets() {
 
   tbody.innerHTML = state.assets
     .map((asset) => {
-      const compStatus = (asset.comparison || {}).status;
-      const needsBaseline = compStatus === "baseline_required" || compStatus === "legacy_scan";
+      const scanStatus = asset.latest_scan_status;
+      const scanBadgeClass = scanStatus === "completed" ? "badge-completed"
+        : scanStatus === "failed" ? "badge-failed"
+        : (scanStatus === "running" || scanStatus === "queued") ? "badge-running"
+        : "";
       return `
       <tr
-        class="asset-row ${Number(asset.id) === Number(state.selectedAssetId) ? "is-active" : ""} ${needsBaseline ? "asset-needs-baseline" : ""}"
+        class="asset-row ${Number(asset.id) === Number(state.selectedAssetId) ? "is-active" : ""}"
         data-asset-id="${asset.id}"
       >
         <td>
@@ -426,17 +441,17 @@ function renderAssets() {
           <div class="muted">${escapeHtml(asset.verification_method || "Not verified yet")}</div>
         </td>
         <td>
-          ${escapeHtml(asset.latest_scan_status || "Never")}
+          ${scanBadgeClass
+            ? `<span class="badge ${scanBadgeClass}">${escapeHtml(scanStatus)}</span>`
+            : `<span class="muted">Never</span>`
+          }
           <div class="muted">${formatDate(asset.latest_scan_requested_at)}</div>
         </td>
         <td>
-          ${escapeHtml(asset.latest_scan_scanner || "None")}
-          <div class="muted">${asset.latest_scan_mode ? escapeHtml(modeLabel(asset.latest_scan_mode, asset.latest_scan_scanner)) : "No mode yet"}</div>
+          ${escapeHtml(asset.latest_scan_scanner || "—")}
+          <div class="muted">${asset.latest_scan_mode ? escapeHtml(modeLabel(asset.latest_scan_mode, asset.latest_scan_scanner)) : ""}</div>
         </td>
-        <td>
-          ${asset.finding_count}
-          ${needsBaseline ? `<div><span class="badge badge-baseline">baseline needed</span></div>` : ""}
-        </td>
+        <td>${asset.finding_count}</td>
       </tr>
     `})
     .join("");
@@ -577,18 +592,16 @@ function renderComparison(scan) {
         </div>
         <ul class="comparison-list">${comparisonFindingList(comparison.resolved_findings, "No resolved findings.")}</ul>
       </article>
-      ${notRechecked.length ? `
-        <article class="artifact artifact-warning">
-          <div class="finding-head">
-            <div>
-              <h3>Not Rechecked</h3>
-              <p class="muted">Existed before this scan started</p>
-            </div>
-            <span class="badge badge-info">${comparison.not_rechecked_count ?? 0}</span>
+      <article class="artifact artifact-warning">
+        <div class="finding-head">
+          <div>
+            <h3>Not Rechecked</h3>
+            <p class="muted">Existed before this scan started</p>
           </div>
-          <ul class="comparison-list">${comparisonFindingList(notRechecked, "None.")}</ul>
-        </article>
-      ` : ""}
+          <span class="badge badge-info">${comparison.not_rechecked_count ?? 0}</span>
+        </div>
+        <ul class="comparison-list">${comparisonFindingList(notRechecked, "None.")}</ul>
+      </article>
     </div>
   `;
 }
@@ -1386,14 +1399,17 @@ function renderAuthProfiles() {
 
 function renderAssetAuthProfileSection(asset) {
   const attached = state.authProfiles.find((p) => p.id === asset.auth_profile_id);
+  const isVerified = asset.verification_status === "verified";
   const options = state.authProfiles.map((p) => `<option value="${p.id}" ${p.id === asset.auth_profile_id ? "selected" : ""}>${escapeHtml(p.name)} (${escapeHtml(authProfileTypeLabel(p.profile_type))})</option>`).join("");
 
   return `
     ${attached ? `
       <p><strong>Attached:</strong> ${escapeHtml(attached.name)} · ${escapeHtml(authProfileTypeLabel(attached.profile_type))}</p>
       <p class="muted">${authStorageBadge(attached.storage)} ${escapeHtml(Object.values(attached.summary || {}).map(String).join(" · "))}</p>
-    ` : `<p class="muted">No auth profile attached. Attach one below for authenticated scanning.</p>`}
-    ${state.authProfiles.length ? `
+    ` : `<p class="muted">No auth profile attached.</p>`}
+    ${!isVerified ? `
+      <p class="muted">Auth profile attachment requires a verified asset. Complete ownership verification first.</p>
+    ` : state.authProfiles.length ? `
       <div class="button-row">
         <select id="attach-auth-profile-select-${asset.id}">
           <option value="">Select auth profile…</option>
@@ -1500,6 +1516,7 @@ document.getElementById("scan-asset-id").addEventListener("change", async () => 
   state.selectedAssetId = Number(document.getElementById("scan-asset-id").value || 0) || null;
   syncSelectedAssetControls();
   renderAssets();
+  syncModeSelect();
   updateScannerNote();
   if (state.selectedAssetId) {
     await loadAssetDetail(state.selectedAssetId);

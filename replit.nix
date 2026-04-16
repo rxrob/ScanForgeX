@@ -1,5 +1,29 @@
 {pkgs}: {
   deps = [
+    pkgs.chromium
+    pkgs.systemd
+    pkgs.gtk3
+    pkgs.cairo
+    pkgs.atk
+    pkgs.dbus
+    pkgs.glib
+    pkgs.expat
+    pkgs.alsa-lib
+    pkgs.pango
+    pkgs.mesa
+    pkgs.libxkbcommon
+    pkgs.libdrm
+    pkgs.cups
+    pkgs.at-spi2-atk
+    pkgs.xorg.libxcb
+    pkgs.xorg.libXrandr
+    pkgs.xorg.libXfixes
+    pkgs.xorg.libXext
+    pkgs.xorg.libXdamage
+    pkgs.xorg.libXcomposite
+    pkgs.xorg.libX11
+    pkgs.nss
+    pkgs.nspr
     pkgs.unzip
   ];
 }

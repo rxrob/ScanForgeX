@@ -13,7 +13,7 @@ A local security platform for authorized website assessment. Provides an asset i
 
 ## Runtime
 
-- **Language**: Python 3.11 (no external packages — stdlib only)
+- **Language**: Python 3.11 (stdlib + playwright for JS rendering)
 - **Port**: 5000 (bound on `0.0.0.0` for Replit preview)
 - **Workflow**: `Start application` — `python app.py`
 
@@ -79,19 +79,36 @@ Signal-driven, real-output scanner. No fake or generic results.
 
 **Scan log**: Every check timed and logged with status (ok/finding/error/skip)
 
-**Five structured artifacts** per scan:
-1. `summary` — page count, finding count, URLs
+**JS-Rendered Crawling** (`sitewatch/scanners/js_renderer.py`):
+- Playwright + Nix Chromium headless browser
+- Phase 2.5 of scan pipeline: renders all crawled pages in Chromium after static crawl
+- Intercepts XHR/fetch network requests with full request/response evidence
+- Extracts DOM links, forms (including login form detection), external scripts
+- Detects JS frameworks (React, Angular, Vue, Svelte, Next.js, Nuxt, Remix, Gatsby, jQuery)
+- Discovered endpoints fed back into crawl queue for Phase 2.6 static analysis
+- Graceful fallback when Playwright unavailable — scan runs static-only
+- Chromium launch args: `--no-sandbox --disable-gpu --disable-dev-shm-usage`
+
+**Evidence Capture**:
+- Each finding includes `metadata.evidence_captures[]` with response headers and source (static_fetch or js_renderer)
+- Evidence map built from static fetch headers + JS renderer network interceptions
+- Finding cards display captured evidence with source badges and response header snippets
+
+**Six structured artifacts** per scan:
+1. `summary` — page count, finding count, URLs, JS renderer stats
 2. `coverage` — pages_scanned, pages_discovered, pages_skipped, coverage_percent, endpoints_found, depth_limit
-3. `limitations` — plain-English list of what was NOT tested (no auth, no form submission, no brute force, no exploitation, no JS execution, etc.)
-4. `scan-log` — per-check log with timing
+3. `limitations` — plain-English list of what was NOT tested (dynamically updated based on JS renderer availability)
+4. `scan-log` — per-check log with timing (includes JS render entries)
 5. `raw-data` — all response headers by page + endpoint list
+6. `endpoint-inventory` — full endpoint inventory with static endpoints, JS API routes, forms, scripts, frameworks detected
 
 **Frontend rendering** (app.js):
 - `renderCoverageBlock()`: Coverage stats bar (pages scanned/skipped/endpoints/coverage%/depth) shown at top of scan report
 - `renderLimitationsSection()`: Collapsible `<details>` listing what wasn't tested
 - `renderRawDataToggle()`: Collapsible "Show technical details" with scan log + raw headers/endpoints
-- Finding cards: "N pages" chip on findings that span multiple crawled URLs
-- Filtered tool outputs: coverage/limitations/scan-log/raw-data artifacts are extracted by type and rendered in dedicated sections, not in the generic Tool Output accordion
+- Finding cards: "N pages" chip on findings that span multiple crawled URLs; evidence captures with source badges (Static Fetch / JS Renderer)
+- Attack Surface section: JS API routes, forms (with login form detection), JS frameworks chips, "JS Renderer Active" status badge
+- Filtered tool outputs: coverage/limitations/scan-log/raw-data/endpoint-inventory artifacts are extracted by type and rendered in dedicated sections, not in the generic Tool Output accordion
 
 ## Client Report — Presentation-Ready Upgrade (COMPLETE)
 

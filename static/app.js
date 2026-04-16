@@ -1868,6 +1868,28 @@ function renderFindingCards(findings, emptyText) {
       const pagesChip = pageCount > 1
         ? `<span class="finding-pages-chip">${pageCount} pages</span>`
         : "";
+      const evidenceCaptures = meta.evidence_captures || [];
+      const evidenceCaptureHtml = evidenceCaptures.length > 0
+        ? `<div class="finding-field">
+            <span class="finding-field-label">Captured Evidence</span>
+            <div class="evidence-captures">
+              ${evidenceCaptures.map((cap) => {
+                const hdrs = cap.response_headers || {};
+                const hdrEntries = Object.entries(hdrs).slice(0, 8);
+                const sourceLabel = cap.source === "both" ? "Static + JS" : (cap.source === "js_renderer" ? "JS Renderer" : "Static Fetch");
+                const sourceClass = cap.source === "both" ? "js" : (cap.source === "js_renderer" ? "js" : "static");
+                return `<div class="evidence-capture-item">
+                  <div class="evidence-capture-header">
+                    <span class="evidence-capture-url" title="${escapeHtml(cap.url || "")}">${escapeHtml((cap.url || "").substring(0, 80))}</span>
+                    <span class="evidence-capture-source evidence-capture-source-${sourceClass}">${sourceLabel}</span>
+                    ${cap.status_code ? `<span class="evidence-capture-status">${cap.status_code}</span>` : ""}
+                  </div>
+                  ${hdrEntries.length > 0 ? `<pre class="evidence-capture-headers">${hdrEntries.map(([k, v]) => escapeHtml(k + ": " + v)).join("\n")}</pre>` : ""}
+                </div>`;
+              }).join("")}
+            </div>
+          </div>`
+        : "";
       return `
       <article class="artifact ${stateClass}">
         <div class="finding-head">
@@ -1892,6 +1914,7 @@ function renderFindingCards(findings, emptyText) {
             <span class="finding-field-label">Evidence</span>
             <pre class="finding-field-evidence">${escapeHtml(evidenceText)}</pre>
           </div>
+          ${evidenceCaptureHtml}
           <div class="finding-field">
             <span class="finding-field-label">Recommendation</span>
             <p class="finding-field-text">${escapeHtml(finding.recommendation || "No recommendation recorded.")}</p>
@@ -3807,6 +3830,7 @@ function _parseAttackSurfaceFromScan(scan) {
   const artifacts = scan.report?.tool_outputs || [];
   const coverageArt = artifacts.find((a) => a.artifact_type === "coverage");
   const rawDataArt = artifacts.find((a) => a.artifact_type === "raw-data");
+  const endpointInvArt = artifacts.find((a) => a.artifact_type === "endpoint-inventory");
 
   // Collect all URLs
   const urlMap = new Map();
@@ -3871,6 +3895,15 @@ function _parseAttackSurfaceFromScan(scan) {
   }
 
   const riskyCount = endpoints.filter((e) => e.isRisky).length;
+
+  const invMeta = endpointInvArt?.metadata || {};
+  const jsApiRoutes = invMeta.js_api_routes || [];
+  const jsForms = invMeta.js_forms || [];
+  const jsFrameworks = invMeta.js_frameworks_detected || [];
+  const jsRendererUsed = invMeta.js_renderer_used || false;
+  const jsNetworkRequests = invMeta.js_total_network_requests || 0;
+  const jsPagesRendered = invMeta.js_pages_rendered || 0;
+
   return {
     summary: {
       total_endpoints: endpoints.length,
@@ -3879,11 +3912,20 @@ function _parseAttackSurfaceFromScan(scan) {
       open_ports_count: openPorts.size,
       risky_count: riskyCount,
       has_data: endpoints.length > 0 || externalServices.length > 0,
+      js_renderer_used: jsRendererUsed,
+      js_api_route_count: jsApiRoutes.length,
+      js_form_count: jsForms.length,
+      js_framework_count: jsFrameworks.length,
     },
     endpoints,
     domains: [...domains].sort(),
     external_services: externalServices,
     open_ports: [...openPorts.values()],
+    js_api_routes: jsApiRoutes,
+    js_forms: jsForms,
+    js_frameworks: jsFrameworks,
+    js_network_requests: jsNetworkRequests,
+    js_pages_rendered: jsPagesRendered,
   };
 }
 
@@ -3913,10 +3955,7 @@ function renderAttackSurfaceSection(scan) {
   const surface = _parseAttackSurfaceFromScan(scan);
   if (!surface.summary.has_data) return "";
 
-  const { summary, endpoints, domains, external_services, open_ports } = surface;
-
-  const colId = `as-endpoints-${scan.id}`;
-  const svcId = `as-services-${scan.id}`;
+  const { summary, endpoints, domains, external_services, open_ports, js_api_routes, js_forms, js_frameworks, js_network_requests, js_pages_rendered } = surface;
 
   const riskChip = summary.risky_count > 0
     ? `<span class="as-risk-chip as-risk-chip-warn">&#9888; ${summary.risky_count} risky</span>`
@@ -3988,6 +4027,44 @@ function renderAttackSurfaceSection(scan) {
           <summary class="as-details-summary">Discovered endpoints <span class="as-detail-count">${endpoints.length}</span></summary>
           <div class="as-details-body as-ep-list">${endpointRows}${endpoints.length > 100 ? `<p class="as-truncate-note">Showing first 100 of ${endpoints.length}</p>` : ""}</div>
         </details>
+      ` : ""}
+
+      ${js_api_routes && js_api_routes.length > 0 ? `
+        <details class="as-details">
+          <summary class="as-details-summary">JS API routes intercepted <span class="as-detail-count">${js_api_routes.length}</span></summary>
+          <div class="as-details-body as-ep-list">
+            ${js_api_routes.slice(0, 50).map((route) => `<div class="as-ep-row"><span class="as-ep-url" title="${escapeHtml(route)}">${escapeHtml(route)}</span><span class="evidence-capture-source evidence-capture-source-js">JS Renderer</span></div>`).join("")}
+            ${js_api_routes.length > 50 ? `<p class="as-truncate-note">Showing first 50 of ${js_api_routes.length}</p>` : ""}
+          </div>
+        </details>
+      ` : ""}
+
+      ${js_forms && js_forms.length > 0 ? `
+        <details class="as-details">
+          <summary class="as-details-summary">Forms detected <span class="as-detail-count">${js_forms.length}</span></summary>
+          <div class="as-details-body">
+            ${js_forms.slice(0, 20).map((form) => {
+              const method = (form.method || "get").toUpperCase();
+              const action = form.action || "(no action)";
+              const loginTag = form.has_password ? `<span class="as-ep-flag">login form</span>` : "";
+              return `<div class="as-ep-row"><span class="as-ep-url">${escapeHtml(method)} ${escapeHtml(action)}</span>${loginTag}<span class="finding-pages-chip">${form.input_count || 0} inputs</span></div>`;
+            }).join("")}
+          </div>
+        </details>
+      ` : ""}
+
+      ${js_frameworks && js_frameworks.length > 0 ? `
+        <div class="as-domains-row">
+          <span class="as-row-label">JS Frameworks</span>
+          ${js_frameworks.map((fw) => `<span class="as-domain-chip">${escapeHtml(fw)}</span>`).join("")}
+        </div>
+      ` : ""}
+
+      ${summary.js_renderer_used ? `
+        <div class="as-js-status">
+          <span class="as-js-badge">JS Renderer Active</span>
+          <span class="muted">${js_pages_rendered} pages rendered · ${js_network_requests} network requests intercepted</span>
+        </div>
       ` : ""}
     </div>
   `;
@@ -4125,7 +4202,7 @@ function renderScanDetail() {
   const scanLogArtifact = toolOutputs.find((a) => a.artifact_type === "scan-log") || null;
   const rawDataArtifact = toolOutputs.find((a) => a.artifact_type === "raw-data") || null;
   const filteredToolOutputs = toolOutputs.filter(
-    (a) => !["coverage", "limitations", "scan-log", "raw-data", "summary"].includes(a.artifact_type)
+    (a) => !["coverage", "limitations", "scan-log", "raw-data", "summary", "endpoint-inventory"].includes(a.artifact_type)
   );
   const remediation = report.remediation || { text: "No remediation guidance generated yet.", items: [] };
   const events = report.events || scan.events || [];

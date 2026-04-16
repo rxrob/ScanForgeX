@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 
 from sitewatch.config import AppConfig
 from sitewatch.scanners.base import Scanner
+from sitewatch.scanners import js_renderer
 from sitewatch.scanners.models import (
     PageRecord,
     ScanArtifact,
@@ -283,28 +284,162 @@ class PassiveScanner(Scanner):
                     to_visit.append(candidate)
                     discovered.add(candidate)
 
+        # ── Phase 2.5: JS-rendered crawling ────────────────────────────────
+        js_render_result: js_renderer.JSRenderResult | None = None
+        js_endpoints_added = 0
+        js_api_routes: list[str] = []
+        js_script_sources: list[str] = []
+        js_forms: list[dict[str, object]] = []
+        js_framework_signals: list[str] = []
+        js_network_evidence: list[dict[str, Any]] = []
+
+        if js_renderer.is_available() and pages:
+            t0 = time.monotonic()
+            try:
+                render_urls = [p.url for p in pages[:self.config.scan.max_pages]]
+                js_render_result = js_renderer.render_pages(
+                    render_urls,
+                    user_agent=self.config.scan.user_agent,
+                    timeout_ms=min(self.config.scan.timeout_seconds * 1000, 15000),
+                    allowed_origin=base_parts.hostname or "",
+                )
+                elapsed_js = int((time.monotonic() - t0) * 1000)
+
+                if js_render_result and not js_render_result.error:
+                    for js_page in js_render_result.pages:
+                        if js_page.error:
+                            self._log_check(
+                                scan_log, f"js_render:{js_page.url}",
+                                "skip", js_page.duration_ms, js_page.error[:200],
+                            )
+                            continue
+
+                        self._log_check(
+                            scan_log, f"js_render:{js_page.url}",
+                            "ok", js_page.duration_ms,
+                            f"{js_page.dom_endpoint_count} DOM links, "
+                            f"{len(js_page.api_calls)} API calls, "
+                            f"{len(js_page.all_network)} network requests",
+                        )
+
+                        for link in js_page.links:
+                            candidate = self._normalize_url(link)
+                            parsed = urlparse(candidate)
+                            if (
+                                (parsed.scheme, parsed.netloc) == origin
+                                and candidate not in visited
+                                and candidate not in discovered
+                            ):
+                                to_visit.append(candidate)
+                                discovered.add(candidate)
+                                js_endpoints_added += 1
+
+                        js_api_routes.extend(
+                            exc.request.url for exc in js_page.api_calls
+                        )
+                        js_script_sources.extend(js_page.scripts)
+                        js_forms.extend(js_page.forms)
+                        js_framework_signals.extend(js_page.framework_signals)
+
+                        for exc in js_page.api_calls:
+                            js_network_evidence.append(
+                                js_renderer.exchange_to_dict(exc)
+                            )
+                        for exc in js_page.all_network:
+                            if exc.request.resource_type == "script":
+                                js_network_evidence.append(
+                                    js_renderer.exchange_to_dict(exc)
+                                )
+
+                    self._log_check(
+                        scan_log, "js_render.summary", "ok", elapsed_js,
+                        f"rendered {len(js_render_result.pages)} pages, "
+                        f"discovered {js_endpoints_added} new endpoints, "
+                        f"{len(js_api_routes)} API calls intercepted",
+                    )
+                else:
+                    note = (js_render_result.error if js_render_result else "unknown error")
+                    self._log_check(scan_log, "js_render", "skip", elapsed_js, note or "")
+            except Exception as exc:
+                elapsed_js = int((time.monotonic() - t0) * 1000)
+                self._log_check(scan_log, "js_render", "error", elapsed_js, str(exc)[:200])
+        else:
+            if not js_renderer.is_available():
+                self._log_check(scan_log, "js_render", "skip", 0, "Playwright/Chromium not available")
+
+        # ── Phase 2.6: Crawl JS-discovered endpoints ──────────────────────
+        while to_visit and len(visited) < self.config.scan.max_pages:
+            current_url = to_visit.popleft()
+            if current_url in visited:
+                continue
+            visited.add(current_url)
+            all_endpoints.append(current_url)
+
+            t0 = time.monotonic()
+            try:
+                response = self._fetch(current_url)
+            except RuntimeError as exc:
+                elapsed = int((time.monotonic() - t0) * 1000)
+                self._log_check(scan_log, f"fetch:{current_url}", "error", elapsed, str(exc))
+                continue
+            elapsed = int((time.monotonic() - t0) * 1000)
+            self._log_check(scan_log, f"fetch:{current_url}", "ok", elapsed)
+
+            pages.append(
+                PageRecord(
+                    url=response["url"],
+                    status_code=response["status_code"],
+                    content_type=response["content_type"],
+                    title=response["title"],
+                    headers=response["headers"],
+                )
+            )
+            all_headers[str(response["url"])] = dict(response["headers"])
+
+            t1 = time.monotonic()
+            self._analyze_headers(response, finding_groups, scan_log)
+            self._analyze_html(response, finding_groups, scan_log)
+            self._log_check(
+                scan_log, f"analyze:{current_url}", "ok",
+                int((time.monotonic() - t1) * 1000),
+            )
+
         # ── Phase 3: Post-crawl checks ─────────────────────────────────────
         t0 = time.monotonic()
         self._check_security_txt(normalized_base, finding_groups, scan_log)
         self._check_tech_fingerprinting(pages, all_headers, finding_groups, scan_log)
 
-        # ── Phase 4: Finalize findings ─────────────────────────────────────
-        findings = self._finalize_findings(finding_groups)
+        if js_framework_signals:
+            self._check_js_framework_signals(
+                js_framework_signals, pages, finding_groups, scan_log,
+            )
+
+        # ── Phase 4: Finalize findings with evidence capture ───────────────
+        evidence_map = self._build_evidence_map(all_headers, js_network_evidence)
+        findings = self._finalize_findings(finding_groups, evidence_map=evidence_map)
 
         # ── Phase 5: Build artifacts ───────────────────────────────────────
         skipped_count = len(discovered) - len(visited)
         coverage_artifact = self._build_coverage_artifact(
             normalized_base, pages, visited, discovered, all_endpoints
         )
-        limitations_artifact = self._build_limitations_artifact()
+        js_available = js_renderer.is_available()
+        limitations_artifact = self._build_limitations_artifact(js_available=js_available)
         scan_log_artifact = self._build_scan_log_artifact(scan_log)
         raw_data_artifact = self._build_raw_data_artifact(all_headers, all_endpoints)
+        endpoint_inventory_artifact = self._build_endpoint_inventory_artifact(
+            all_endpoints, js_api_routes, js_script_sources, js_forms,
+            js_framework_signals, pages, js_render_result,
+        )
         summary = {
             "seed_url": normalized_base,
             "page_count": len(pages),
             "finding_count": len(findings),
             "pages_discovered": len(discovered),
             "pages_skipped": skipped_count,
+            "js_renderer_available": js_available,
+            "js_endpoints_discovered": js_endpoints_added,
+            "js_api_calls_intercepted": len(js_api_routes),
             "urls": [page.url for page in pages],
         }
         summary_artifact = ScanArtifact(
@@ -316,19 +451,22 @@ class PassiveScanner(Scanner):
             metadata=summary,
         )
 
+        artifacts = [
+            summary_artifact,
+            coverage_artifact,
+            limitations_artifact,
+            scan_log_artifact,
+            raw_data_artifact,
+            endpoint_inventory_artifact,
+        ]
+
         return normalize_scan_result(
             ScanResult(
                 scanner=self.scanner_id,
                 mode=mode,
                 pages=pages,
                 findings=findings,
-                artifacts=[
-                    summary_artifact,
-                    coverage_artifact,
-                    limitations_artifact,
-                    scan_log_artifact,
-                    raw_data_artifact,
-                ],
+                artifacts=artifacts,
             ),
             scanner=self.scanner_id,
             mode=mode,
@@ -455,15 +593,25 @@ class PassiveScanner(Scanner):
             not_after_str = cert.get("notAfter", "")
             not_before_str = cert.get("notBefore", "")
             issuer_pairs = cert.get("issuer", ())
-            issuer = next(
-                (v for pairs in issuer_pairs for k, v in [pairs] if k == "organizationName"),
-                "",
-            )
+            issuer = ""
+            for group in issuer_pairs:
+                if isinstance(group, tuple):
+                    for item in (group if isinstance(group[0], tuple) else [group]):
+                        if len(item) == 2 and item[0] == "organizationName":
+                            issuer = str(item[1])
+                            break
+                if issuer:
+                    break
             subject_pairs = cert.get("subject", ())
-            cn = next(
-                (v for pairs in subject_pairs for k, v in [pairs] if k == "commonName"),
-                hostname,
-            )
+            cn = hostname
+            for group in subject_pairs:
+                if isinstance(group, tuple):
+                    for item in (group if isinstance(group[0], tuple) else [group]):
+                        if len(item) == 2 and item[0] == "commonName":
+                            cn = str(item[1])
+                            break
+                if cn != hostname:
+                    break
             not_after: datetime | None = None
             if not_after_str:
                 try:
@@ -1093,7 +1241,76 @@ class PassiveScanner(Scanner):
                 evidence_set={evidence} if evidence else set(),
             )
 
-    def _finalize_findings(self, groups: dict[str, _FindingGroup]) -> list[FindingRecord]:
+    def _check_js_framework_signals(
+        self,
+        signals: list[str],
+        pages: list[PageRecord],
+        finding_groups: dict[str, _FindingGroup],
+        scan_log: list[dict[str, Any]],
+    ) -> None:
+        if not pages:
+            return
+        t0 = time.monotonic()
+        seen: set[str] = set()
+        for framework in signals:
+            if framework in seen:
+                continue
+            seen.add(framework)
+            self._group(
+                finding_groups,
+                FindingRecord(
+                    rule_id=f"info.jsframework_{framework.lower().replace('.', '_').replace(' ', '_')}",
+                    title=f"JavaScript framework detected: {framework}",
+                    severity="info",
+                    url=pages[0].url,
+                    description=(
+                        f"The JS renderer identified {framework} in the rendered DOM. "
+                        "This indicates the site uses client-side rendering and may "
+                        "expose additional endpoints through JavaScript routing."
+                    ),
+                    evidence=f"Detected via rendered DOM inspection: {framework}",
+                    recommendation="Keep all client-side frameworks and dependencies up to date.",
+                    scanner=self.scanner_id,
+                    category="fingerprinting",
+                    confidence="high",
+                ),
+                pages[0].url,
+                f"JS framework: {framework}",
+            )
+        elapsed = int((time.monotonic() - t0) * 1000)
+        self._log_check(scan_log, "js_framework_detection", "ok", elapsed)
+
+    @staticmethod
+    def _build_evidence_map(
+        all_headers: dict[str, dict[str, str]],
+        js_network_evidence: list[dict[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
+        evidence: dict[str, dict[str, Any]] = {}
+        for url, headers in all_headers.items():
+            evidence[url] = {
+                "response_headers": dict(headers),
+                "captured_from": "static_fetch",
+                "sources": ["static_fetch"],
+            }
+        for exc_dict in js_network_evidence:
+            req_url = exc_dict.get("request", {}).get("url", "")
+            if not req_url:
+                continue
+            if req_url in evidence:
+                existing = evidence[req_url]
+                if "js_renderer" not in existing.get("sources", []):
+                    existing["sources"].append("js_renderer")
+                    existing["captured_from"] = "both"
+                    existing["js_evidence"] = exc_dict
+            else:
+                evidence[req_url] = {
+                    "captured_from": "js_renderer",
+                    "sources": ["js_renderer"],
+                    **exc_dict,
+                }
+        return evidence
+
+    def _finalize_findings(self, groups: dict[str, _FindingGroup], *, evidence_map: dict[str, dict[str, Any]] | None = None) -> list[FindingRecord]:
         results: list[FindingRecord] = []
         for _rule_id, entry in groups.items():
             f = entry.finding
@@ -1111,6 +1328,30 @@ class PassiveScanner(Scanner):
                 evidence = parts[0] if parts else ""
                 description = f.description
 
+            finding_metadata = {
+                **f.metadata,
+                "page_count_affected": count,
+                "pages_affected": urls[:10],
+            }
+
+            if evidence_map:
+                captures = []
+                for finding_url in urls[:5]:
+                    if finding_url in evidence_map:
+                        capture = evidence_map[finding_url]
+                        captures.append({
+                            "url": finding_url,
+                            "source": capture.get("captured_from", "unknown"),
+                            "response_headers": {
+                                k: v for k, v in list(
+                                    capture.get("response_headers", capture.get("response", {}).get("headers", {})
+                                ).items())[:15]
+                            },
+                            "status_code": capture.get("response", {}).get("status"),
+                        })
+                if captures:
+                    finding_metadata["evidence_captures"] = captures
+
             results.append(
                 FindingRecord(
                     rule_id=f.rule_id,
@@ -1124,11 +1365,7 @@ class PassiveScanner(Scanner):
                     status=f.status,
                     scanner=f.scanner,
                     category=f.category,
-                    metadata={
-                        **f.metadata,
-                        "page_count_affected": count,
-                        "pages_affected": urls[:10],
-                    },
+                    metadata=finding_metadata,
                     confidence=f.confidence,
                     fingerprint=f.fingerprint,
                     remediation=f.remediation,
@@ -1169,18 +1406,29 @@ class PassiveScanner(Scanner):
             metadata=data,
         )
 
-    def _build_limitations_artifact(self) -> ScanArtifact:
+    def _build_limitations_artifact(self, *, js_available: bool = False) -> ScanArtifact:
         limitations = [
             "No authentication or session-based testing — only publicly accessible pages are scanned.",
             "No form submission — forms are detected and analysed structurally, but never submitted.",
             "No brute-force or credential stuffing — no login attempts are made.",
             "No active exploitation — findings are based on observed headers, structure, and content only.",
-            "No JavaScript execution — client-side rendering is not evaluated (static HTML only).",
+        ]
+        if js_available:
+            limitations.append(
+                "JavaScript rendering is enabled — the DOM is evaluated after client-side execution, "
+                "and network requests (XHR/fetch) are intercepted for endpoint discovery."
+            )
+        else:
+            limitations.append(
+                "No JavaScript execution — client-side rendering is not evaluated (static HTML only). "
+                "Install Playwright and Chromium to enable JS-rendered crawling."
+            )
+        limitations.extend([
             "No port scanning — only the standard HTTP/HTTPS ports are probed.",
             "No DNS analysis — domain records, MX, or SPF are not evaluated.",
             "No WAF bypass testing — requests are standard HTTP GET requests from a single IP.",
             "Crawl depth is capped — pages beyond the configured depth limit are not visited.",
-        ]
+        ])
         body_lines = ["SCAN LIMITATIONS", "=" * 40, ""]
         body_lines += [f"• {item}" for item in limitations]
         body_lines += [
@@ -1253,6 +1501,75 @@ class PassiveScanner(Scanner):
             content_type="text/plain",
             body="\n".join(body_parts),
             metadata=data,
+        )
+
+    def _build_endpoint_inventory_artifact(
+        self,
+        all_endpoints: list[str],
+        js_api_routes: list[str],
+        js_script_sources: list[str],
+        js_forms: list[dict[str, object]],
+        js_framework_signals: list[str],
+        pages: list[PageRecord],
+        js_render_result: js_renderer.JSRenderResult | None,
+    ) -> ScanArtifact:
+        unique_api = list(dict.fromkeys(js_api_routes))
+        unique_scripts = list(dict.fromkeys(js_script_sources))
+        unique_frameworks = list(dict.fromkeys(js_framework_signals))
+
+        inventory: dict[str, Any] = {
+            "static_endpoints": all_endpoints,
+            "static_endpoint_count": len(all_endpoints),
+            "js_api_routes": unique_api[:100],
+            "js_api_route_count": len(unique_api),
+            "js_script_sources": unique_scripts[:100],
+            "js_script_count": len(unique_scripts),
+            "js_forms": js_forms[:50],
+            "js_form_count": len(js_forms),
+            "js_frameworks_detected": unique_frameworks,
+            "js_renderer_used": js_render_result is not None,
+        }
+
+        if js_render_result:
+            inventory["js_total_network_requests"] = js_render_result.total_network_requests
+            inventory["js_total_duration_ms"] = js_render_result.total_duration_ms
+            inventory["js_pages_rendered"] = len(js_render_result.pages)
+
+        body_parts = ["ENDPOINT INVENTORY", "=" * 40, ""]
+        body_parts.append(f"Static endpoints: {len(all_endpoints)}")
+        for ep in all_endpoints:
+            body_parts.append(f"  {ep}")
+
+        if unique_api:
+            body_parts += ["", f"JS API routes discovered: {len(unique_api)}", "-" * 20]
+            for api in unique_api[:50]:
+                body_parts.append(f"  {api}")
+
+        if unique_scripts:
+            body_parts += ["", f"External scripts loaded: {len(unique_scripts)}", "-" * 20]
+            for src in unique_scripts[:30]:
+                body_parts.append(f"  {src}")
+
+        if js_forms:
+            body_parts += ["", f"Forms detected: {len(js_forms)}", "-" * 20]
+            for form in js_forms[:20]:
+                method = form.get("method", "get")
+                action = form.get("action", "(none)")
+                has_pw = " [LOGIN FORM]" if form.get("has_password") else ""
+                body_parts.append(f"  {method.upper()} {action}{has_pw}")
+
+        if unique_frameworks:
+            body_parts += ["", "Frameworks detected:", "-" * 20]
+            for fw in unique_frameworks:
+                body_parts.append(f"  • {fw}")
+
+        return ScanArtifact(
+            scanner=self.scanner_id,
+            artifact_type="endpoint-inventory",
+            label="endpoint-inventory",
+            content_type="text/plain",
+            body="\n".join(body_parts),
+            metadata=inventory,
         )
 
     # ── Fetch helper ──────────────────────────────────────────────────────

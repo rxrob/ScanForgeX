@@ -1857,6 +1857,7 @@ function renderFindingCards(findings, emptyText) {
               <span class="finding-field-label">What to do</span>
               <p class="finding-field-text">${escapeHtml(finding.recommendation || "No recommendation recorded.")}</p>
             </div>
+            ${renderHowToFix(finding)}
           </div>
         </article>
       `;
@@ -1895,6 +1896,7 @@ function renderFindingCards(findings, emptyText) {
             <span class="finding-field-label">Recommendation</span>
             <p class="finding-field-text">${escapeHtml(finding.recommendation || "No recommendation recorded.")}</p>
           </div>
+          ${renderHowToFix(finding)}
         </div>
       </article>
     `; })
@@ -2621,6 +2623,356 @@ const INSIGHT_DEFAULTS_BY_SEVERITY = {
   info:     { exploitLikelihood: "Low",     fixPriority: "Low",       fixEffort: "Quick"    },
 };
 
+const FINDING_HOW_TO_FIX = {
+  "header.missing_hsts": {
+    summary: "Add the Strict-Transport-Security header to every HTTPS response. Set max-age to at least one year (31 536 000 seconds). Add includeSubDomains only after confirming all subdomains are also served over HTTPS.",
+    example: `# nginx — inside the server {} block for your HTTPS vhost
+add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
+
+# Apache — VirtualHost *:443 or .htaccess
+Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"`,
+  },
+  "header.missing_csp": {
+    summary: "Define a Content-Security-Policy header that restricts which origins may supply scripts, styles, frames, and network connections. Start with a tight policy and expand only where your app requires it.",
+    example: `# nginx — inside server {} block
+add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';" always;
+
+# Apache — VirtualHost or .htaccess
+Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none';"
+
+# Tip: use report-only mode first to catch breakage before enforcing
+# Content-Security-Policy-Report-Only: default-src 'self'; report-uri /csp-report`,
+  },
+  "header.missing_xfo": {
+    summary: "Return X-Frame-Options: DENY on all responses to prevent the page from being embedded in iframes on other origins. If you need same-origin iframes use SAMEORIGIN. Modern stacks should also add frame-ancestors via CSP.",
+    example: `# nginx
+add_header X-Frame-Options "DENY" always;
+
+# Apache
+Header always set X-Frame-Options "DENY"
+
+# Modern alternative — set via CSP (can coexist with X-Frame-Options)
+# add_header Content-Security-Policy "frame-ancestors 'none';" always;`,
+  },
+  "header.missing_xcto": {
+    summary: "Return X-Content-Type-Options: nosniff on all responses. This single directive prevents browsers from MIME-sniffing a response away from its declared Content-Type.",
+    example: `# nginx
+add_header X-Content-Type-Options "nosniff" always;
+
+# Apache
+Header always set X-Content-Type-Options "nosniff"
+
+# Express / Node.js (helmet sets this automatically)
+const helmet = require('helmet');
+app.use(helmet.noSniff());`,
+  },
+  "header.missing_referrer_policy": {
+    summary: "Set a Referrer-Policy header to control how much URL information is sent to other origins. strict-origin-when-cross-origin is the safe default — it sends the origin for same-origin requests and only the origin (no path) for cross-origin.",
+    example: `# nginx
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+# Apache
+Header always set Referrer-Policy "strict-origin-when-cross-origin"
+
+# As a meta tag (fallback for pages you cannot control at the server level)
+<meta name="referrer" content="strict-origin-when-cross-origin">`,
+  },
+  "transport.insecure_http": {
+    summary: "Enable TLS and serve all content over HTTPS. Install a certificate (Let's Encrypt is free and automated), then configure the server to redirect every HTTP request to the HTTPS equivalent.",
+    example: `# nginx — redirect HTTP to HTTPS, then serve over TLS
+server {
+    listen 80;
+    server_name example.com www.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name example.com www.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+}
+
+# Get a free certificate with Certbot
+certbot --nginx -d example.com -d www.example.com`,
+  },
+  "transport.no_https_redirect": {
+    summary: "Add a permanent redirect from HTTP (port 80) to HTTPS. Every unencrypted request should be upgraded immediately — before any content is served.",
+    example: `# nginx — add a dedicated HTTP server block
+server {
+    listen 80;
+    server_name example.com www.example.com;
+    return 301 https://$host$request_uri;
+}
+
+# Apache — in VirtualHost *:80 or .htaccess
+RewriteEngine On
+RewriteCond %{HTTPS} off
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+# Caddy — automatic; HTTPS is on by default for named domains`,
+  },
+  "tls.certificate_expired": {
+    summary: "Renew the TLS certificate immediately. If using Let's Encrypt, force a renewal with certbot now. For paid certificates, request a new cert from your CA and install it, then reload the web server.",
+    example: `# Let's Encrypt — force immediate renewal
+certbot renew --force-renewal
+
+# Reload nginx / Apache after renewal
+systemctl reload nginx
+# or
+systemctl reload apache2
+
+# Verify the new expiry
+openssl s_client -connect example.com:443 -servername example.com 2>/dev/null \\
+  | openssl x509 -noout -dates
+
+# Confirm auto-renewal is scheduled (Certbot adds this automatically)
+systemctl status certbot.timer`,
+  },
+  "tls.certificate_expiring_soon": {
+    summary: "Renew before it expires and confirm auto-renewal is working so this does not recur. Let's Encrypt certificates renew automatically when certbot is installed as a cron job or systemd timer.",
+    example: `# Test that auto-renewal will work (safe — does not modify anything)
+certbot renew --dry-run
+
+# Trigger renewal now
+certbot renew --force-renewal
+
+# Recommended cron entry — run twice daily as Let's Encrypt recommends
+0 0,12 * * * /usr/bin/certbot renew --quiet
+
+# Check current expiry
+openssl s_client -connect example.com:443 -servername example.com 2>/dev/null \\
+  | openssl x509 -noout -dates`,
+  },
+  "tls.certificate_invalid": {
+    summary: "Check that the certificate covers the exact domain name being accessed, the intermediate chain is complete, and the issuing CA is trusted. Replace self-signed or mismatched certificates with a valid CA-signed one.",
+    example: `# Diagnose what certificate the server is presenting
+openssl s_client -connect example.com:443 -servername example.com 2>/dev/null \\
+  | openssl x509 -noout -subject -issuer -dates
+
+# Check for chain completeness (look for a complete chain of s:/i: pairs)
+openssl s_client -connect example.com:443 -showcerts 2>/dev/null | grep -E "s:|i:"
+
+# Common fixes:
+# 1. Certificate does not match domain → obtain a cert for the correct domain
+#    certbot --nginx -d example.com -d www.example.com
+# 2. Missing intermediate chain → supply the fullchain.pem from Let's Encrypt
+#    ssl_certificate /etc/letsencrypt/live/example.com/fullchain.pem;`,
+  },
+  "tls.no_certificate": {
+    summary: "Install a TLS certificate. Let's Encrypt provides free, automated certificates. Certbot can configure both the certificate and the HTTPS server block automatically.",
+    example: `# Ubuntu/Debian with nginx — one command installs and configures HTTPS
+apt install certbot python3-certbot-nginx
+certbot --nginx -d example.com -d www.example.com
+
+# Standalone mode (when the web server is not nginx/Apache)
+certbot certonly --standalone -d example.com
+
+# Verify the certificate is live
+openssl s_client -connect example.com:443 -servername example.com 2>/dev/null \\
+  | openssl x509 -noout -subject -dates`,
+  },
+  "cookie.missing_secure": {
+    summary: "Add the Secure attribute to every cookie that must only travel over HTTPS. In most frameworks this is a single flag in the cookie creation call — not a separate response header.",
+    example: `# Correct Set-Cookie response header
+Set-Cookie: session_id=abc123; Path=/; Secure; HttpOnly; SameSite=Lax
+
+# Python — Flask
+response.set_cookie("session_id", value, secure=True, httponly=True, samesite="Lax")
+
+# Node.js — Express
+res.cookie("session_id", value, { secure: true, httpOnly: true, sameSite: "lax" });
+
+# PHP
+setcookie("session_id", $value, [
+    "secure"   => true,
+    "httponly" => true,
+    "samesite" => "Lax",
+    "path"     => "/",
+]);`,
+  },
+  "cookie.missing_httponly": {
+    summary: "Add the HttpOnly attribute to session and authentication cookies. This prevents JavaScript from accessing the cookie value, which is the primary vector for cookie theft via XSS.",
+    example: `# Correct Set-Cookie response header
+Set-Cookie: session_id=abc123; Path=/; Secure; HttpOnly; SameSite=Lax
+
+# Python — Flask
+response.set_cookie("session_id", value, secure=True, httponly=True, samesite="Lax")
+
+# Node.js — Express
+res.cookie("session_id", value, { secure: true, httpOnly: true, sameSite: "lax" });
+
+# PHP
+setcookie("session_id", $value, [
+    "secure"   => true,
+    "httponly" => true,
+    "samesite" => "Lax",
+    "path"     => "/",
+]);`,
+  },
+  "cookie.missing_samesite": {
+    summary: "Add SameSite=Lax to cookies that should not be sent with cross-site requests. Use Strict for the highest protection. Only use SameSite=None (which requires Secure) for cookies that genuinely need to work cross-origin.",
+    example: `# SameSite=Lax — recommended default (allows top-level navigations cross-site)
+Set-Cookie: session_id=abc123; Path=/; Secure; HttpOnly; SameSite=Lax
+
+# SameSite=Strict — never sent cross-site (best for auth tokens)
+Set-Cookie: auth_token=xyz; Path=/; Secure; HttpOnly; SameSite=Strict
+
+# SameSite=None — only for explicitly cross-site cookies (must also be Secure)
+Set-Cookie: widget_pref=1; Path=/; Secure; SameSite=None
+
+# Node.js — Express
+res.cookie("session", value, { secure: true, httpOnly: true, sameSite: "lax" });`,
+  },
+  "content.directory_listing": {
+    summary: "Disable directory auto-indexing so the web server does not generate file listings for directories that lack an index file. This is a one-line change in the server configuration.",
+    example: `# nginx — autoindex is off by default; add explicitly if you had it enabled
+server {
+    location / {
+        autoindex off;
+    }
+}
+
+# Apache — disable in the Directory block or .htaccess
+Options -Indexes
+
+# Apache httpd.conf globally
+<Directory /var/www/html>
+    Options -Indexes
+</Directory>`,
+  },
+  "content.mixed_content_active": {
+    summary: "Replace every http:// script and iframe src with the https:// equivalent. Search your templates, build output, and third-party includes. Add the upgrade-insecure-requests CSP directive as a safety net while you audit.",
+    example: `<!-- Before (insecure) -->
+<script src="http://cdn.example.com/lib.js"></script>
+
+<!-- After (correct) -->
+<script src="https://cdn.example.com/lib.js"></script>
+
+<!-- Add as a short-term CSP safety net (header or meta tag) -->
+<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests">
+
+# Find all http:// script references in your source
+grep -rn 'src=.http://' ./src ./templates --include="*.html" --include="*.js"`,
+  },
+  "content.mixed_content_passive": {
+    summary: "Update all image, stylesheet, and media URLs from http:// to https://. Add the upgrade-insecure-requests CSP directive to automatically upgrade any you miss at the browser level.",
+    example: `<!-- Before -->
+<img src="http://example.com/logo.png">
+<link rel="stylesheet" href="http://cdn.example.com/styles.css">
+
+<!-- After -->
+<img src="https://example.com/logo.png">
+<link rel="stylesheet" href="https://cdn.example.com/styles.css">
+
+<!-- CSP safety net to upgrade remaining http:// references automatically -->
+<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests">
+
+# Audit your templates
+grep -rn 'href=.http://\|src=.http://' ./src ./templates`,
+  },
+  "content.http_reference": {
+    summary: "Find all http:// references in page source and update them to https://. Check templates, static HTML files, and any dynamically generated markup.",
+    example: `# Audit — find all http:// occurrences in your source
+grep -rn "http://" ./src ./templates ./public \\
+  --include="*.html" --include="*.js" --include="*.css"
+
+# Bulk replace href and src attributes (preview before applying)
+find ./src -name "*.html" | xargs grep -l "http://" | head -20
+
+# Sed bulk replacement (test on one file first)
+sed -i 's|href="http://|href="https://|g; s|src="http://|src="https://|g' ./src/index.html`,
+  },
+  "form.password_over_http": {
+    summary: "Ensure the login page is served over HTTPS and the form action URL is also HTTPS. Never deliver password forms or submit credentials over cleartext HTTP.",
+    example: `<!-- The page must be served via https:// and the action must be https:// -->
+<form method="POST" action="https://example.com/login">
+    <label>Email
+        <input type="email" name="email" autocomplete="username">
+    </label>
+    <label>Password
+        <input type="password" name="password" autocomplete="current-password">
+    </label>
+    <button type="submit">Sign in</button>
+</form>
+
+# nginx — redirect all HTTP to HTTPS (no plain-text login possible)
+server {
+    listen 80;
+    return 301 https://$host$request_uri;
+}`,
+  },
+  "form.password_get_method": {
+    summary: "Change the form method from GET to POST. GET appends form values to the URL, which exposes passwords in server access logs, browser history, and Referer headers sent to third-party resources.",
+    example: `<!-- Before (insecure — password appears in the URL) -->
+<form method="GET" action="/login">
+
+<!-- After (correct — credentials sent in the request body) -->
+<form method="POST" action="/login">
+    <input type="password" name="password" autocomplete="current-password">
+    <button type="submit">Sign in</button>
+</form>
+
+<!-- Also update your server-side handler to read from POST body, not query string -->`,
+  },
+  "metadata.missing_security_txt": {
+    summary: "Create a security.txt file at /.well-known/security.txt listing a contact address and your disclosure policy. This gives security researchers a clear, sanctioned channel to report vulnerabilities before going public.",
+    example: `# File: /.well-known/security.txt
+# Generator: https://securitytxt.org/
+
+Contact: mailto:security@example.com
+Expires: 2027-01-01T00:00:00.000Z
+Preferred-Languages: en
+Policy: https://example.com/responsible-disclosure
+Acknowledgments: https://example.com/security/thanks
+
+# nginx — serve as a static file
+location /.well-known/security.txt {
+    alias /var/www/.well-known/security.txt;
+    default_type text/plain;
+}`,
+  },
+  "info.server_banner": {
+    summary: "Configure the web server to suppress or generalize the Server response header. Removing the version string reduces the targeting information available to scanners looking for known CVEs.",
+    example: `# nginx — hide version number (in http {} block of nginx.conf)
+server_tokens off;
+
+# Apache — minimize banner (httpd.conf or apache2.conf)
+ServerTokens Prod
+ServerSignature Off
+
+# Express / Node.js
+app.disable('x-powered-by');
+# To also suppress the Server header, use a custom middleware or reverse proxy
+
+# Verify what the server returns after the change
+curl -sI https://example.com | grep -i server`,
+  },
+  "info.powered_by_banner": {
+    summary: "Remove or suppress the X-Powered-By response header. Most frameworks expose this by default; it should be disabled in the application or web server configuration.",
+    example: `# PHP — disable in php.ini
+expose_php = Off
+
+# Express / Node.js — built-in method
+app.disable('x-powered-by');
+
+# Apache — remove the header
+Header unset X-Powered-By
+
+# nginx — clear the header (using headers_more module)
+more_clear_headers "X-Powered-By";
+
+# nginx — alternative without the module (set to empty string)
+add_header X-Powered-By "" always;
+
+# Verify after applying
+curl -sI https://example.com | grep -i powered`,
+  },
+};
+
 function findingBusinessInsight(finding) {
   const known = FINDING_INSIGHTS[finding.rule_id];
   const defaults = INSIGHT_DEFAULTS_BY_SEVERITY[finding.severity] || INSIGHT_DEFAULTS_BY_SEVERITY.medium;
@@ -2631,6 +2983,20 @@ function findingBusinessInsight(finding) {
     fixPriority:       known?.fixPriority       || defaults.fixPriority,
     fixEffort:         known?.fixEffort         || defaults.fixEffort,
   };
+}
+
+function renderHowToFix(finding) {
+  const fix = FINDING_HOW_TO_FIX[finding.rule_id];
+  if (!fix) return "";
+  return `
+    <details class="htf-details">
+      <summary class="htf-toggle">How to Fix</summary>
+      <div class="htf-body">
+        <p class="htf-summary-text">${escapeHtml(fix.summary)}</p>
+        <pre class="htf-code-block"><code>${escapeHtml(fix.example)}</code></pre>
+      </div>
+    </details>
+  `;
 }
 
 function _defaultBusinessImpact(finding) {

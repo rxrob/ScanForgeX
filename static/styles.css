@@ -4892,8 +4892,83 @@ article.scan.scan-priority-high {
   font-family: var(--font-mono);
 }
 
+/* ── How to Fix collapsible ─────────────────────────────────────────────── */
+
+.htf-details {
+  margin-top: 0.85rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.1rem;
+}
+
+.htf-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--brand-deep);
+  cursor: pointer;
+  padding: 0.45rem 0 0.3rem;
+  list-style: none;
+  user-select: none;
+}
+
+.htf-toggle::-webkit-details-marker { display: none; }
+
+.htf-toggle::before {
+  content: "▶";
+  font-size: 0.55rem;
+  transition: transform 0.15s ease;
+  color: var(--brand-mid);
+}
+
+.htf-details[open] .htf-toggle::before {
+  transform: rotate(90deg);
+}
+
+.htf-body {
+  padding: 0.4rem 0 0.5rem;
+}
+
+.htf-summary-text {
+  font-size: 0.83rem;
+  color: var(--fg);
+  line-height: 1.55;
+  margin: 0 0 0.75rem;
+}
+
+.htf-code-block {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 0.85rem 1rem;
+  font-size: 0.73rem;
+  font-family: 'Courier New', Courier, monospace;
+  line-height: 1.65;
+  overflow-x: auto;
+  white-space: pre;
+  margin: 0;
+}
+
+.htf-code-block code {
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  padding: 0;
+}
+
+/* Comments in code blocks */
+.htf-code-block .comment {
+  color: #6a9955;
+}
+
 /* Print */
 @media print {
+  .htf-details { display: none; }
+
   .as-section {
     page-break-inside: avoid;
   }

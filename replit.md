@@ -93,6 +93,32 @@ Signal-driven, real-output scanner. No fake or generic results.
 - Finding cards: "N pages" chip on findings that span multiple crawled URLs
 - Filtered tool outputs: coverage/limitations/scan-log/raw-data artifacts are extracted by type and rendered in dedicated sections, not in the generic Tool Output accordion
 
+## "How to Fix" Per-Finding Guidance (COMPLETE)
+
+**`FINDING_HOW_TO_FIX`** — lookup table in `static/app.js` (after `FINDING_INSIGHTS`) keyed by `rule_id`. Each entry has:
+- `summary` — one focused sentence of actionable guidance (no vague advice)
+- `example` — multi-line config/code block (nginx, Apache, bash, HTTP header, HTML, or text format)
+
+**`renderHowToFix(finding)`** — returns an empty string when the rule_id has no entry (dynamic fingerprinting, nuclei/ZAP findings), otherwise returns a `<details class="htf-details">` collapsible block containing the summary paragraph and a dark `<pre class="htf-code-block">` code block.
+
+**Coverage** — 20 specific rule IDs with tailored examples:
+| Category | Rule IDs covered |
+|----------|-----------------|
+| Headers | `header.missing_hsts`, `missing_csp`, `missing_xfo`, `missing_xcto`, `missing_referrer_policy` |
+| Transport | `transport.insecure_http`, `transport.no_https_redirect` |
+| TLS | `tls.certificate_expired`, `expiring_soon`, `invalid`, `no_certificate` |
+| Cookies | `cookie.missing_secure`, `missing_httponly`, `missing_samesite` |
+| Content | `content.directory_listing`, `mixed_content_active`, `mixed_content_passive`, `http_reference` |
+| Forms | `form.password_over_http`, `form.password_get_method` |
+| Metadata | `metadata.missing_security_txt` |
+| Info | `info.server_banner`, `info.powered_by_banner` |
+
+**Rendered in both modes:**
+- **Technical mode**: collapsible block below the Recommendation field
+- **Client/clean mode**: collapsible block below the "What to do" field
+
+**CSS** — `.htf-details`, `.htf-toggle` (branded uppercase label with animated ▶ chevron), `.htf-body`, `.htf-summary-text`, `.htf-code-block` (dark `#1e1e1e` background, monospace). Hidden in `@media print`.
+
 ## Change Tracking (COMPLETE)
 
 **`renderChangeTrackingSection(scan, comparison)`** — new dedicated section visible in **both client and technical mode**. Placed after the security score block, before the report mode toggle. Only rendered for completed scans. Uses `scan.comparison` (already built by backend — no new API calls or backend changes).

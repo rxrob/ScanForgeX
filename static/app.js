@@ -6941,8 +6941,8 @@ setupRemediationDelegation();
 function hasPermission(perm) {
   if (!state.currentUser) return false;
   const perms = {
-    admin: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","finding.ai","integration.manage","schedule.manage","channel.manage","user.manage","audit.view","report.view","asset.manage","alert.manage"],
-    analyst: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","finding.ai","schedule.manage","channel.manage","report.view","asset.manage","alert.manage","audit.view"],
+    admin: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","finding.ai","integration.manage","schedule.manage","channel.manage","user.manage","audit.view","report.view","asset.manage","alert.manage","client.manage"],
+    analyst: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","finding.ai","schedule.manage","channel.manage","report.view","asset.manage","alert.manage","audit.view","client.manage"],
     developer: ["scan.view","finding.view","finding.status","finding.comment","finding.ai","report.view","alert.manage","audit.view"],
     viewer: ["scan.view","finding.view","report.view"],
   };
@@ -6962,6 +6962,15 @@ function applyRoleRestrictions() {
   const teamUsersSection = document.getElementById("team-users-section");
   if (teamUsersSection) {
     teamUsersSection.style.display = hasPermission("user.manage") ? "" : "none";
+  }
+  const clientsTab = document.querySelector('[data-nav-target="section-clients"]');
+  const clientsSection = document.getElementById("section-clients");
+  const canManageClients = hasPermission("client.manage");
+  if (clientsTab) clientsTab.style.display = canManageClients ? "" : "none";
+  if (clientsSection) clientsSection.style.display = canManageClients ? "" : "none";
+  if (canManageClients && !window._clientsTabInit) {
+    window._clientsTabInit = true;
+    initClientsTab();
   }
 }
 
@@ -7206,6 +7215,160 @@ function startPolling() {
 
 setupAuthForms();
 setupTeamSection();
+
+// ---------------- Clients tab (multi-tenant admin) ----------------
+
+let _clientsState = { clients: [], selectedId: null, members: [], assignedAssets: [] };
+
+async function _clientsApi(path, opts) {
+  opts = opts || {};
+  opts.headers = Object.assign({"Content-Type": "application/json"}, opts.headers || {});
+  opts.credentials = "same-origin";
+  const r = await fetch(path, opts);
+  let body = null; try { body = await r.json(); } catch (e) {}
+  return { ok: r.ok, status: r.status, body };
+}
+
+async function loadClients() {
+  const r = await _clientsApi("/api/clients");
+  if (r.ok) {
+    _clientsState.clients = r.body.clients || [];
+    renderClientsList();
+  }
+}
+
+function renderClientsList() {
+  const el = document.getElementById("clients-list");
+  if (!el) return;
+  if (!_clientsState.clients.length) {
+    el.innerHTML = '<div class="empty-state">No clients yet. Create one above to start onboarding tenants.</div>';
+    return;
+  }
+  el.innerHTML = _clientsState.clients.map((c) => {
+    const sel = c.id === _clientsState.selectedId ? " style=\"outline:1px solid #2563eb\"" : "";
+    return `<div class="user-card"${sel}><div><div class="user-name">${escapeHtml(c.name)}</div><div class="user-email">id #${c.id} · created ${escapeHtml(c.created_at || "")}</div></div><div class="user-actions"><button class="btn-sm js-client-open" data-cid="${c.id}">Manage</button></div></div>`;
+  }).join("");
+  el.querySelectorAll(".js-client-open").forEach((b) => {
+    b.addEventListener("click", () => openClientDetail(parseInt(b.dataset.cid, 10)));
+  });
+}
+
+async function openClientDetail(cid) {
+  _clientsState.selectedId = cid;
+  renderClientsList();
+  const panel = document.getElementById("client-detail-panel");
+  panel.style.display = "block";
+  const c = _clientsState.clients.find((x) => x.id === cid);
+  document.getElementById("client-detail-title").textContent = "Client: " + (c ? c.name : "#" + cid);
+  document.getElementById("client-invite-result").style.display = "none";
+  await Promise.all([loadClientMembers(cid), loadClientAssets(cid)]);
+}
+
+async function loadClientMembers(cid) {
+  const r = await _clientsApi(`/api/clients/${cid}/members`);
+  const list = document.getElementById("client-members-list");
+  if (!r.ok) { list.innerHTML = '<div class="empty-state">Failed to load members.</div>'; return; }
+  _clientsState.members = r.body.members || [];
+  if (!_clientsState.members.length) {
+    list.innerHTML = '<div class="empty-state">No members invited yet.</div>';
+    return;
+  }
+  list.innerHTML = _clientsState.members.map((m) => {
+    const status = m.revoked ? '<span class="user-role-badge" style="background:#7f1d1d;color:#fecaca">revoked</span>' : (m.accepted_at ? '<span class="user-role-badge" style="background:#064e3b;color:#a7f3d0">active</span>' : '<span class="user-role-badge" style="background:#1e3a8a;color:#bfdbfe">pending</span>');
+    const actions = m.revoked ? '' : `<button class="btn-sm js-revoke-member" data-mid="${m.id}">Revoke</button>`;
+    return `<div class="user-card"><div><div class="user-name">${escapeHtml(m.email)}</div><div class="user-email">${escapeHtml(m.role || "client_viewer")} · invited ${escapeHtml(m.invited_at || "")}</div></div><div class="user-actions">${status}${actions}</div></div>`;
+  }).join("");
+  list.querySelectorAll(".js-revoke-member").forEach((b) => {
+    b.addEventListener("click", async () => {
+      if (!confirm("Revoke this client member's access?")) return;
+      const mid = parseInt(b.dataset.mid, 10);
+      const rr = await _clientsApi(`/api/clients/${cid}/members/${mid}/revoke`, { method: "POST", body: "{}" });
+      if (rr.ok) loadClientMembers(cid);
+      else alert((rr.body && rr.body.error && rr.body.error.message) || "Revoke failed");
+    });
+  });
+}
+
+async function loadClientAssets(cid) {
+  // Use the existing all-assets endpoint and partition by client_id locally.
+  const r = await _clientsApi("/api/assets");
+  const allAssets = (r.ok && r.body.assets) ? r.body.assets : [];
+  const assigned = allAssets.filter((a) => Number(a.client_id) === cid);
+  const unassigned = allAssets.filter((a) => !a.client_id);
+  _clientsState.assignedAssets = assigned;
+  const aEl = document.getElementById("client-assigned-assets");
+  if (!assigned.length) {
+    aEl.innerHTML = '<div class="empty-state">No assets assigned to this client.</div>';
+  } else {
+    aEl.innerHTML = assigned.map((a) => `<div class="user-card"><div><div class="user-name">${escapeHtml(a.name)}</div><div class="user-email">${escapeHtml(a.base_url || "")}</div></div><div class="user-actions"><button class="btn-sm js-unassign-asset" data-aid="${a.id}">Unassign</button></div></div>`).join("");
+    aEl.querySelectorAll(".js-unassign-asset").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const aid = parseInt(b.dataset.aid, 10);
+        const rr = await _clientsApi(`/api/assets/${aid}/assign-client`, { method: "POST", body: JSON.stringify({ client_id: null }) });
+        if (rr.ok) loadClientAssets(cid);
+        else alert((rr.body && rr.body.error && rr.body.error.message) || "Unassign failed");
+      });
+    });
+  }
+  const sel = document.getElementById("client-assign-asset-select");
+  if (!unassigned.length) {
+    sel.innerHTML = '<option value="">— No unassigned assets —</option>';
+  } else {
+    sel.innerHTML = '<option value="">Select an asset…</option>' + unassigned.map((a) => `<option value="${a.id}">${escapeHtml(a.name)} (${escapeHtml(a.base_url || "")})</option>`).join("");
+  }
+}
+
+function initClientsTab() {
+  const createBtn = document.getElementById("client-create-btn");
+  if (createBtn) {
+    createBtn.addEventListener("click", async () => {
+      const name = document.getElementById("client-new-name").value.trim();
+      if (!name) return;
+      const r = await _clientsApi("/api/clients", { method: "POST", body: JSON.stringify({ name }) });
+      if (r.ok) {
+        document.getElementById("client-new-name").value = "";
+        await loadClients();
+      } else {
+        alert((r.body && r.body.error && r.body.error.message) || "Failed to create client");
+      }
+    });
+  }
+  const refreshBtn = document.getElementById("clients-refresh-btn");
+  if (refreshBtn) refreshBtn.addEventListener("click", () => loadClients());
+  const inviteBtn = document.getElementById("client-invite-btn");
+  if (inviteBtn) {
+    inviteBtn.addEventListener("click", async () => {
+      const cid = _clientsState.selectedId;
+      if (!cid) return;
+      const email = document.getElementById("client-invite-email").value.trim();
+      if (!email) return;
+      const r = await _clientsApi(`/api/clients/${cid}/invite`, { method: "POST", body: JSON.stringify({ email }) });
+      if (r.ok) {
+        document.getElementById("client-invite-email").value = "";
+        const box = document.getElementById("client-invite-result");
+        box.style.display = "block";
+        const link = r.body.invite_link || "";
+        box.innerHTML = `Invite link (copy & send to client):<br><a href="${escapeHtml(link)}" style="color:#7dd3fc">${escapeHtml(link)}</a>`;
+        loadClientMembers(cid);
+      } else {
+        alert((r.body && r.body.error && r.body.error.message) || "Invite failed");
+      }
+    });
+  }
+  const assignBtn = document.getElementById("client-assign-asset-btn");
+  if (assignBtn) {
+    assignBtn.addEventListener("click", async () => {
+      const cid = _clientsState.selectedId;
+      if (!cid) return;
+      const aid = parseInt(document.getElementById("client-assign-asset-select").value, 10);
+      if (!aid) return;
+      const r = await _clientsApi(`/api/assets/${aid}/assign-client`, { method: "POST", body: JSON.stringify({ client_id: cid }) });
+      if (r.ok) loadClientAssets(cid);
+      else alert((r.body && r.body.error && r.body.error.message) || "Assign failed");
+    });
+  }
+  loadClients();
+}
 
 (async () => {
   const authed = await checkAuth();

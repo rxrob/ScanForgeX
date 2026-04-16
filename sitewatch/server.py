@@ -144,13 +144,21 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     "viewer": {
         "scan.view", "finding.view", "report.view",
     },
+    # Client portal users have NO permissions on the internal API surface.
+    # They are routed through dedicated /api/client/* endpoints which check
+    # tenant membership instead of role permissions.
+    "client_viewer": set(),
 }
+
+# Permission for managing client tenants from the internal app.
+ROLE_PERMISSIONS["admin"].add("client.manage")
+ROLE_PERMISSIONS["analyst"].add("client.manage")
 
 PUBLIC_PATHS = {
     "/api/auth/login", "/api/auth/register", "/api/auth/me",
 }
 
-PUBLIC_PREFIXES: list[str] = ["/share/"]
+PUBLIC_PREFIXES: list[str] = ["/share/", "/api/client/auth/", "/client/auth/"]
 
 SHARE_UNLOCK_COOKIE_PREFIX = "sw_share_"
 SHARE_UNLOCK_TTL_SECONDS = 60 * 60 * 4  # 4 hours
@@ -182,6 +190,7 @@ def _rate_limit_check(bucket: str, ip: str, max_hits: int, window_seconds: float
     return True
 
 SESSION_COOKIE_NAME = "sw_session"
+CLIENT_SESSION_COOKIE_NAME = "sw_client"
 
 
 class SiteWatchHandler(BaseHTTPRequestHandler):
@@ -199,6 +208,40 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if not token:
             return None
         return self.server.state.database.validate_session(token)
+
+    def _extract_client_session(self) -> dict[str, Any] | None:
+        cookie_header = self.headers.get("Cookie", "")
+        token = ""
+        for part in cookie_header.split(";"):
+            part = part.strip()
+            if part.startswith(f"{CLIENT_SESSION_COOKIE_NAME}="):
+                token = part[len(CLIENT_SESSION_COOKIE_NAME) + 1:]
+                break
+        if not token:
+            return None
+        return self.server.state.database.get_client_session(token)
+
+    def _require_client(self) -> dict[str, Any] | None:
+        session = self._extract_client_session()
+        if not session:
+            self._json_error(
+                "unauthorized", "Client authentication required",
+                category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED,
+            )
+            return None
+        return session
+
+    def _audit_client(self, action_type: str, entity_type: str, entity_id: str = "", metadata: dict[str, Any] | None = None) -> None:
+        session = self._extract_client_session()
+        actor = ""
+        if session:
+            actor = f"client:{session.get('email','')}"
+        self.server.state.database.log_audit(
+            action_type, entity_type, entity_id,
+            actor_user_id=None,
+            actor_name=actor,
+            metadata=metadata,
+        )
 
     def _require_auth(self) -> dict[str, Any] | None:
         user = self._current_user
@@ -244,6 +287,18 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/share/"):
             self._handle_share_get(parsed)
             return
+        # Client portal routes (public surface authenticated by sw_client cookie).
+        if parsed.path.startswith("/client/auth/verify"):
+            self._client_auth_verify(parsed)
+            return
+        if parsed.path == "/client" or parsed.path == "/client/" or parsed.path.startswith("/client/"):
+            # Static portal page (single SPA file). The page itself calls /api/client/me
+            # to determine login state and shows the login form if unauthenticated.
+            self._serve_client_portal()
+            return
+        if parsed.path.startswith("/api/client/"):
+            self._handle_client_api_get(parsed)
+            return
         if parsed.path.startswith("/api/"):
             if parsed.path not in PUBLIC_PATHS and not any(parsed.path.startswith(p) for p in PUBLIC_PREFIXES):
                 if not self._current_user:
@@ -269,6 +324,26 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._current_user = self._extract_session_user()
         if parsed.path.startswith("/share/"):
             self._handle_share_post(parsed)
+            return
+        # Client portal POSTs
+        if parsed.path == "/api/client/auth/request":
+            self._client_auth_request()
+            return
+        if parsed.path == "/api/client/auth/logout":
+            self._client_auth_logout()
+            return
+        # Internal admin: client tenant management
+        if parsed.path == "/api/clients":
+            self._create_client_tenant()
+            return
+        if parsed.path.startswith("/api/clients/") and parsed.path.endswith("/invite"):
+            self._invite_client_member(parsed.path)
+            return
+        if parsed.path.startswith("/api/clients/") and "/members/" in parsed.path and parsed.path.endswith("/revoke"):
+            self._revoke_client_member_route(parsed.path)
+            return
+        if parsed.path.startswith("/api/assets/") and parsed.path.endswith("/assign-client"):
+            self._assign_asset_to_client_route(parsed.path)
             return
         if parsed.path == "/api/auth/login":
             self._auth_login()
@@ -465,6 +540,31 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
         if parsed_url.path == "/api/assets":
             self._json_response({"assets": self.server.state.database.list_assets()})
+            return
+
+        if parsed_url.path == "/api/clients":
+            user = self._require_permission("client.manage")
+            if not user:
+                return
+            self._json_response({"clients": self.server.state.database.list_clients()})
+            return
+        if parsed_url.path.startswith("/api/clients/") and parsed_url.path.endswith("/members"):
+            user = self._require_permission("client.manage")
+            if not user:
+                return
+            try:
+                client_id = int(parsed_url.path.split("/")[3])
+            except (ValueError, IndexError):
+                self._json_error("invalid_client_id", "Invalid client id",
+                                 category="validation", phase="request")
+                return
+            if not self.server.state.database.get_client(client_id):
+                self._json_error("client_not_found", "Client not found",
+                                 category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+                return
+            self._json_response({
+                "members": self.server.state.database.list_client_members(client_id),
+            })
             return
         if parsed_url.path.startswith("/api/assets/"):
             if parsed_url.path.endswith("/verification"):
@@ -2006,6 +2106,356 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             f"Max-Age={SHARE_UNLOCK_TTL_SECONDS}"
         )
         self._json_response_with_cookie({"ok": True}, cookie)
+
+    # ===================== CLIENT PORTAL =====================
+
+    def _serve_client_portal(self) -> None:
+        state = self.server.state
+        target = (state.static_dir / "client.html").resolve()
+        try:
+            target.relative_to(state.static_dir.resolve())
+        except ValueError:
+            self._send_simple_response(HTTPStatus.NOT_FOUND, "Not found")
+            return
+        if not target.exists() or not target.is_file():
+            self._send_simple_response(HTTPStatus.NOT_FOUND, "Client portal unavailable")
+            return
+        body = target.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _client_portal_origin(self) -> str:
+        host = self.headers.get("Host", "")
+        proto = self.headers.get("X-Forwarded-Proto", "http")
+        if host:
+            return f"{proto}://{host}"
+        return ""
+
+    def _client_auth_request(self) -> None:
+        # Magic-link request: rate-limited, neutral response, single-use token.
+        sock_ip = ""
+        try:
+            sock_ip = self.client_address[0]
+        except Exception:
+            sock_ip = ""
+        if not _rate_limit_check("client_login", sock_ip, max_hits=10, window_seconds=300):
+            self._json_error(
+                "rate_limited", "Too many requests; try again later.",
+                category="rate_limit", phase="request", status=HTTPStatus.TOO_MANY_REQUESTS,
+            )
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError as exc:
+            self._json_error("invalid_body", str(exc), category="validation", phase="request")
+            return
+        email = str(body.get("email") or "").strip().lower()
+        if not email or "@" not in email:
+            # Always neutral response so attackers cannot enumerate emails.
+            self._json_response({"ok": True, "message": "If that email is registered, a login link has been issued."})
+            return
+        db = self.server.state.database
+        member = db.get_client_member_by_email(email)
+        link = ""
+        if member and not member.get("revoked"):
+            token = db.issue_client_login_token(int(member["id"]), ttl_minutes=30)
+            origin = self._client_portal_origin()
+            link = f"{origin}/client/auth/verify?token={token}" if origin else f"/client/auth/verify?token={token}"
+            self._audit_client(
+                "client.login.request", "client_member", str(member["id"]),
+                metadata={"client_id": int(member.get("client_id") or 0), "email": email},
+            )
+        # In dev / on a server without email integration, expose the link in the response
+        # so the operator can deliver it manually. In a real deployment this would only
+        # be sent via email and the response would always be empty.
+        resp: dict[str, Any] = {"ok": True, "message": "If that email is registered, a login link has been issued."}
+        if link:
+            resp["dev_link"] = link
+        self._json_response(resp)
+
+    def _client_auth_verify(self, parsed: Any) -> None:
+        qs = parse_qs(parsed.query)
+        token = (qs.get("token", [""])[0] or "").strip()
+        if not token:
+            self._send_simple_response(HTTPStatus.BAD_REQUEST, "Missing token")
+            return
+        db = self.server.state.database
+        member = db.consume_client_invite_token(token)
+        if not member:
+            # Redirect back to portal with error flag
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Location", "/client?err=invalid_or_expired")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        sid = db.create_client_session(int(member["id"]), int(member["client_id"]), ttl_hours=72)
+        self._audit_client(
+            "client.login.success", "client_member", str(member["id"]),
+            metadata={"client_id": int(member["client_id"]), "email": member.get("email", "")},
+        )
+        self.send_response(HTTPStatus.SEE_OTHER)
+        self.send_header("Location", "/client")
+        self.send_header(
+            "Set-Cookie",
+            f"{CLIENT_SESSION_COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age={72*3600}",
+        )
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _client_auth_logout(self) -> None:
+        cookie_header = self.headers.get("Cookie", "")
+        token = ""
+        for part in cookie_header.split(";"):
+            part = part.strip()
+            if part.startswith(f"{CLIENT_SESSION_COOKIE_NAME}="):
+                token = part[len(CLIENT_SESSION_COOKIE_NAME) + 1:]
+                break
+        if token:
+            self.server.state.database.delete_client_session(token)
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header(
+            "Set-Cookie",
+            f"{CLIENT_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+        )
+        body = json.dumps({"ok": True}).encode("utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle_client_api_get(self, parsed: Any) -> None:
+        path = parsed.path
+        # /api/client/auth/me — public-ish: returns 401 if no session, else profile
+        if path == "/api/client/me":
+            session = self._extract_client_session()
+            if not session:
+                self._json_error("unauthorized", "Client authentication required",
+                                 category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
+                return
+            self._json_response({
+                "email": session.get("email"),
+                "client_id": int(session.get("client_id") or 0),
+                "client_name": session.get("client_name") or "",
+                "role": session.get("role") or "client_viewer",
+            })
+            return
+
+        session = self._require_client()
+        if not session:
+            return
+        client_id = int(session["client_id"])
+        db = self.server.state.database
+
+        if path == "/api/client/assets":
+            assets = db.list_assets_for_client(client_id)
+            # Strip noisy internal columns.
+            slim = []
+            for a in assets:
+                slim.append({
+                    "id": a.get("id"),
+                    "name": a.get("name") or "",
+                    "base_url": a.get("base_url") or "",
+                    "verification_status": a.get("verification_status") or "",
+                    "created_at": a.get("created_at"),
+                })
+            self._json_response({"assets": slim})
+            return
+
+        if path == "/api/client/scans":
+            scans = db.list_scans_for_client(client_id, limit=50)
+            slim = []
+            for s in scans:
+                slim.append({
+                    "id": s.get("id"),
+                    "asset_id": s.get("asset_id"),
+                    "asset_name": s.get("asset_name") or "",
+                    "scanner": s.get("scanner") or "",
+                    "mode": s.get("mode") or "",
+                    "status": s.get("status") or "",
+                    "completed_at": s.get("completed_at"),
+                    "requested_at": s.get("requested_at"),
+                })
+            self._json_response({"scans": slim})
+            return
+
+        if path.startswith("/api/client/scans/"):
+            tail = path[len("/api/client/scans/"):]
+            if tail.endswith("/report.pdf"):
+                try:
+                    scan_id = int(tail.split("/")[0])
+                except (ValueError, IndexError):
+                    self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+                    return
+                if not db.scan_belongs_to_client(scan_id, client_id):
+                    self._json_error("scan_not_found", "Scan not found",
+                                     category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+                    return
+                scan = db.get_scan_detail(scan_id)
+                if not scan:
+                    self._json_error("scan_not_found", "Scan not found",
+                                     category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+                    return
+                detail = self._scan_detail_payload(scan)
+                try:
+                    from sitewatch.pdf_report import generate_pdf
+                    pdf_bytes = generate_pdf(detail, client_mode=True)
+                except Exception as exc:
+                    self.server.state.logger.error("Client PDF failed scan_id=%s: %s", scan_id, exc, exc_info=True)
+                    self._json_error("pdf_generation_failed", "PDF generation failed",
+                                     category="internal", phase="export",
+                                     status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                    return
+                self._audit_client("client.report.download", "scan", str(scan_id),
+                                   metadata={"client_id": client_id, "format": "pdf"})
+                self._file_response(pdf_bytes, content_type="application/pdf",
+                                    filename=f"report-{scan_id}.pdf")
+                return
+            try:
+                scan_id = int(tail)
+            except ValueError:
+                self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+                return
+            if not db.scan_belongs_to_client(scan_id, client_id):
+                self._json_error("scan_not_found", "Scan not found",
+                                 category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+                return
+            scan = db.get_scan_detail(scan_id)
+            if not scan:
+                self._json_error("scan_not_found", "Scan not found",
+                                 category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+                return
+            payload = self._client_view_payload(scan)
+            self._audit_client("client.scan.view", "scan", str(scan_id),
+                               metadata={"client_id": client_id})
+            self._json_response(payload)
+            return
+
+        self._json_error("not_found", "Not found",
+                         category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+
+    # ----- Internal admin: client tenant management -----
+
+    def _create_client_tenant(self) -> None:
+        user = self._require_permission("client.manage")
+        if not user:
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError as exc:
+            self._json_error("invalid_body", str(exc), category="validation", phase="request")
+            return
+        name = str(body.get("name") or "").strip()
+        if not name:
+            self._json_error("invalid_name", "Client name is required",
+                             category="validation", phase="request")
+            return
+        client = self.server.state.database.create_client(name, owner_user_id=int(user["user_id"]))
+        self._audit("client.create", "client", str(client.get("id") or ""),
+                    metadata={"name": name})
+        self._json_response({"client": client}, status=HTTPStatus.CREATED)
+
+    def _invite_client_member(self, raw_path: str) -> None:
+        user = self._require_permission("client.manage")
+        if not user:
+            return
+        # /api/clients/<id>/invite
+        try:
+            client_id = int(raw_path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_client_id", "Invalid client id",
+                             category="validation", phase="request")
+            return
+        if not self.server.state.database.get_client(client_id):
+            self._json_error("client_not_found", "Client not found",
+                             category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError as exc:
+            self._json_error("invalid_body", str(exc), category="validation", phase="request")
+            return
+        email = str(body.get("email") or "").strip().lower()
+        if not email or "@" not in email:
+            self._json_error("invalid_email", "Valid email required",
+                             category="validation", phase="request")
+            return
+        member, token = self.server.state.database.invite_client_member(client_id, email)
+        origin = self._client_portal_origin()
+        link = f"{origin}/client/auth/verify?token={token}" if origin else f"/client/auth/verify?token={token}"
+        self._audit("client.invite", "client_member", str(member.get("id") or ""),
+                    metadata={"client_id": client_id, "email": email})
+        self._json_response({"member": member, "invite_link": link}, status=HTTPStatus.CREATED)
+
+    def _revoke_client_member_route(self, raw_path: str) -> None:
+        user = self._require_permission("client.manage")
+        if not user:
+            return
+        # /api/clients/<id>/members/<member_id>/revoke
+        parts = raw_path.split("/")
+        try:
+            client_id = int(parts[3])
+            member_id = int(parts[5])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid id", category="validation", phase="request")
+            return
+        member = self.server.state.database.get_client_member(member_id)
+        if not member or int(member.get("client_id") or 0) != client_id:
+            self._json_error("member_not_found", "Member not found",
+                             category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        ok = self.server.state.database.revoke_client_member(member_id)
+        self._audit("client.member.revoke", "client_member", str(member_id),
+                    metadata={"client_id": client_id})
+        self._json_response({"ok": bool(ok)})
+
+    def _assign_asset_to_client_route(self, raw_path: str) -> None:
+        user = self._require_permission("client.manage")
+        if not user:
+            return
+        # /api/assets/<id>/assign-client
+        try:
+            asset_id = int(raw_path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_asset_id", "Invalid asset id",
+                             category="validation", phase="request")
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError as exc:
+            self._json_error("invalid_body", str(exc), category="validation", phase="request")
+            return
+        raw_cid = body.get("client_id")
+        client_id: int | None
+        if raw_cid in (None, "", 0, "0"):
+            client_id = None
+        else:
+            try:
+                client_id = int(raw_cid)
+            except (TypeError, ValueError):
+                self._json_error("invalid_client_id", "Invalid client id",
+                                 category="validation", phase="request")
+                return
+            if not self.server.state.database.get_client(client_id):
+                self._json_error("client_not_found", "Client not found",
+                                 category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+                return
+        ok = self.server.state.database.assign_asset_to_client(asset_id, client_id)
+        if not ok:
+            self._json_error("asset_not_found", "Asset not found",
+                             category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        self._audit("asset.assign_client", "asset", str(asset_id),
+                    metadata={"client_id": client_id})
+        self._json_response({"ok": True, "asset_id": asset_id, "client_id": client_id})
+
+    # ===================== END CLIENT PORTAL =====================
 
     def _serve_share_viewer(self) -> None:
         state = self.server.state

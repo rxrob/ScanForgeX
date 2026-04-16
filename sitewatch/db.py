@@ -267,6 +267,49 @@ CREATE TABLE IF NOT EXISTS audit_log (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS clients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    owner_user_id INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS client_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id INTEGER NOT NULL,
+    email TEXT NOT NULL COLLATE NOCASE,
+    role TEXT NOT NULL DEFAULT 'client_viewer',
+    invited_at TEXT NOT NULL,
+    accepted_at TEXT,
+    last_login_at TEXT,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (client_id) REFERENCES clients(id),
+    UNIQUE (client_id, email)
+);
+CREATE INDEX IF NOT EXISTS idx_client_members_email ON client_members(email);
+
+CREATE TABLE IF NOT EXISTS client_invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    member_id INTEGER NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT,
+    created_at TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT 'invite',
+    FOREIGN KEY (member_id) REFERENCES client_members(id)
+);
+CREATE INDEX IF NOT EXISTS idx_client_invites_token ON client_invites(token);
+
+CREATE TABLE IF NOT EXISTS client_sessions (
+    id TEXT PRIMARY KEY,
+    member_id INTEGER NOT NULL,
+    client_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    FOREIGN KEY (member_id) REFERENCES client_members(id),
+    FOREIGN KEY (client_id) REFERENCES clients(id)
+);
+
 CREATE TABLE IF NOT EXISTS report_shares (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scan_id INTEGER NOT NULL,
@@ -367,6 +410,44 @@ class Database:
             self._ensure_column(connection, "findings", "ai_edited", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(connection, "findings", "ai_model", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "ai_updated_by", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "assets", "client_id", "INTEGER")
+            self._ensure_column(connection, "scans", "client_id", "INTEGER")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_assets_client ON assets(client_id)")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_scans_client ON scans(client_id)")
+            # Auto-populate scans.client_id from the parent asset on insert/update so
+            # tenant filtering on scans is always consistent without changing every
+            # callsite of create_scan.
+            connection.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_scans_client_id_insert
+                AFTER INSERT ON scans
+                FOR EACH ROW
+                WHEN NEW.client_id IS NULL
+                BEGIN
+                    UPDATE scans
+                    SET client_id = (SELECT client_id FROM assets WHERE id = NEW.asset_id)
+                    WHERE id = NEW.id;
+                END;
+                """
+            )
+            connection.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_assets_client_id_update
+                AFTER UPDATE OF client_id ON assets
+                FOR EACH ROW
+                BEGIN
+                    UPDATE scans SET client_id = NEW.client_id WHERE asset_id = NEW.id;
+                END;
+                """
+            )
+            # Backfill any historical scans that pre-existed the column.
+            connection.execute(
+                """
+                UPDATE scans
+                SET client_id = (SELECT client_id FROM assets WHERE assets.id = scans.asset_id)
+                WHERE client_id IS NULL
+                """
+            )
             connection.execute("UPDATE assets SET root_hostname = host WHERE root_hostname = ''")
             connection.execute("UPDATE assets SET allow_subdomains = 0 WHERE allow_subdomains IS NULL")
             connection.execute("UPDATE assets SET asset_type = 'website' WHERE asset_type = ''")
@@ -4003,3 +4084,268 @@ class Database:
             except Exception:
                 return "expired"
         return "active"
+
+    # =====================================================================
+    # Multi-tenant: clients & client_members & client_invites
+    # =====================================================================
+
+    def create_client(self, name: str, owner_user_id: int | None = None) -> dict[str, Any]:
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                "INSERT INTO clients (name, owner_user_id, created_at) VALUES (?, ?, ?)",
+                (name.strip(), owner_user_id, utc_now()),
+            )
+            connection.commit()
+            cid = int(cursor.lastrowid)
+            row = connection.execute("SELECT * FROM clients WHERE id = ?", (cid,)).fetchone()
+            return dict(row) if row else {}
+
+    def list_clients(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT c.*,
+                       (SELECT COUNT(*) FROM assets a WHERE a.client_id = c.id) AS asset_count,
+                       (SELECT COUNT(*) FROM client_members m WHERE m.client_id = c.id AND m.revoked = 0) AS member_count,
+                       (SELECT COUNT(*) FROM scans s WHERE s.client_id = c.id) AS scan_count
+                FROM clients c
+                ORDER BY c.created_at DESC
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_client(self, client_id: int) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute("SELECT * FROM clients WHERE id = ?", (int(client_id),)).fetchone()
+            return dict(row) if row else None
+
+    def delete_client(self, client_id: int) -> bool:
+        with self._lock, self._connect() as connection:
+            cur = connection.execute("DELETE FROM clients WHERE id = ?", (int(client_id),))
+            connection.execute("UPDATE assets SET client_id = NULL WHERE client_id = ?", (int(client_id),))
+            connection.execute("UPDATE scans SET client_id = NULL WHERE client_id = ?", (int(client_id),))
+            connection.execute("UPDATE client_members SET revoked = 1 WHERE client_id = ?", (int(client_id),))
+            connection.commit()
+            return cur.rowcount > 0
+
+    def assign_asset_to_client(self, asset_id: int, client_id: int | None) -> bool:
+        with self._lock, self._connect() as connection:
+            cur = connection.execute(
+                "UPDATE assets SET client_id = ? WHERE id = ?",
+                (int(client_id) if client_id else None, int(asset_id)),
+            )
+            connection.commit()
+            return cur.rowcount > 0
+
+    def list_client_members(self, client_id: int) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM client_members WHERE client_id = ? ORDER BY invited_at DESC",
+                (int(client_id),),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["revoked"] = bool(d.get("revoked"))
+                out.append(d)
+            return out
+
+    def get_client_member(self, member_id: int) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM client_members WHERE id = ?", (int(member_id),),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["revoked"] = bool(d.get("revoked"))
+            return d
+
+    def get_client_member_by_email(self, email: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM client_members WHERE lower(email) = lower(?) AND revoked = 0 LIMIT 1",
+                (email.strip(),),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["revoked"] = bool(d.get("revoked"))
+            return d
+
+    def invite_client_member(
+        self, client_id: int, email: str, *, ttl_hours: int = 168, role: str = "client_viewer",
+    ) -> tuple[dict[str, Any], str]:
+        from datetime import timedelta as _td, timezone as _tz, datetime as _dt
+        email_norm = email.strip().lower()
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM client_members WHERE client_id = ? AND lower(email) = ? LIMIT 1",
+                (int(client_id), email_norm),
+            ).fetchone()
+            if row:
+                member_id = int(row["id"])
+                connection.execute(
+                    "UPDATE client_members SET revoked = 0, role = ?, invited_at = COALESCE(invited_at, ?) WHERE id = ?",
+                    (role, utc_now(), member_id),
+                )
+            else:
+                cur = connection.execute(
+                    "INSERT INTO client_members (client_id, email, role, invited_at) VALUES (?, ?, ?, ?)",
+                    (int(client_id), email_norm, role, utc_now()),
+                )
+                member_id = int(cur.lastrowid)
+
+            token = secrets.token_urlsafe(32)
+            expires_at = (_dt.now(_tz.utc) + _td(hours=ttl_hours)).isoformat()
+            connection.execute(
+                "INSERT INTO client_invites (member_id, token, expires_at, created_at, purpose) VALUES (?, ?, ?, ?, ?)",
+                (member_id, token, expires_at, utc_now(), "invite"),
+            )
+            connection.commit()
+            member_row = connection.execute(
+                "SELECT * FROM client_members WHERE id = ?", (member_id,),
+            ).fetchone()
+            member = dict(member_row) if member_row else {}
+            member["revoked"] = bool(member.get("revoked"))
+            return member, token
+
+    def issue_client_login_token(self, member_id: int, ttl_minutes: int = 30) -> str:
+        from datetime import timedelta as _td, timezone as _tz, datetime as _dt
+        token = secrets.token_urlsafe(32)
+        expires_at = (_dt.now(_tz.utc) + _td(minutes=ttl_minutes)).isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                "INSERT INTO client_invites (member_id, token, expires_at, created_at, purpose) VALUES (?, ?, ?, ?, ?)",
+                (int(member_id), token, expires_at, utc_now(), "login"),
+            )
+            connection.commit()
+        return token
+
+    def consume_client_invite_token(self, token: str) -> dict[str, Any] | None:
+        from datetime import datetime as _dt, timezone as _tz
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM client_invites WHERE token = ? LIMIT 1", (token,),
+            ).fetchone()
+            if not row:
+                return None
+            inv = dict(row)
+            if inv.get("consumed_at"):
+                return None
+            try:
+                exp = _dt.fromisoformat(str(inv["expires_at"]).replace("Z", "+00:00"))
+                if exp <= _dt.now(_tz.utc):
+                    return None
+            except Exception:
+                return None
+            mrow = connection.execute(
+                "SELECT * FROM client_members WHERE id = ? AND revoked = 0",
+                (int(inv["member_id"]),),
+            ).fetchone()
+            if not mrow:
+                return None
+            connection.execute(
+                "UPDATE client_invites SET consumed_at = ? WHERE id = ?",
+                (utc_now(), int(inv["id"])),
+            )
+            connection.execute(
+                "UPDATE client_members SET accepted_at = COALESCE(accepted_at, ?), last_login_at = ? WHERE id = ?",
+                (utc_now(), utc_now(), int(mrow["id"])),
+            )
+            connection.commit()
+            member = dict(mrow)
+            member["revoked"] = False
+            return member
+
+    def revoke_client_member(self, member_id: int) -> bool:
+        with self._lock, self._connect() as connection:
+            cur = connection.execute(
+                "UPDATE client_members SET revoked = 1 WHERE id = ?", (int(member_id),),
+            )
+            # also delete any active sessions for this member
+            connection.execute(
+                "DELETE FROM client_sessions WHERE member_id = ?", (int(member_id),),
+            )
+            connection.commit()
+            return cur.rowcount > 0
+
+    # ---- Client sessions ----
+
+    def create_client_session(self, member_id: int, client_id: int, ttl_hours: int = 72) -> str:
+        from datetime import timedelta as _td, timezone as _tz, datetime as _dt
+        sid = secrets.token_urlsafe(32)
+        expires_at = (_dt.now(_tz.utc) + _td(hours=ttl_hours)).isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                "INSERT INTO client_sessions (id, member_id, client_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+                (sid, int(member_id), int(client_id), utc_now(), expires_at),
+            )
+            connection.commit()
+        return sid
+
+    def get_client_session(self, session_id: str) -> dict[str, Any] | None:
+        from datetime import datetime as _dt, timezone as _tz
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT s.id AS session_id, s.member_id, s.client_id, s.expires_at,
+                       m.email, m.role, m.revoked AS member_revoked,
+                       c.name AS client_name
+                FROM client_sessions s
+                JOIN client_members m ON m.id = s.member_id
+                JOIN clients c ON c.id = s.client_id
+                WHERE s.id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            if int(d.get("member_revoked") or 0):
+                return None
+            try:
+                exp = _dt.fromisoformat(str(d["expires_at"]).replace("Z", "+00:00"))
+                if exp <= _dt.now(_tz.utc):
+                    return None
+            except Exception:
+                return None
+            return d
+
+    def delete_client_session(self, session_id: str) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute("DELETE FROM client_sessions WHERE id = ?", (session_id,))
+            connection.commit()
+
+    # ---- Tenant-filtered reads ----
+
+    def list_assets_for_client(self, client_id: int) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM assets WHERE client_id = ? ORDER BY created_at DESC",
+                (int(client_id),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_scans_for_client(self, client_id: int, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT s.* FROM scans s
+                WHERE s.client_id = ? AND s.status = 'completed'
+                ORDER BY COALESCE(s.completed_at, s.requested_at) DESC
+                LIMIT ?
+                """,
+                (int(client_id), int(limit)),
+            ).fetchall()
+            return [self._normalize_scan_row(dict(r)) for r in rows]
+
+    def scan_belongs_to_client(self, scan_id: int, client_id: int) -> bool:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT client_id FROM scans WHERE id = ?", (int(scan_id),),
+            ).fetchone()
+            if not row:
+                return False
+            cid = row["client_id"]
+            return cid is not None and int(cid) == int(client_id)

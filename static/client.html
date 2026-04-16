@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Client Portal — SiteWatch</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    body { background:#0f172a; color:#e2e8f0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin:0; }
+    .cp-wrap { max-width: 1080px; margin: 0 auto; padding: 24px; }
+    .cp-header { display:flex; justify-content:space-between; align-items:center; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid #1e293b; }
+    .cp-header h1 { margin:0; font-size: 22px; font-weight: 600; }
+    .cp-header .meta { color:#94a3b8; font-size: 13px; }
+    .cp-card { background:#111827; border:1px solid #1f2937; border-radius: 8px; padding: 18px; margin-bottom: 16px; }
+    .cp-card h2 { margin: 0 0 12px; font-size: 15px; color:#cbd5e1; font-weight: 600; }
+    .cp-empty { color:#64748b; font-size: 14px; padding: 12px 0; }
+    table.cp-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    table.cp-table th, table.cp-table td { text-align:left; padding: 10px 8px; border-bottom: 1px solid #1f2937; }
+    table.cp-table th { color:#94a3b8; font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+    table.cp-table tr:hover td { background:#0b1220; }
+    .badge { display:inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .b-ok { background:#064e3b; color:#6ee7b7; }
+    .b-warn { background:#78350f; color:#fcd34d; }
+    .b-pending { background:#1e3a8a; color:#93c5fd; }
+    .btn { background:#2563eb; color:#fff; border:none; padding: 8px 14px; border-radius: 6px; font-size: 13px; cursor:pointer; }
+    .btn:hover { background:#1d4ed8; }
+    .btn.ghost { background:transparent; border:1px solid #334155; color:#cbd5e1; }
+    .btn.ghost:hover { background:#1e293b; }
+    .login-wrap { max-width: 420px; margin: 80px auto; padding: 32px; background:#111827; border:1px solid #1f2937; border-radius: 10px; }
+    .login-wrap h1 { margin: 0 0 6px; font-size: 22px; }
+    .login-wrap p { color:#94a3b8; font-size: 14px; margin: 0 0 18px; }
+    .login-wrap input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 6px; border:1px solid #334155; background:#0b1220; color:#e2e8f0; margin-bottom: 12px; font-size: 14px; }
+    .notice { padding: 10px 12px; border-radius: 6px; font-size: 13px; margin-bottom: 12px; }
+    .notice.error { background:#7f1d1d; color:#fecaca; }
+    .notice.info { background:#1e3a8a; color:#bfdbfe; }
+    .notice.ok { background:#064e3b; color:#a7f3d0; }
+    .dev-link { background:#0b1220; border:1px dashed #334155; border-radius: 6px; padding: 10px; margin-top: 10px; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color:#7dd3fc; }
+    a.scan-link { color:#60a5fa; text-decoration:none; }
+    a.scan-link:hover { text-decoration: underline; }
+    .row-actions { display:flex; gap:8px; }
+    #scan-detail { display:none; }
+    .back-link { color:#94a3b8; text-decoration:none; font-size: 13px; }
+    .back-link:hover { color:#e2e8f0; }
+    .risk { display:inline-block; padding: 4px 12px; border-radius: 999px; font-weight:600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    .risk.critical { background:#7f1d1d; color:#fecaca; }
+    .risk.high { background:#9a3412; color:#fed7aa; }
+    .risk.medium { background:#78350f; color:#fde68a; }
+    .risk.low { background:#365314; color:#d9f99d; }
+    .risk.info, .risk.minimal { background:#1e3a8a; color:#bfdbfe; }
+    .sev-grid { display:grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 14px 0; }
+    .sev-cell { background:#0b1220; border:1px solid #1f2937; border-radius: 6px; padding: 10px; text-align:center; }
+    .sev-cell .n { font-size: 22px; font-weight: 700; }
+    .sev-cell .l { color:#94a3b8; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; margin-top: 4px; }
+    .finding { background:#0b1220; border:1px solid #1f2937; border-radius: 6px; padding: 12px; margin-bottom: 10px; }
+    .finding-h { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; }
+    .finding-h h4 { margin:0; font-size: 14px; }
+    .finding-meta { color:#64748b; font-size: 12px; margin-top: 4px; word-break: break-all; }
+    .finding p { color:#cbd5e1; font-size: 13px; margin: 8px 0 0; }
+  </style>
+</head>
+<body>
+  <div id="login-screen" class="login-wrap" style="display:none">
+    <h1>Client Portal</h1>
+    <p>Enter the email address registered with your security team. We'll send you a one-time login link.</p>
+    <div id="login-notice" style="display:none"></div>
+    <input type="email" id="login-email" placeholder="you@company.com" autocomplete="email" />
+    <button id="login-btn" class="btn" style="width:100%">Send login link</button>
+    <div id="dev-link-box" style="display:none"></div>
+  </div>
+
+  <div id="portal" class="cp-wrap" style="display:none">
+    <div class="cp-header">
+      <div>
+        <h1 id="portal-title">Security Posture</h1>
+        <div class="meta" id="portal-meta"></div>
+      </div>
+      <button class="btn ghost" id="logout-btn">Sign out</button>
+    </div>
+
+    <div id="portal-list">
+      <div class="cp-card">
+        <h2>Your Assets</h2>
+        <div id="assets-body"><div class="cp-empty">Loading…</div></div>
+      </div>
+
+      <div class="cp-card">
+        <h2>Recent Reports</h2>
+        <div id="scans-body"><div class="cp-empty">Loading…</div></div>
+      </div>
+    </div>
+
+    <div id="scan-detail">
+      <a href="#" class="back-link" id="back-link">← Back to reports</a>
+      <div class="cp-card" id="scan-detail-body" style="margin-top:12px"></div>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const $ = (id)=>document.getElementById(id);
+
+  function showNotice(el, kind, msg){
+    el.className = 'notice ' + kind;
+    el.textContent = msg;
+    el.style.display = 'block';
+  }
+
+  async function api(path, opts){
+    opts = opts || {};
+    opts.headers = Object.assign({'Content-Type':'application/json'}, opts.headers || {});
+    opts.credentials = 'same-origin';
+    const r = await fetch(path, opts);
+    let body = null;
+    try { body = await r.json(); } catch(e){ body = null; }
+    return { ok: r.ok, status: r.status, body };
+  }
+
+  async function init(){
+    const me = await api('/api/client/me');
+    if (me.ok) { showPortal(me.body); }
+    else { showLogin(); }
+  }
+
+  function showLogin(){
+    $('login-screen').style.display = 'block';
+    $('portal').style.display = 'none';
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('err') === 'invalid_or_expired') {
+      showNotice($('login-notice'), 'error', 'That login link is invalid or has expired. Please request a new one.');
+    }
+  }
+
+  $('login-btn').addEventListener('click', async ()=>{
+    const email = $('login-email').value.trim();
+    if (!email) return;
+    $('login-btn').disabled = true;
+    const r = await api('/api/client/auth/request', { method:'POST', body: JSON.stringify({email}) });
+    $('login-btn').disabled = false;
+    if (r.ok) {
+      showNotice($('login-notice'), 'ok', r.body.message || 'Check your email for a login link.');
+      if (r.body.dev_link) {
+        const box = $('dev-link-box');
+        box.style.display = 'block';
+        const safe = escapeHtml(r.body.dev_link);
+        box.innerHTML = '<div class="notice info">Dev mode: use this link to sign in</div><div class="dev-link"><a href="'+safe+'" style="color:#7dd3fc">'+safe+'</a></div>';
+      }
+    } else {
+      showNotice($('login-notice'), 'error', (r.body && r.body.error && r.body.error.message) || 'Request failed');
+    }
+  });
+
+  $('logout-btn').addEventListener('click', async ()=>{
+    await api('/api/client/auth/logout', { method:'POST' });
+    window.location.reload();
+  });
+
+  $('back-link').addEventListener('click', (e)=>{
+    e.preventDefault();
+    $('scan-detail').style.display = 'none';
+    $('portal-list').style.display = 'block';
+  });
+
+  function escapeHtml(s){
+    return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function fmtDate(s){
+    if (!s) return '—';
+    try { return new Date(s).toLocaleString(); } catch(e) { return s; }
+  }
+
+  async function showPortal(me){
+    $('login-screen').style.display = 'none';
+    $('portal').style.display = 'block';
+    $('portal-title').textContent = (me.client_name || 'Security Posture');
+    $('portal-meta').textContent = 'Signed in as ' + me.email;
+
+    const [assets, scans] = await Promise.all([
+      api('/api/client/assets'),
+      api('/api/client/scans'),
+    ]);
+
+    const ab = $('assets-body');
+    if (assets.ok && assets.body.assets && assets.body.assets.length) {
+      const rows = assets.body.assets.map(a => {
+        const v = a.verification_status || 'unverified';
+        const cls = v === 'verified' ? 'b-ok' : (v === 'pending' ? 'b-pending' : 'b-warn');
+        return '<tr><td>'+escapeHtml(a.name)+'</td><td>'+escapeHtml(a.base_url)+'</td><td><span class="badge '+cls+'">'+escapeHtml(v)+'</span></td></tr>';
+      }).join('');
+      ab.innerHTML = '<table class="cp-table"><thead><tr><th>Name</th><th>URL</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table>';
+    } else {
+      ab.innerHTML = '<div class="cp-empty">No assets have been assigned to your account yet.</div>';
+    }
+
+    const sb = $('scans-body');
+    if (scans.ok && scans.body.scans && scans.body.scans.length) {
+      const rows = scans.body.scans.map(s =>
+        '<tr>'
+        + '<td>'+escapeHtml(s.asset_name||('Asset #'+s.asset_id))+'</td>'
+        + '<td>'+escapeHtml(s.scanner||'')+' / '+escapeHtml(s.mode||'')+'</td>'
+        + '<td>'+fmtDate(s.completed_at||s.requested_at)+'</td>'
+        + '<td class="row-actions">'
+        +   '<a class="scan-link" href="#" data-scan="'+s.id+'">View</a>'
+        +   '<a class="scan-link" href="/api/client/scans/'+s.id+'/report.pdf" target="_blank">PDF</a>'
+        + '</td>'
+        + '</tr>'
+      ).join('');
+      sb.innerHTML = '<table class="cp-table"><thead><tr><th>Asset</th><th>Scan</th><th>Completed</th><th></th></tr></thead><tbody>'+rows+'</tbody></table>';
+      sb.querySelectorAll('a.scan-link[data-scan]').forEach(a => {
+        a.addEventListener('click', (e) => { e.preventDefault(); openScan(a.dataset.scan); });
+      });
+    } else {
+      sb.innerHTML = '<div class="cp-empty">No completed scans yet.</div>';
+    }
+  }
+
+  async function openScan(id){
+    const r = await api('/api/client/scans/' + encodeURIComponent(id));
+    if (!r.ok) {
+      alert((r.body && r.body.error && r.body.error.message) || 'Unable to load report');
+      return;
+    }
+    renderScanDetail(r.body);
+    $('portal-list').style.display = 'none';
+    $('scan-detail').style.display = 'block';
+    window.scrollTo(0,0);
+  }
+
+  function renderScanDetail(data){
+    const meta = data.meta || {};
+    const sev = data.severity_counts || {};
+    const risk = String(data.risk_rating || 'info').toLowerCase();
+    const findings = data.findings || [];
+    const change = data.change_summary || {};
+    const next = data.recommended_next_steps || [];
+
+    let html = '';
+    html += '<h2 style="margin-top:0">'+escapeHtml(meta.report_title || 'Security Report')+'</h2>';
+    html += '<div class="meta" style="color:#94a3b8;font-size:13px;margin-bottom:14px">';
+    html += escapeHtml(meta.target||'') + ' &middot; ' + fmtDate(meta.completed_at);
+    html += '</div>';
+
+    html += '<div style="display:flex;align-items:center;gap:14px;margin-bottom:6px">';
+    html += '<span class="risk '+risk+'">Risk: '+escapeHtml(risk)+'</span>';
+    if (data.totals) html += '<span style="color:#94a3b8;font-size:13px">'+data.totals.total_findings+' findings, '+data.totals.confirmed+' confirmed</span>';
+    html += '</div>';
+
+    html += '<div class="sev-grid">';
+    ['critical','high','medium','low','info'].forEach(k => {
+      html += '<div class="sev-cell"><div class="n">'+(sev[k]||0)+'</div><div class="l">'+k+'</div></div>';
+    });
+    html += '</div>';
+
+    if (data.what_this_means) {
+      html += '<div class="cp-card" style="background:#0b1220;margin-bottom:12px"><h2>What this means</h2><p style="color:#cbd5e1;font-size:14px;margin:0">'+escapeHtml(data.what_this_means)+'</p></div>';
+    }
+
+    if (next && next.length) {
+      html += '<div class="cp-card" style="background:#0b1220;margin-bottom:12px"><h2>Recommended next steps</h2><ul style="margin:0 0 0 18px;color:#cbd5e1;font-size:14px">';
+      next.forEach(s => { html += '<li>'+escapeHtml(s)+'</li>'; });
+      html += '</ul></div>';
+    }
+
+    if (change && change.available) {
+      html += '<div class="cp-card" style="background:#0b1220;margin-bottom:12px"><h2>What changed since last scan</h2>';
+      html += '<div style="color:#94a3b8;font-size:13px;margin-bottom:6px">Trend: '+escapeHtml(change.risk_trend_label||change.risk_trend||'')+' &middot; New: '+change.new_count+', Resolved: '+change.resolved_count+', Recurring: '+change.recurring_count+'</div>';
+      if (change.bullets && change.bullets.length) {
+        html += '<ul style="margin:0 0 0 18px;color:#cbd5e1;font-size:13px">';
+        change.bullets.forEach(b => { html += '<li>'+escapeHtml(b)+'</li>'; });
+        html += '</ul>';
+      }
+      html += '</div>';
+    }
+
+    html += '<h2 style="margin:18px 0 8px">Findings</h2>';
+    if (!findings.length) {
+      html += '<div class="cp-empty">No active findings to report.</div>';
+    } else {
+      findings.forEach(f => {
+        const sevCls = String(f.severity||'info').toLowerCase();
+        html += '<div class="finding"><div class="finding-h">';
+        html += '<div><h4>'+escapeHtml(f.title||'')+'</h4>';
+        if (f.url) html += '<div class="finding-meta">'+escapeHtml(f.url)+'</div>';
+        html += '</div><span class="risk '+sevCls+'">'+escapeHtml(sevCls)+'</span></div>';
+        if (f.summary) html += '<p>'+escapeHtml(f.summary)+'</p>';
+        if (f.business_impact) html += '<p style="color:#94a3b8;font-style:italic">'+escapeHtml(f.business_impact)+'</p>';
+        html += '</div>';
+      });
+    }
+
+    html += '<div style="margin-top:16px"><a class="btn" href="/api/client/scans/'+meta.scan_id+'/report.pdf" target="_blank">Download PDF</a></div>';
+
+    $('scan-detail-body').innerHTML = html;
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

@@ -38,6 +38,7 @@
       <a class="workspace-tab" href="#section-alerts" data-nav-target="section-alerts">Alerts <span id="alert-badge" class="nav-alert-badge" style="display:none"></span></a>
       <a class="workspace-tab" href="#section-integrations" data-nav-target="section-integrations">Integrations</a>
       <a class="workspace-tab" href="#section-team" data-nav-target="section-team">Team</a>
+      <a class="workspace-tab" href="#section-clients" data-nav-target="section-clients">Clients</a>
       <span id="user-nav-info" class="user-nav-info"></span>
     </nav>
 
@@ -523,6 +524,38 @@
           <button class="btn-sm" id="audit-refresh-btn">Refresh</button>
         </div>
         <div id="audit-log-list" class="stack"></div>
+      </section>
+
+      <section class="card" id="section-clients" style="display:none">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Clients</p>
+            <h2>Multi-tenant client portal</h2>
+          </div>
+        </header>
+        <div class="filter-row" style="gap:8px;align-items:center;margin-bottom:12px">
+          <input id="client-new-name" class="scan-select" placeholder="New client name" style="max-width:260px" />
+          <button class="btn-sm" id="client-create-btn">+ Create client</button>
+          <button class="btn-sm" id="clients-refresh-btn">Refresh</button>
+        </div>
+        <div id="clients-list" class="stack"></div>
+        <div id="client-detail-panel" style="display:none;margin-top:16px;padding-top:16px;border-top:1px solid #1f2937">
+          <h3 class="subsection-title" id="client-detail-title">Client</h3>
+          <h4 style="margin:12px 0 6px">Members</h4>
+          <div class="filter-row" style="gap:8px;margin-bottom:8px">
+            <input id="client-invite-email" class="scan-select" placeholder="member@company.com" style="max-width:260px" />
+            <button class="btn-sm" id="client-invite-btn">Invite</button>
+          </div>
+          <div id="client-invite-result" style="display:none;font-family:ui-monospace,Menlo,monospace;font-size:12px;background:#0b1220;border:1px dashed #334155;padding:8px;border-radius:6px;margin-bottom:8px;word-break:break-all"></div>
+          <div id="client-members-list" class="stack"></div>
+          <h4 style="margin:16px 0 6px">Assets assigned</h4>
+          <div id="client-assigned-assets" class="stack"></div>
+          <h4 style="margin:16px 0 6px">Assign an asset</h4>
+          <div class="filter-row" style="gap:8px">
+            <select id="client-assign-asset-select" class="scan-select" style="max-width:320px"></select>
+            <button class="btn-sm" id="client-assign-asset-btn">Assign</button>
+          </div>
+        </div>
       </section>
 
       <p id="flash" class="flash" aria-live="polite"></p>

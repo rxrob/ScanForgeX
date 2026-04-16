@@ -302,3 +302,16 @@ No changes to the share link system — `#report:scanId` still works unchanged.
 - **PDF**: `pdf_report.py` Detailed Findings section emits "Recommended Fix (AI-assisted)" with `What this means / How to fix / Example` rows when `ai_suggestion` present.
 - **Audit**: `finding.ai_generate` and `finding.ai_edit` actions logged with actor + model.
 - **Env**: `AI_INTEGRATIONS_OPENAI_BASE_URL`, `AI_INTEGRATIONS_OPENAI_API_KEY` (auto-set by Replit AI Integrations; no user-provided key needed; billed to Replit credits).
+
+## Multi-Tenant Client Portal (added 2026-04-16)
+
+- **DB tables**: `clients`, `client_members`, `client_invites`, `client_sessions`. `assets.client_id` and `scans.client_id` columns; SQLite triggers auto-propagate client_id from assets→scans on INSERT/UPDATE.
+- **Roles/perms**: `client_viewer` role has empty internal permissions (cannot reach `/api/*` admin surface). New `client.manage` permission granted to admin/analyst.
+- **Cookies**: internal users use `sw_session`; client portal uses separate `sw_client` (HttpOnly, SameSite=Lax, 72h).
+- **Server routes**:
+  - Public (no internal auth): `POST /api/client/auth/request` (magic link, rate-limited per socket IP, neutral response, dev-mode link in body), `GET /client/auth/verify?token=…` (consumes single-use token, sets `sw_client`, redirects to `/client`)
+  - Client-authed: `GET /api/client/me`, `/api/client/assets`, `/api/client/scans`, `/api/client/scans/:id` (uses `_client_view_payload` — strips evidence/internal IDs), `/api/client/scans/:id/report.pdf` (forces `client_mode=True` → no evidence/rule_id in PDF). All filtered server-side via `list_assets_for_client` / `list_scans_for_client` / `scan_belongs_to_client`. Cross-tenant scan IDs return 404.
+  - Admin (`client.manage`): `GET/POST /api/clients`, `GET /api/clients/:id/members`, `POST /api/clients/:id/invite` (returns `invite_link`), `POST /api/clients/:id/members/:mid/revoke`, `POST /api/assets/:id/assign-client` (body `{"client_id": N|null}`).
+- **Frontend**: `static/client.html` is the standalone portal SPA (login screen + asset/report list + scan detail with risk rating, severity grid, change summary, AI-aware findings, PDF download). Admin "Clients" tab in `static/app.js` (`initClientsTab`) provides create/list/invite/revoke/assign workflows; tab is gated by `client.manage`.
+- **Audit**: `client.create`, `client.invite`, `client.member.revoke`, `asset.assign_client`, `client.login.request`, `client.login.success`, `client.scan.view`, `client.report.download`.
+- **Single-use magic links**: `client_invites.consumed_at` enforced; expired/consumed tokens redirect with `?err=invalid_or_expired`. Login-link TTL 30 minutes; invite-link TTL 7 days; client session TTL 72 hours; revoking a member also deletes their active sessions.

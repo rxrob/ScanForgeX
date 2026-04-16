@@ -3794,6 +3794,349 @@ article.scan.scan-priority-high {
 }
 
 /* ═══════════════════════════════════════════════════════════════════
+   Security Score Block (sss-*)
+   ═══════════════════════════════════════════════════════════════════ */
+
+.sss-block {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.4rem 1.6rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.sss-header {
+  margin-bottom: 1.1rem;
+}
+
+.sss-eyebrow {
+  font-size: 0.65rem;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 0.2rem;
+}
+
+.sss-headline {
+  font-size: 0.82rem;
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* ── Overall ring ── */
+.sss-body {
+  display: flex;
+  gap: 2rem;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.sss-overall-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+  min-width: 110px;
+}
+
+.sss-overall-ring {
+  width: 100px;
+  height: 100px;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 5px solid;
+  position: relative;
+}
+
+.sss-overall-green  { border-color: #26a69a; background: rgba(38,166,154,0.06); }
+.sss-overall-amber  { border-color: #ffa726; background: rgba(255,167,38,0.06); }
+.sss-overall-orange { border-color: #ef6c00; background: rgba(239,108,0,0.07); }
+.sss-overall-red    { border-color: #e53935; background: rgba(229,57,53,0.07); }
+
+.sss-overall-score {
+  font-size: 2.1rem;
+  font-weight: 900;
+  font-family: var(--font-display);
+  line-height: 1;
+}
+
+.sss-overall-green  .sss-overall-score { color: #00695c; }
+.sss-overall-amber  .sss-overall-score { color: #e65100; }
+.sss-overall-orange .sss-overall-score { color: #bf360c; }
+.sss-overall-red    .sss-overall-score { color: #b71c1c; }
+
+.sss-overall-max {
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: var(--muted);
+  margin-top: -2px;
+}
+
+.sss-overall-label {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--text);
+  text-align: center;
+  line-height: 1.2;
+}
+
+/* ── Category bars ── */
+.sss-cats-col {
+  flex: 1;
+  min-width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.sss-cat-row {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  transition: background 0.15s;
+}
+
+.sss-cat-top {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.35rem 0.5rem;
+}
+
+.sss-cat-name-col {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 170px;
+  flex-shrink: 0;
+}
+
+.sss-cat-icon {
+  font-size: 0.85rem;
+  flex-shrink: 0;
+}
+
+.sss-cat-name {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sss-cat-bar-col {
+  flex: 1;
+  min-width: 60px;
+}
+
+.sss-bar-track {
+  height: 8px;
+  background: rgba(63,43,19,0.08);
+  border-radius: 20px;
+  overflow: hidden;
+}
+
+.sss-bar-fill {
+  height: 100%;
+  border-radius: 20px;
+  transition: width 0.4s ease;
+}
+
+.sss-bar-green  { background: #26a69a; }
+.sss-bar-amber  { background: #ffa726; }
+.sss-bar-orange { background: #ef6c00; }
+.sss-bar-red    { background: #e53935; }
+
+.sss-cat-score-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 60px;
+  flex-shrink: 0;
+}
+
+.sss-cat-score {
+  font-size: 1rem;
+  font-weight: 800;
+  font-family: var(--font-display);
+  line-height: 1;
+}
+
+.sss-bar-green-text  { color: #00695c; }
+.sss-bar-amber-text  { color: #e65100; }
+.sss-bar-orange-text { color: #bf360c; }
+.sss-bar-red-text    { color: #b71c1c; }
+
+.sss-cat-label {
+  font-size: 0.62rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+/* ── Category details (neg/pos rows) ── */
+.sss-cat-details {
+  padding: 0.3rem 0.5rem 0.5rem 2.1rem;
+  border-top: 1px solid rgba(63,43,19,0.06);
+}
+
+.sss-neg-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0;
+  font-size: 0.76rem;
+}
+
+.sss-neg-sev {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sss-neg-sev-critical { background: #b71c1c; }
+.sss-neg-sev-high     { background: #e53935; }
+.sss-neg-sev-medium   { background: #ef6c00; }
+.sss-neg-sev-low      { background: #ffa726; }
+.sss-neg-sev-info     { background: #90a4ae; }
+
+.sss-neg-text {
+  flex: 1;
+  color: var(--text);
+}
+
+.sss-neg-pts {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #e53935;
+  white-space: nowrap;
+}
+
+.sss-pos-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.sss-pos-check {
+  color: #26a69a;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.sss-pos-text { flex: 1; }
+
+.sss-detail-empty {
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-style: italic;
+  margin: 0;
+}
+
+/* ── What's hurting section ── */
+.sss-hurting-section {
+  margin-top: 1rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border);
+}
+
+.sss-hurting-title {
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 0.55rem;
+}
+
+.sss-hurting-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.sss-hurting-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 6px;
+  background: rgba(63,43,19,0.025);
+  border: 1px solid rgba(63,43,19,0.06);
+  font-size: 0.78rem;
+  flex-wrap: wrap;
+}
+
+.sss-hurting-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.sss-hurting-cat-tls         { background: rgba(100,181,246,0.15); color: #1565c0; }
+.sss-hurting-cat-headers     { background: rgba(171,71,188,0.12);  color: #6a1b9a; }
+.sss-hurting-cat-auth        { background: rgba(255,193,7,0.15);   color: #8a6820; }
+.sss-hurting-cat-application { background: rgba(239,108,0,0.12);   color: #bf360c; }
+.sss-hurting-cat-scanHealth  { background: rgba(63,43,19,0.08);    color: var(--muted); }
+
+.sss-hurting-impact {
+  flex: 1;
+  color: var(--text);
+  min-width: 0;
+}
+
+.sss-hurting-deduct {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #e53935;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.sss-hurting-clear {
+  font-size: 0.82rem;
+  color: #00695c;
+  font-weight: 600;
+  padding: 0.4rem 0;
+}
+
+/* ── Weight note ── */
+.sss-weight-note {
+  font-size: 0.65rem;
+  color: var(--muted);
+  margin-top: 0.75rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid rgba(63,43,19,0.06);
+  font-style: italic;
+  text-align: right;
+}
+
+/* Print */
+@media print {
+  .sss-block {
+    page-break-inside: avoid;
+  }
+  .sss-cat-details {
+    display: block !important;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
    Attack Surface — scan report section
    ═══════════════════════════════════════════════════════════════════ */
 

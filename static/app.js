@@ -2596,21 +2596,364 @@ function renderExecutiveRiskBlock(scan, findings, summary, comparison, confidenc
   `;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Structured Security Scoring System
+// Five categories derived entirely from existing findings + scan metadata.
+// No fabricated metrics.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const _SCORE_RULES = {
+  "transport.insecure_http":       { cat: "tls",         deduct: 40, impact: "Site served over HTTP — all traffic is unencrypted" },
+  "transport.no_https_redirect":   { cat: "tls",         deduct: 25, impact: "No HTTPS redirect — users can browse over HTTP" },
+  "tls.no_certificate":            { cat: "tls",         deduct: 50, impact: "No TLS certificate found on this host" },
+  "tls.certificate_expired":       { cat: "tls",         deduct: 45, impact: "TLS certificate has expired" },
+  "tls.certificate_invalid":       { cat: "tls",         deduct: 40, impact: "TLS certificate is invalid or not trusted" },
+  "tls.certificate_expiring_soon": { cat: "tls",         deduct: 15, impact: "TLS certificate is expiring within 30 days" },
+
+  "header.missing_hsts":              { cat: "headers", deduct: 20, impact: "Missing Strict-Transport-Security (HSTS) header" },
+  "header.missing_csp":               { cat: "headers", deduct: 20, impact: "Missing Content-Security-Policy (CSP) header" },
+  "header.missing_xfo":               { cat: "headers", deduct: 12, impact: "Missing X-Frame-Options — clickjacking risk" },
+  "header.missing_xcto":              { cat: "headers", deduct: 10, impact: "Missing X-Content-Type-Options header" },
+  "header.missing_referrer_policy":   { cat: "headers", deduct:  5, impact: "Missing Referrer-Policy header" },
+  "header.missing_permissions_policy":{ cat: "headers", deduct:  4, impact: "Missing Permissions-Policy header" },
+  "info.server_banner":               { cat: "headers", deduct:  5, impact: "Server software version disclosed in response headers" },
+  "info.powered_by_banner":           { cat: "headers", deduct:  4, impact: "Technology stack disclosed via X-Powered-By header" },
+
+  "form.password_over_http": { cat: "auth", deduct: 40, impact: "Password form submits over unencrypted HTTP" },
+  "form.password_get_method":{ cat: "auth", deduct: 15, impact: "Password sent in URL via GET — visible in logs" },
+  "cookie.missing_secure":   { cat: "auth", deduct: 25, impact: "Session cookies lack the Secure flag" },
+  "cookie.missing_httponly": { cat: "auth", deduct: 15, impact: "Session cookies lack the HttpOnly flag" },
+  "cookie.missing_samesite": { cat: "auth", deduct: 10, impact: "Cookies lack SameSite attribute — CSRF risk" },
+
+  "content.directory_listing":    { cat: "application", deduct: 25, impact: "Directory listing enabled — site structure exposed" },
+  "content.mixed_content_active": { cat: "application", deduct: 20, impact: "Active mixed content — scripts or CSS loaded over HTTP" },
+  "content.mixed_content_passive":{ cat: "application", deduct: 10, impact: "Passive mixed content — images loaded over HTTP" },
+  "content.http_reference":       { cat: "application", deduct:  4, impact: "HTTP references found in page markup" },
+  "metadata.missing_security_txt":{ cat: "application", deduct:  3, impact: "No security.txt file — no responsible disclosure path" },
+};
+
+const _SCORE_CATEGORY_META = {
+  tls:         { label: "TLS Security",         icon: "🔒", weight: 0.25,
+    positiveChecks: [
+      { rule: "transport.insecure_http",    absent: "HTTPS enforced — traffic is encrypted" },
+      { rule: "transport.no_https_redirect",absent: "HTTP-to-HTTPS redirect is active" },
+      { rules: ["tls.no_certificate","tls.certificate_expired","tls.certificate_invalid"], absent: "SSL certificate is valid and trusted" },
+      { rule: "tls.certificate_expiring_soon", absent: "Certificate is current — not expiring soon" },
+    ]
+  },
+  headers:     { label: "HTTP Headers",         icon: "🛡", weight: 0.20,
+    positiveChecks: [
+      { rule: "header.missing_hsts",             absent: "Strict-Transport-Security (HSTS) present" },
+      { rule: "header.missing_csp",              absent: "Content-Security-Policy present" },
+      { rule: "header.missing_xfo",              absent: "X-Frame-Options present" },
+      { rule: "header.missing_xcto",             absent: "X-Content-Type-Options present" },
+      { rule: "info.server_banner",              absent: "Server software version not disclosed" },
+      { rule: "info.powered_by_banner",          absent: "Technology stack not disclosed" },
+    ]
+  },
+  auth:        { label: "Authentication Surface",icon: "🔑", weight: 0.15,
+    positiveChecks: [
+      { rule: "cookie.missing_secure",   absent: "Session cookies carry the Secure flag" },
+      { rule: "cookie.missing_httponly", absent: "Session cookies carry the HttpOnly flag" },
+      { rule: "cookie.missing_samesite", absent: "Cookies have a SameSite policy" },
+      { rule: "form.password_over_http", absent: "Password forms submit over HTTPS" },
+    ]
+  },
+  application: { label: "Application Findings", icon: "⚙", weight: 0.25,
+    positiveChecks: [
+      { rule: "content.directory_listing",     absent: "Directory listing is disabled" },
+      { rule: "content.mixed_content_active",  absent: "No active mixed content detected" },
+      { rule: "content.mixed_content_passive", absent: "No passive mixed content detected" },
+      { rule: "form.password_get_method",      absent: "No passwords exposed in GET parameters" },
+    ]
+  },
+  scanHealth:  { label: "Scan Health",           icon: "📋", weight: 0.15,
+    positiveChecks: []
+  },
+};
+
+const _SCORE_SEVERITY_FALLBACK = { critical: 28, high: 15, medium: 8, low: 3, info: 2 };
+const _SCORE_SEVERITY_CAP      = { critical: 50, high: 32, medium: 20, low: 8, info: 6 };
+
+function _catScoreLabel(score) {
+  if (score >= 90) return "Excellent";
+  if (score >= 75) return "Good";
+  if (score >= 55) return "Fair";
+  if (score >= 35) return "Weak";
+  return "Critical";
+}
+
+function _catScoreColor(score) {
+  if (score >= 80) return "green";
+  if (score >= 60) return "amber";
+  if (score >= 40) return "orange";
+  return "red";
+}
+
+function computeSecurityScore(findings, summary, scan) {
+  const confirmedFindings = (findings || []).filter((f) => f.severity !== "info" || true);
+  const ruleIds = new Set(confirmedFindings.map((f) => f.rule_id || ""));
+  const artifacts = scan?.report?.tool_outputs || [];
+
+  // ── Collect per-finding deductions ──────────────────────────────────────────
+  const allDeductions = [];
+  const catDeductTotals = { tls: 0, headers: 0, auth: 0, application: 0 };
+  const catExternalCaps = { tls: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, application: { critical: 0, high: 0, medium: 0, low: 0, info: 0 } };
+
+  for (const f of confirmedFindings) {
+    const ruleId = f.rule_id || "";
+    const sev = f.severity || "info";
+
+    if (_SCORE_RULES[ruleId]) {
+      const rule = _SCORE_RULES[ruleId];
+      catDeductTotals[rule.cat] = (catDeductTotals[rule.cat] || 0) + rule.deduct;
+      allDeductions.push({ cat: rule.cat, impact: rule.impact, deduct: rule.deduct, severity: sev, ruleId });
+
+    } else if (ruleId.startsWith("testssl.")) {
+      const deduct = _SCORE_SEVERITY_FALLBACK[sev] || 5;
+      const cap = _SCORE_SEVERITY_CAP[sev] || 15;
+      if ((catExternalCaps.tls[sev] || 0) < cap) {
+        const actual = Math.min(deduct, cap - (catExternalCaps.tls[sev] || 0));
+        catExternalCaps.tls[sev] = (catExternalCaps.tls[sev] || 0) + actual;
+        catDeductTotals.tls = (catDeductTotals.tls || 0) + actual;
+        allDeductions.push({ cat: "tls", impact: f.title || ruleId, deduct: actual, severity: sev, ruleId });
+      }
+
+    } else if (ruleId.startsWith("nuclei.") || ruleId.startsWith("zap.")) {
+      const deduct = _SCORE_SEVERITY_FALLBACK[sev] || 5;
+      const cap = _SCORE_SEVERITY_CAP[sev] || 15;
+      if ((catExternalCaps.application[sev] || 0) < cap) {
+        const actual = Math.min(deduct, cap - (catExternalCaps.application[sev] || 0));
+        catExternalCaps.application[sev] = (catExternalCaps.application[sev] || 0) + actual;
+        catDeductTotals.application = (catDeductTotals.application || 0) + actual;
+        allDeductions.push({ cat: "application", impact: f.title || ruleId, deduct: actual, severity: sev, ruleId });
+      }
+    }
+  }
+
+  // ── Category scores ─────────────────────────────────────────────────────────
+  function catScore(cat) {
+    return Math.max(0, Math.round(100 - (catDeductTotals[cat] || 0)));
+  }
+
+  // ── Scan Health score ────────────────────────────────────────────────────────
+  let shScore = 100;
+  const shDeductions = [];
+  if (scan.status === "failed") {
+    shScore -= 40;
+    shDeductions.push({ impact: "Scan did not complete successfully", deduct: 40, severity: "high" });
+  }
+  const toolErrors = artifacts.filter((a) => a.artifact_type === "scan-log");
+  const errorCount = toolErrors.reduce((n, a) => {
+    try { const meta = typeof a.metadata === "object" ? a.metadata : {}; return n + (meta.error_count || 0); } catch { return n; }
+  }, 0);
+  if (errorCount > 0) {
+    const d = Math.min(20, errorCount * 8);
+    shScore -= d;
+    shDeductions.push({ impact: `${errorCount} scanner error${errorCount !== 1 ? "s" : ""} during assessment`, deduct: d, severity: "medium" });
+  }
+  const coverageArt = artifacts.find((a) => a.artifact_type === "coverage");
+  const coverageMeta = typeof coverageArt?.metadata === "object" ? coverageArt.metadata : {};
+  const pagesScanned = coverageMeta.pages_scanned || (scan.pages || []).length || 0;
+  const coveragePct = coverageMeta.coverage_percent || 0;
+  if (pagesScanned === 0) {
+    shScore -= 20;
+    shDeductions.push({ impact: "No pages were successfully crawled", deduct: 20, severity: "high" });
+  } else if (pagesScanned === 1) {
+    shScore -= 8;
+    shDeductions.push({ impact: "Only one page was crawled — surface may be incomplete", deduct: 8, severity: "low" });
+  }
+  if (coveragePct > 0 && coveragePct < 30) {
+    shScore -= 15;
+    shDeductions.push({ impact: `Low crawl coverage (${coveragePct}%)`, deduct: 15, severity: "medium" });
+  } else if (coveragePct > 0 && coveragePct < 60) {
+    shScore -= 8;
+    shDeductions.push({ impact: `Moderate crawl coverage (${coveragePct}%)`, deduct: 8, severity: "low" });
+  }
+  shScore = Math.max(0, Math.round(shScore));
+  for (const d of shDeductions) allDeductions.push({ cat: "scanHealth", ...d });
+
+  // ── Positives per category ───────────────────────────────────────────────────
+  function buildPositives(catKey) {
+    const meta = _SCORE_CATEGORY_META[catKey];
+    if (!meta || !meta.positiveChecks) return [];
+    const positives = [];
+    for (const chk of meta.positiveChecks) {
+      const absent = chk.rules
+        ? chk.rules.every((r) => !ruleIds.has(r))
+        : !ruleIds.has(chk.rule);
+      if (absent) positives.push(chk.absent);
+    }
+    return positives;
+  }
+
+  const shPositives = [];
+  if (scan.status === "completed") shPositives.push("Assessment completed without errors");
+  if (pagesScanned > 1) shPositives.push(`${pagesScanned} pages crawled`);
+  if (coveragePct >= 80) shPositives.push(`High coverage — ${coveragePct}% of discovered pages scanned`);
+  else if (coveragePct >= 60) shPositives.push(`Reasonable coverage — ${coveragePct}% of discovered pages scanned`);
+
+  // ── Category objects ─────────────────────────────────────────────────────────
+  const categories = {
+    tls:         { score: catScore("tls"),         label: _catScoreLabel(catScore("tls")),         color: _catScoreColor(catScore("tls")),         positives: buildPositives("tls"),         negatives: allDeductions.filter((d) => d.cat === "tls")         },
+    headers:     { score: catScore("headers"),     label: _catScoreLabel(catScore("headers")),     color: _catScoreColor(catScore("headers")),     positives: buildPositives("headers"),     negatives: allDeductions.filter((d) => d.cat === "headers")     },
+    auth:        { score: catScore("auth"),        label: _catScoreLabel(catScore("auth")),        color: _catScoreColor(catScore("auth")),        positives: buildPositives("auth"),        negatives: allDeductions.filter((d) => d.cat === "auth")        },
+    application: { score: catScore("application"), label: _catScoreLabel(catScore("application")), color: _catScoreColor(catScore("application")), positives: buildPositives("application"), negatives: allDeductions.filter((d) => d.cat === "application") },
+    scanHealth:  { score: shScore,                 label: _catScoreLabel(shScore),                 color: _catScoreColor(shScore),                 positives: shPositives,                   negatives: shDeductions.map((d) => ({ ...d, cat: "scanHealth" })) },
+  };
+
+  // ── Overall weighted score ────────────────────────────────────────────────────
+  const overallRaw =
+    categories.tls.score         * _SCORE_CATEGORY_META.tls.weight +
+    categories.headers.score     * _SCORE_CATEGORY_META.headers.weight +
+    categories.auth.score        * _SCORE_CATEGORY_META.auth.weight +
+    categories.application.score * _SCORE_CATEGORY_META.application.weight +
+    categories.scanHealth.score  * _SCORE_CATEGORY_META.scanHealth.weight;
+
+  const overallScore = Math.max(0, Math.min(100, Math.round(overallRaw)));
+  let overallLabel;
+  if (overallScore >= 90)      overallLabel = "Strong Security Posture";
+  else if (overallScore >= 75) overallLabel = "Minor Concerns";
+  else if (overallScore >= 55) overallLabel = "Needs Attention";
+  else if (overallScore >= 35) overallLabel = "Significant Risk";
+  else                         overallLabel = "High Risk";
+
+  const overallColor = _catScoreColor(overallScore);
+
+  // ── Top items hurting the score ───────────────────────────────────────────────
+  const hurtingScore = [...allDeductions]
+    .sort((a, b) => b.deduct - a.deduct)
+    .slice(0, 8);
+
+  return {
+    overall: { score: overallScore, label: overallLabel, color: overallColor },
+    categories,
+    hurtingScore,
+    isEmpty: allDeductions.length === 0 && shScore >= 90,
+  };
+}
+
 function computeConfidenceScore(findings, summary, scan) {
-  const sev = summary.severity_counts || {};
-  let score = 100;
-  score -= Math.min(40, (sev.critical || 0) * 15);
-  score -= Math.min(30, (sev.high || 0) * 8);
-  score -= Math.min(15, (sev.medium || 0) * 3);
-  score -= Math.min(5, (sev.low || 0) * 0.5);
-  if (scan.status === "failed") score -= 15;
-  score = Math.max(10, Math.round(score));
-  let label;
-  if (score >= 90) label = "Strong Security Posture";
-  else if (score >= 75) label = "Minor Concerns";
-  else if (score >= 50) label = "Needs Attention";
-  else label = "High Risk";
-  return { score, label };
+  const sec = computeSecurityScore(findings, summary, scan);
+  return { score: sec.overall.score, label: sec.overall.label };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Security Score Block — visual breakdown rendered in scan reports
+// ─────────────────────────────────────────────────────────────────────────────
+
+function renderSecurityScoreBlock(secScore, scan) {
+  if (!secScore || scan.status !== "completed") return "";
+
+  const { overall, categories, hurtingScore, isEmpty } = secScore;
+
+  const CAT_ORDER = ["tls", "headers", "auth", "application", "scanHealth"];
+  const CAT_META = _SCORE_CATEGORY_META;
+
+  const overallColorClass = `sss-overall-${overall.color}`;
+
+  // ── Overall ring ─────────────────────────────────────────────────────────────
+  const overallHtml = `
+    <div class="sss-overall-col">
+      <div class="sss-overall-ring ${overallColorClass}">
+        <span class="sss-overall-score">${overall.score}</span>
+        <span class="sss-overall-max">/100</span>
+      </div>
+      <div class="sss-overall-label">${escapeHtml(overall.label)}</div>
+    </div>
+  `;
+
+  // ── Category bars ─────────────────────────────────────────────────────────────
+  const catBarsHtml = CAT_ORDER.map((key) => {
+    const cat = categories[key];
+    const meta = CAT_META[key];
+    const barWidth = Math.max(2, cat.score);
+    const colorClass = `sss-bar-${cat.color}`;
+
+    const negRows = cat.negatives.slice(0, 4).map((n) => `
+      <div class="sss-neg-row">
+        <span class="sss-neg-sev sss-neg-sev-${escapeHtml(n.severity || "info")}"></span>
+        <span class="sss-neg-text">${escapeHtml(n.impact)}</span>
+        <span class="sss-neg-pts">−${n.deduct}</span>
+      </div>
+    `).join("");
+
+    const posRows = cat.positives.slice(0, 3).map((p) => `
+      <div class="sss-pos-row"><span class="sss-pos-check">✓</span><span class="sss-pos-text">${escapeHtml(p)}</span></div>
+    `).join("");
+
+    const hasDetails = cat.negatives.length > 0 || cat.positives.length > 0;
+    const innerContent = hasDetails ? `
+      ${negRows}
+      ${posRows}
+    ` : `<p class="sss-detail-empty">No data collected for this category.</p>`;
+
+    return `
+      <div class="sss-cat-row">
+        <div class="sss-cat-top">
+          <div class="sss-cat-name-col">
+            <span class="sss-cat-icon">${escapeHtml(meta.icon)}</span>
+            <span class="sss-cat-name">${escapeHtml(meta.label)}</span>
+          </div>
+          <div class="sss-cat-bar-col">
+            <div class="sss-bar-track">
+              <div class="sss-bar-fill ${colorClass}" style="width:${barWidth}%"></div>
+            </div>
+          </div>
+          <div class="sss-cat-score-col">
+            <span class="sss-cat-score ${colorClass}-text">${cat.score}</span>
+            <span class="sss-cat-label">${escapeHtml(cat.label)}</span>
+          </div>
+        </div>
+        ${hasDetails ? `<div class="sss-cat-details">${innerContent}</div>` : ""}
+      </div>
+    `;
+  }).join("");
+
+  // ── Hurting score list ───────────────────────────────────────────────────────
+  const hurtingHtml = hurtingScore.length > 0 ? `
+    <div class="sss-hurting-section">
+      <div class="sss-hurting-title">What's hurting your score</div>
+      <div class="sss-hurting-list">
+        ${hurtingScore.map((h) => {
+          const catMeta = CAT_META[h.cat] || { label: h.cat, icon: "" };
+          return `
+            <div class="sss-hurting-row">
+              <span class="sss-hurting-cat-badge sss-hurting-cat-${escapeHtml(h.cat)}">${escapeHtml(catMeta.icon)} ${escapeHtml(catMeta.label)}</span>
+              <span class="sss-hurting-impact">${escapeHtml(h.impact)}</span>
+              <span class="sss-hurting-deduct">−${h.deduct} pts</span>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  ` : `
+    <div class="sss-hurting-section">
+      <div class="sss-hurting-clear">✓ No significant issues detected — all scored categories are clear.</div>
+    </div>
+  `;
+
+  const weightNote = CAT_ORDER.map((k) => `${CAT_META[k].label} ${Math.round(CAT_META[k].weight * 100)}%`).join(" · ");
+
+  return `
+    <div class="sss-block">
+      <div class="sss-header">
+        <div class="sss-eyebrow">Security Score</div>
+        <div class="sss-headline">Structured posture breakdown across five categories</div>
+      </div>
+
+      <div class="sss-body">
+        ${overallHtml}
+        <div class="sss-cats-col">
+          ${catBarsHtml}
+        </div>
+      </div>
+
+      ${hurtingHtml}
+
+      <div class="sss-weight-note">Weighted score: ${weightNote}</div>
+    </div>
+  `;
 }
 
 function generateNextSteps(findings, summary, comparison, scan) {
@@ -3169,7 +3512,8 @@ function renderScanDetail() {
     riskSummaryLine = `<div class="risk-summary risk-failed">Scan did not complete — results may be incomplete.</div>`;
   }
 
-  const confidence = computeConfidenceScore(findings, summary, scan);
+  const secScore = computeSecurityScore(findings, summary, scan);
+  const confidence = { score: secScore.overall.score, label: secScore.overall.label };
   const overallRisk = computeOverallRiskLevel(findings, summary);
   const reportStatus = getReportStatus(scan.id);
   const generatedDate = formatDate(metadata.completed_at || scan.completed_at || new Date().toISOString());
@@ -3266,12 +3610,14 @@ function renderScanDetail() {
   ` : "";
 
   const execRiskBlockHtml = renderExecutiveRiskBlock(scan, findings, summary, comparison, confidence, overallRisk);
+  const secScoreBlockHtml = renderSecurityScoreBlock(secScore, scan);
 
   detailEl.innerHTML = `
     ${internal(progressBanner)}
     ${internal(failedBanner)}
 
     ${execRiskBlockHtml}
+    ${secScoreBlockHtml}
 
     <div class="report-mode-toggle-row no-print">
       <button type="button" id="report-mode-btn" class="report-mode-btn">

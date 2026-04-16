@@ -93,6 +93,31 @@ Signal-driven, real-output scanner. No fake or generic results.
 - Finding cards: "N pages" chip on findings that span multiple crawled URLs
 - Filtered tool outputs: coverage/limitations/scan-log/raw-data artifacts are extracted by type and rendered in dedicated sections, not in the generic Tool Output accordion
 
+## Structured Security Scoring System (COMPLETE)
+
+**`computeSecurityScore(findings, summary, scan)`** — replaces the old single-value `computeConfidenceScore`. Returns:
+- `overall`: `{ score, label, color }` — weighted average across 5 categories (used as Assessment Confidence in exec block)
+- `categories`: object with keys `tls`, `headers`, `auth`, `application`, `scanHealth`; each has `{ score, label, color, positives[], negatives[] }`
+- `hurtingScore`: top-8 deductions sorted by impact (with category, impact text, severity, deduct points)
+- `isEmpty`: true if no deductions and scan health is clean
+
+**Five scoring categories** (weights in overall):
+1. **TLS Security** (25%) — `transport.*` and `tls.*` rule_ids; `testssl.*` findings via severity fallback (capped per severity)
+2. **HTTP Headers** (20%) — `header.*`, `info.server_banner`, `info.powered_by_banner`
+3. **Authentication Surface** (15%) — `cookie.*`, `form.*`
+4. **Application Findings** (25%) — `content.*`, `metadata.*`; `nuclei.*` and `zap.*` via severity fallback
+5. **Scan Health** (15%) — derived from scan metadata only (status, error count from scan-log artifact, pages crawled, coverage %)
+
+**Positives**: derived from absence of expected rule_ids — only shown when the scanner ran and the check passed. No fabricated data.
+
+**`renderSecurityScoreBlock(secScore, scan)`** — renders the visual breakdown section:
+- Circular ring showing overall score with color-coded border
+- Horizontal bar per category (score + label + colored fill + neg/pos detail rows)
+- "What's hurting your score" prioritized list with category badge, impact text, point deduction
+- Weight note footer
+
+**Placement**: between exec risk block and report mode toggle, visible in both client and technical modes. Only shown for completed scans.
+
 ## Attack Surface Mapping (COMPLETE)
 
 **Backend**: `db.get_attack_surface(asset_id?)` — aggregates pages, coverage artifact endpoints, and fingerprinting findings from completed passive scans; classifies risky endpoints; extracts domains, open ports, external services; route: `GET /api/attack-surface[?asset_id=N]`

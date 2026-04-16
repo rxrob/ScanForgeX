@@ -6941,7 +6941,7 @@ setupRemediationDelegation();
 function hasPermission(perm) {
   if (!state.currentUser) return false;
   const perms = {
-    admin: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","finding.ai","integration.manage","schedule.manage","channel.manage","user.manage","audit.view","report.view","asset.manage","alert.manage","client.manage"],
+    admin: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","finding.ai","integration.manage","schedule.manage","channel.manage","user.manage","audit.view","report.view","asset.manage","alert.manage","client.manage","job.manage"],
     analyst: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","finding.ai","schedule.manage","channel.manage","report.view","asset.manage","alert.manage","audit.view","client.manage"],
     developer: ["scan.view","finding.view","finding.status","finding.comment","finding.ai","report.view","alert.manage","audit.view"],
     viewer: ["scan.view","finding.view","report.view"],
@@ -6971,6 +6971,99 @@ function applyRoleRestrictions() {
   if (canManageClients && !window._clientsTabInit) {
     window._clientsTabInit = true;
     initClientsTab();
+  }
+  const jobsTab = document.querySelector('[data-nav-target="section-jobs"]');
+  const jobsSection = document.getElementById("section-jobs");
+  const canViewJobs = hasPermission("audit.view") || hasPermission("job.manage");
+  if (jobsTab) jobsTab.style.display = canViewJobs ? "" : "none";
+  if (jobsSection) jobsSection.style.display = canViewJobs ? "" : "none";
+  if (canViewJobs && !window._jobsTabInit) {
+    window._jobsTabInit = true;
+    initJobsTab();
+  }
+}
+
+function initJobsTab() {
+  const refreshBtn = document.getElementById("jobs-refresh-btn");
+  const statusSel = document.getElementById("jobs-filter-status");
+  const typeSel = document.getElementById("jobs-filter-type");
+  const tbody = document.getElementById("jobs-list");
+  const summaryEl = document.getElementById("jobs-summary");
+  const badge = document.getElementById("jobs-badge");
+
+  async function load() {
+    const params = new URLSearchParams();
+    if (statusSel.value) params.set("status", statusSel.value);
+    if (typeSel.value) params.set("type", typeSel.value);
+    params.set("limit", "200");
+    let data;
+    try {
+      const r = await fetch(`/api/jobs?${params.toString()}`, { credentials: "same-origin" });
+      data = await r.json();
+      if (!r.ok) throw new Error(data?.error?.message || "Failed to load jobs");
+    } catch (e) {
+      tbody.innerHTML = `<tr><td colspan="8" class="muted">${escapeHtml(e.message)}</td></tr>`;
+      return;
+    }
+    const s = data.summary || {};
+    summaryEl.textContent =
+      `queued ${s.queued||0} · running ${s.running||0} · completed ${s.completed||0} · failed ${s.failed||0} · cancelled ${s.cancelled||0}`;
+    const inflight = (s.queued||0) + (s.running||0);
+    if (badge) {
+      if (inflight > 0) { badge.textContent = String(inflight); badge.style.display = ""; }
+      else badge.style.display = "none";
+    }
+    const canManage = hasPermission("job.manage");
+    const rows = (data.jobs || []).map((j) => {
+      const canCancel = canManage && j.status === "queued";
+      const canRetry = canManage && (j.status === "failed" || j.status === "cancelled");
+      const actions = [];
+      if (canCancel) actions.push(`<button class="btn-sm" data-job-cancel="${j.id}">Cancel</button>`);
+      if (canRetry) actions.push(`<button class="btn-sm" data-job-retry="${j.id}">Retry</button>`);
+      const created = (j.created_at || "").replace("T", " ").slice(0, 19);
+      const runAfter = (j.run_after || "").replace("T", " ").slice(0, 19);
+      const err = j.last_error ? escapeHtml(j.last_error).slice(0, 120) : "";
+      return `<tr>
+        <td>${j.id}</td>
+        <td>${escapeHtml(j.type)}</td>
+        <td><span class="badge badge-${escapeHtml(j.status)}">${escapeHtml(j.status)}</span></td>
+        <td>${j.attempt_count}/${j.max_attempts}</td>
+        <td class="muted" style="font-size:12px">${escapeHtml(created)}</td>
+        <td class="muted" style="font-size:12px">${escapeHtml(runAfter)}</td>
+        <td class="muted" style="font-size:12px;max-width:280px;overflow:hidden;text-overflow:ellipsis" title="${err}">${err}</td>
+        <td>${actions.join(" ")}</td>
+      </tr>`;
+    });
+    tbody.innerHTML = rows.length
+      ? rows.join("")
+      : '<tr><td colspan="8" class="muted">No jobs.</td></tr>';
+  }
+
+  tbody.addEventListener("click", async (ev) => {
+    const cancelId = ev.target?.dataset?.jobCancel;
+    const retryId = ev.target?.dataset?.jobRetry;
+    const id = cancelId || retryId;
+    if (!id) return;
+    const action = cancelId ? "cancel" : "retry";
+    try {
+      const r = await fetch(`/api/jobs/${encodeURIComponent(id)}/${action}`, {
+        method: "POST", credentials: "same-origin",
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data?.error?.message || `${action} failed`);
+    } catch (e) {
+      alert(e.message);
+    }
+    load();
+  });
+
+  refreshBtn?.addEventListener("click", load);
+  statusSel?.addEventListener("change", load);
+  typeSel?.addEventListener("change", load);
+  load();
+  // Light polling so the badge stays current while admin is in the workspace.
+  if (!window._jobsPoll) {
+    window._jobsPoll = setInterval(load, 8000);
   }
 }
 

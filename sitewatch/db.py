@@ -326,6 +326,31 @@ CREATE TABLE IF NOT EXISTS report_shares (
 );
 CREATE INDEX IF NOT EXISTS idx_report_shares_token ON report_shares(token);
 CREATE INDEX IF NOT EXISTS idx_report_shares_scan ON report_shares(scan_id);
+
+-- Generic background job queue (SQLite-backed)
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    priority INTEGER NOT NULL DEFAULT 0,
+    dedupe_key TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    run_after TEXT NOT NULL,
+    locked_at TEXT,
+    locked_by TEXT,
+    last_error TEXT,
+    related_entity_type TEXT,
+    related_entity_id TEXT,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status_run ON jobs(status, run_after, priority);
+CREATE INDEX IF NOT EXISTS idx_jobs_type_status ON jobs(type, status);
+CREATE INDEX IF NOT EXISTS idx_jobs_dedupe ON jobs(dedupe_key) WHERE dedupe_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_jobs_completed ON jobs(completed_at) WHERE completed_at IS NOT NULL;
 """
 
 SEVERITY_ORDER = {
@@ -4349,3 +4374,333 @@ class Database:
                 return False
             cid = row["client_id"]
             return cid is not None and int(cid) == int(client_id)
+
+    # ============================================================
+    # Generic background job queue (SQLite-backed)
+    # ============================================================
+    # Statuses: queued | running | completed | failed | cancelled
+    #
+    # Claim semantics: workers BEGIN IMMEDIATE, SELECT one queued
+    # row whose run_after <= now ordered by (priority DESC, created_at ASC),
+    # UPDATE status='running', locked_by=worker_id, locked_at=now,
+    # COMMIT. SQLite serializes writers so no two workers can claim the
+    # same row.
+
+    def enqueue_job(
+        self,
+        job_type: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        priority: int = 0,
+        max_attempts: int = 3,
+        dedupe_key: str | None = None,
+        run_after: str | None = None,
+        related_entity_type: str | None = None,
+        related_entity_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Insert a new job. If dedupe_key matches an existing
+        queued/running job, returns that job (no duplicate)."""
+        now = utc_now()
+        run_after_val = run_after or now
+        with self._lock, self._connect() as connection:
+            if dedupe_key:
+                existing = connection.execute(
+                    "SELECT * FROM jobs WHERE dedupe_key = ? AND status IN ('queued','running') LIMIT 1",
+                    (dedupe_key,),
+                ).fetchone()
+                if existing:
+                    return self._normalize_job_row(dict(existing))
+            cur = connection.execute(
+                """
+                INSERT INTO jobs (
+                    type, status, payload_json, priority, dedupe_key,
+                    attempt_count, max_attempts, run_after,
+                    related_entity_type, related_entity_id, created_at
+                ) VALUES (?, 'queued', ?, ?, ?, 0, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(job_type),
+                    json.dumps(payload or {}),
+                    int(priority),
+                    dedupe_key,
+                    int(max_attempts),
+                    run_after_val,
+                    related_entity_type,
+                    related_entity_id,
+                    now,
+                ),
+            )
+            connection.commit()
+            row = connection.execute(
+                "SELECT * FROM jobs WHERE id = ?", (cur.lastrowid,),
+            ).fetchone()
+            return self._normalize_job_row(dict(row)) if row else None
+
+    def claim_next_job(self, worker_id: str, job_types: list[str] | None = None) -> dict[str, Any] | None:
+        """Atomically claim the next due job. Returns None if nothing to do."""
+        now = utc_now()
+        type_filter = ""
+        params: list[Any] = [now]
+        if job_types:
+            placeholders = ",".join("?" for _ in job_types)
+            type_filter = f" AND type IN ({placeholders})"
+            params.extend(job_types)
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    f"""
+                    SELECT * FROM jobs
+                    WHERE status = 'queued' AND run_after <= ?{type_filter}
+                    ORDER BY priority DESC, created_at ASC
+                    LIMIT 1
+                    """,
+                    params,
+                ).fetchone()
+                if not row:
+                    connection.execute("COMMIT")
+                    return None
+                job_id = int(row["id"])
+                connection.execute(
+                    """
+                    UPDATE jobs SET status = 'running', locked_by = ?, locked_at = ?,
+                                    started_at = COALESCE(started_at, ?),
+                                    attempt_count = attempt_count + 1
+                    WHERE id = ? AND status = 'queued'
+                    """,
+                    (worker_id, now, now, job_id),
+                )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+            updated = connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            return self._normalize_job_row(dict(updated)) if updated else None
+
+    def complete_job(self, job_id: int, *, worker_id: str | None = None) -> bool:
+        """Mark job completed. If `worker_id` is provided, the update is
+        guarded by `locked_by = worker_id AND status = 'running'` so a stale
+        worker (whose lock was reaped) cannot overwrite a job that another
+        worker has since claimed. Returns True on actual update."""
+        with self._lock, self._connect() as connection:
+            if worker_id is not None:
+                cur = connection.execute(
+                    """
+                    UPDATE jobs SET status = 'completed', completed_at = ?,
+                                    last_error = NULL, locked_by = NULL, locked_at = NULL
+                    WHERE id = ? AND status = 'running' AND locked_by = ?
+                    """,
+                    (utc_now(), int(job_id), worker_id),
+                )
+            else:
+                cur = connection.execute(
+                    """
+                    UPDATE jobs SET status = 'completed', completed_at = ?,
+                                    last_error = NULL, locked_by = NULL, locked_at = NULL
+                    WHERE id = ?
+                    """,
+                    (utc_now(), int(job_id)),
+                )
+            connection.commit()
+            return cur.rowcount > 0
+
+    def fail_job(
+        self,
+        job_id: int,
+        error: str,
+        *,
+        retry_at: str | None = None,
+        worker_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """If retry_at provided AND attempt_count < max_attempts, requeue with backoff.
+        Otherwise mark failed permanently. When `worker_id` is provided the
+        update is guarded by ownership so a stale worker cannot overwrite a
+        re-claimed job. Returns the row only when this caller actually owned
+        it; otherwise returns None."""
+        with self._lock, self._connect() as connection:
+            row = connection.execute("SELECT * FROM jobs WHERE id = ?", (int(job_id),)).fetchone()
+            if not row:
+                return None
+            job = dict(row)
+            if worker_id is not None and (job["status"] != "running" or job["locked_by"] != worker_id):
+                # Lost ownership — silently abandon write.
+                return None
+            attempts = int(job["attempt_count"] or 0)
+            max_a = int(job["max_attempts"] or 1)
+            if retry_at and attempts < max_a:
+                connection.execute(
+                    """
+                    UPDATE jobs SET status = 'queued', run_after = ?,
+                                    last_error = ?, locked_by = NULL, locked_at = NULL
+                    WHERE id = ?
+                    """,
+                    (retry_at, str(error)[:2000], int(job_id)),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE jobs SET status = 'failed', completed_at = ?,
+                                    last_error = ?, locked_by = NULL, locked_at = NULL
+                    WHERE id = ?
+                    """,
+                    (utc_now(), str(error)[:2000], int(job_id)),
+                )
+            connection.commit()
+            updated = connection.execute("SELECT * FROM jobs WHERE id = ?", (int(job_id),)).fetchone()
+            return self._normalize_job_row(dict(updated)) if updated else None
+
+    def cancel_job(self, job_id: int) -> bool:
+        """Cancel a queued job. Running jobs are not interrupted (cooperative)."""
+        with self._lock, self._connect() as connection:
+            cur = connection.execute(
+                "UPDATE jobs SET status = 'cancelled', completed_at = ? WHERE id = ? AND status = 'queued'",
+                (utc_now(), int(job_id)),
+            )
+            connection.commit()
+            return cur.rowcount > 0
+
+    def retry_job(self, job_id: int) -> bool:
+        """Reset a failed/cancelled job back to queued for immediate retry."""
+        now = utc_now()
+        with self._lock, self._connect() as connection:
+            cur = connection.execute(
+                """
+                UPDATE jobs SET status = 'queued', run_after = ?, attempt_count = 0,
+                                last_error = NULL, completed_at = NULL,
+                                locked_by = NULL, locked_at = NULL
+                WHERE id = ? AND status IN ('failed','cancelled')
+                """,
+                (now, int(job_id)),
+            )
+            connection.commit()
+            return cur.rowcount > 0
+
+    def get_job(self, job_id: int) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute("SELECT * FROM jobs WHERE id = ?", (int(job_id),)).fetchone()
+            return self._normalize_job_row(dict(row)) if row else None
+
+    def list_jobs(
+        self,
+        *,
+        status: str | None = None,
+        job_type: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        clauses = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if job_type:
+            clauses.append("type = ?")
+            params.append(job_type)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.extend([int(limit), int(offset)])
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM jobs {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                params,
+            ).fetchall()
+            return [self._normalize_job_row(dict(r)) for r in rows]
+
+    def count_jobs_by_status(self) -> dict[str, int]:
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT status, COUNT(*) AS n FROM jobs GROUP BY status"
+            ).fetchall()
+            out = {"queued": 0, "running": 0, "completed": 0, "failed": 0, "cancelled": 0}
+            for r in rows:
+                out[str(r["status"])] = int(r["n"])
+            return out
+
+    def heartbeat_job(self, job_id: int, worker_id: str) -> bool:
+        """Refresh `locked_at` for a running job to prove the worker is alive.
+        Returns False if the job is no longer claimed by this worker (e.g. it
+        was reaped, cancelled, or marked terminal), so the worker can abort."""
+        now = utc_now()
+        with self._lock, self._connect() as connection:
+            cur = connection.execute(
+                "UPDATE jobs SET locked_at = ? WHERE id = ? AND status = 'running' AND locked_by = ?",
+                (now, int(job_id), worker_id),
+            )
+            connection.commit()
+            return cur.rowcount > 0
+
+    def requeue_running_jobs(self, *, note: str = "process restart") -> int:
+        """Move any jobs left in 'running' state (from a previous process)
+        back to 'queued' so workers in the new process can claim them.
+        Idempotent — safe to call at startup."""
+        with self._lock, self._connect() as connection:
+            cur = connection.execute(
+                """
+                UPDATE jobs SET status = 'queued', locked_by = NULL, locked_at = NULL,
+                                last_error = COALESCE(last_error, '') || ? 
+                WHERE status = 'running'
+                """,
+                (f" [requeued: {note}]",),
+            )
+            connection.commit()
+            return cur.rowcount
+
+    def reap_stuck_jobs(self, *, running_grace_seconds: int = 1800) -> int:
+        """Return jobs in 'running' state whose worker has died (lock older
+        than grace period) back to 'queued' so another worker can pick them up.
+        Called by the queue's watchdog."""
+        from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+        cutoff = (_dt.now(_tz.utc) - _td(seconds=running_grace_seconds)).isoformat()
+        with self._lock, self._connect() as connection:
+            cur = connection.execute(
+                """
+                UPDATE jobs SET status = 'queued', locked_by = NULL, locked_at = NULL,
+                                last_error = COALESCE(last_error, '') || ' [reaped after stuck running]'
+                WHERE status = 'running' AND locked_at IS NOT NULL AND locked_at < ?
+                """,
+                (cutoff,),
+            )
+            connection.commit()
+            return cur.rowcount
+
+    def cleanup_old_jobs(self, *, completed_retention_days: int = 7, failed_retention_days: int = 30) -> int:
+        """Delete old terminal jobs to keep the table tidy."""
+        from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+        completed_cutoff = (_dt.now(_tz.utc) - _td(days=completed_retention_days)).isoformat()
+        failed_cutoff = (_dt.now(_tz.utc) - _td(days=failed_retention_days)).isoformat()
+        with self._lock, self._connect() as connection:
+            c1 = connection.execute(
+                "DELETE FROM jobs WHERE status IN ('completed','cancelled') AND completed_at < ?",
+                (completed_cutoff,),
+            )
+            c2 = connection.execute(
+                "DELETE FROM jobs WHERE status = 'failed' AND completed_at < ?",
+                (failed_cutoff,),
+            )
+            connection.commit()
+            return int(c1.rowcount or 0) + int(c2.rowcount or 0)
+
+    @staticmethod
+    def _normalize_job_row(row: dict[str, Any]) -> dict[str, Any]:
+        try:
+            payload = json.loads(row.get("payload_json") or "{}")
+        except Exception:
+            payload = {}
+        return {
+            "id": int(row["id"]),
+            "type": row["type"],
+            "status": row["status"],
+            "payload": payload,
+            "priority": int(row.get("priority") or 0),
+            "dedupe_key": row.get("dedupe_key"),
+            "attempt_count": int(row.get("attempt_count") or 0),
+            "max_attempts": int(row.get("max_attempts") or 0),
+            "run_after": row.get("run_after"),
+            "locked_by": row.get("locked_by"),
+            "locked_at": row.get("locked_at"),
+            "last_error": row.get("last_error"),
+            "related_entity_type": row.get("related_entity_type"),
+            "related_entity_id": row.get("related_entity_id"),
+            "created_at": row.get("created_at"),
+            "started_at": row.get("started_at"),
+            "completed_at": row.get("completed_at"),
+        }

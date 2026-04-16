@@ -114,6 +114,7 @@ class AppState:
     scan_manager: ScanManager
     verifier: AssetVerificationService
     static_dir: Path
+    job_queue: Any = None
 
 
 class SiteWatchHTTPServer(ThreadingHTTPServer):
@@ -153,6 +154,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
 # Permission for managing client tenants from the internal app.
 ROLE_PERMISSIONS["admin"].add("client.manage")
 ROLE_PERMISSIONS["analyst"].add("client.manage")
+# Mutating background-queue actions (cancel/retry) — admin only by default.
+ROLE_PERMISSIONS["admin"].add("job.manage")
 
 PUBLIC_PATHS = {
     "/api/auth/login", "/api/auth/register", "/api/auth/me",
@@ -341,6 +344,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/clients/") and "/members/" in parsed.path and parsed.path.endswith("/revoke"):
             self._revoke_client_member_route(parsed.path)
+            return
+        if parsed.path.startswith("/api/jobs/") and parsed.path.endswith("/cancel"):
+            self._cancel_job_route(parsed.path)
+            return
+        if parsed.path.startswith("/api/jobs/") and parsed.path.endswith("/retry"):
+            self._retry_job_route(parsed.path)
             return
         if parsed.path.startswith("/api/assets/") and parsed.path.endswith("/assign-client"):
             self._assign_asset_to_client_route(parsed.path)
@@ -564,6 +573,23 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 return
             self._json_response({
                 "members": self.server.state.database.list_client_members(client_id),
+            })
+            return
+        if parsed_url.path == "/api/jobs":
+            if not self._require_permission("audit.view"):
+                return
+            params = parse_qs(parsed_url.query)
+            status_filter = (params.get("status", [""])[0] or "").strip() or None
+            type_filter = (params.get("type", [""])[0] or "").strip() or None
+            limit = min(int(params.get("limit", ["100"])[0] or "100"), 500)
+            offset_val = int(params.get("offset", ["0"])[0] or "0")
+            db = self.server.state.database
+            self._json_response({
+                "jobs": db.list_jobs(
+                    status=status_filter, job_type=type_filter,
+                    limit=limit, offset=offset_val,
+                ),
+                "summary": db.count_jobs_by_status(),
             })
             return
         if parsed_url.path.startswith("/api/assets/"):
@@ -2415,6 +2441,51 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                     metadata={"client_id": client_id})
         self._json_response({"ok": bool(ok)})
 
+    def _cancel_job_route(self, raw_path: str) -> None:
+        user = self._require_permission("job.manage")
+        if not user:
+            return
+        try:
+            job_id = int(raw_path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_job_id", "Invalid job id",
+                             category="validation", phase="request")
+            return
+        ok = self.server.state.database.cancel_job(job_id)
+        if not ok:
+            self._json_error("job_not_cancellable",
+                             "Only queued jobs can be cancelled",
+                             category="validation", phase="request")
+            return
+        self._audit("job.cancel", "job", str(job_id))
+        self._json_response({"ok": True})
+
+    def _retry_job_route(self, raw_path: str) -> None:
+        user = self._require_permission("job.manage")
+        if not user:
+            return
+        try:
+            job_id = int(raw_path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_job_id", "Invalid job id",
+                             category="validation", phase="request")
+            return
+        ok = self.server.state.database.retry_job(job_id)
+        if not ok:
+            self._json_error("job_not_retryable",
+                             "Only failed or cancelled jobs can be retried",
+                             category="validation", phase="request")
+            return
+        self._audit("job.retry", "job", str(job_id))
+        # Wake any idle workers so the requeued job runs immediately.
+        jq = getattr(self.server.state, "job_queue", None)
+        if jq is not None:
+            try:
+                jq._wakeup.set()
+            except Exception:
+                pass
+        self._json_response({"ok": True})
+
     def _assign_asset_to_client_route(self, raw_path: str) -> None:
         user = self._require_permission("client.manage")
         if not user:
@@ -3209,6 +3280,8 @@ def create_server(
     database: Database,
     scan_manager: ScanManager,
     base_dir: Path,
+    *,
+    job_queue: Any = None,
 ) -> SiteWatchHTTPServer:
     state = AppState(
         config=config,
@@ -3216,5 +3289,6 @@ def create_server(
         scan_manager=scan_manager,
         verifier=AssetVerificationService(config),
         static_dir=(base_dir / "static").resolve(),
+        job_queue=job_queue,
     )
     return SiteWatchHTTPServer((config.host, config.port), state)

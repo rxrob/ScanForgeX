@@ -34,22 +34,33 @@ class ScanManager:
         config: AppConfig,
         database: Database,
         scanner_registry: ScannerRegistry | None = None,
+        *,
+        start_inline_workers: bool = True,
     ) -> None:
         self.config = config
         self.database = database
         self.scanner_registry = scanner_registry or ScannerRegistry(config)
         self.logger = logging.getLogger("sitewatch.scan_manager")
+        # Legacy in-process queue, used only when no JobQueue is wired in.
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self._stop_event = threading.Event()
         self._submission_lock = threading.Lock()
-        self._workers = [
-            threading.Thread(
-                target=self._worker_loop,
-                name=f"sitewatch-scan-worker-{index + 1}",
-                daemon=True,
-            )
-            for index in range(max(1, self.config.queue.max_concurrent_scans))
-        ]
+        # JobQueue is injected post-construction by app bootstrap so scans
+        # can be persisted in the `jobs` table and survive restarts.
+        self.job_queue = None  # type: ignore[assignment]
+        self._inline_workers_started = bool(start_inline_workers)
+        self._workers = []
+        if start_inline_workers:
+            self._workers = [
+                threading.Thread(
+                    target=self._worker_loop,
+                    name=f"sitewatch-scan-worker-{index + 1}",
+                    daemon=True,
+                )
+                for index in range(max(1, self.config.queue.max_concurrent_scans))
+            ]
+            for worker in self._workers:
+                worker.start()
         self._watchdog_thread = threading.Thread(
             target=self._watchdog_loop,
             name="sitewatch-scan-watchdog",
@@ -60,11 +71,14 @@ class ScanManager:
             name="sitewatch-scheduler",
             daemon=True,
         )
-        for worker in self._workers:
-            worker.start()
         self._watchdog_thread.start()
         self._scheduler_thread.start()
         self.log_scanner_statuses()
+
+    def set_job_queue(self, job_queue: Any) -> None:
+        """Wire the persistent JobQueue. Once set, scan submissions are
+        enqueued into the `jobs` table instead of the legacy in-memory queue."""
+        self.job_queue = job_queue
 
     def list_scanners(self) -> list[dict[str, Any]]:
         return [asdict(item) for item in self.scanner_registry.list_infos()]
@@ -316,15 +330,23 @@ class ScanManager:
             asset.get("base_url"),
             max_runtime_seconds,
         )
-        self._queue.put(
-            {
-                "scan_id": scan_id,
-                "asset": asset,
-                "scanner_id": scanner_id,
-                "mode": mode,
-                "max_runtime_seconds": max_runtime_seconds,
-            }
-        )
+        payload = {
+            "scan_id": scan_id,
+            "asset": asset,
+            "scanner_id": scanner_id,
+            "mode": mode,
+            "max_runtime_seconds": max_runtime_seconds,
+        }
+        if self.job_queue is not None:
+            self.job_queue.enqueue(
+                "scan",
+                payload,
+                dedupe_key=f"scan:{scan_id}",
+                related_entity_type="scan",
+                related_entity_id=str(scan_id),
+            )
+        else:
+            self._queue.put(payload)
 
     def import_findings(
         self,
@@ -380,7 +402,21 @@ class ScanManager:
             if job.get("shutdown"):
                 self._queue.task_done()
                 return
+            try:
+                self.execute_scan_payload(job)
+            finally:
+                self._queue.task_done()
 
+    def execute_scan_payload(self, job: dict[str, Any]) -> None:
+        """Run a scan job described by `job` synchronously on the calling
+        thread. Used by both the legacy in-process worker loop and the
+        persistent JobQueue handler. Validation/gating failures are recorded
+        on the scan row but are NOT re-raised, since they are already
+        terminal for the scan and should not trigger generic-job retries."""
+        if False:
+            # placeholder to align with original indentation
+            pass
+        if True:
             scan_id = int(job["scan_id"])
             asset = self.database.get_asset(int(job["asset"]["id"])) or job["asset"]
             scanner_id = str(job["scanner_id"])
@@ -400,8 +436,7 @@ class ScanManager:
                         phase="execution",
                     ),
                 )
-                self._queue.task_done()
-                continue
+                return
             if mode not in scanner.supported_modes():
                 self.logger.error(
                     "scan failed id=%s scanner=%s mode=%s reason=unsupported_mode",
@@ -420,8 +455,7 @@ class ScanManager:
                         phase="execution",
                     ),
                 )
-                self._queue.task_done()
-                continue
+                return
             if not self.config.is_host_allowed(asset.get("host")):
                 self.logger.error(
                     "scan failed id=%s scanner=%s mode=%s reason=host_not_allowlisted",
@@ -440,8 +474,7 @@ class ScanManager:
                         phase="execution",
                     ),
                 )
-                self._queue.task_done()
-                continue
+                return
             asset_scope_error = self.validate_asset_scope(asset, scanner_id, mode)
             if asset_scope_error:
                 self.logger.error(
@@ -462,8 +495,7 @@ class ScanManager:
                         phase="execution",
                     ),
                 )
-                self._queue.task_done()
-                continue
+                return
 
             if scanner_id == "nuclei":
                 asset = self._enrich_asset_with_endpoints(asset)
@@ -535,8 +567,6 @@ class ScanManager:
                     self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))
                 except Exception:
                     self.logger.warning("scan failure alert creation failed", exc_info=True)
-            finally:
-                self._queue.task_done()
 
     def _persist_result(self, scan_id: int, asset_id: int, result: ScanResult) -> None:
         normalized = normalize_scan_result(
@@ -782,6 +812,12 @@ class ScanManager:
     def _watchdog_loop(self) -> None:
         interval = max(1, self.config.queue.watchdog_interval_seconds)
         while not self._stop_event.wait(interval):
+            # When the persistent JobQueue is authoritative, scan lifecycle is
+            # driven by job state — running this watchdog would race the queue
+            # and mark scans failed while their jobs are still legitimately
+            # queued or running.
+            if self.job_queue is not None:
+                continue
             expired = self.database.expire_stale_scans(
                 queued_ttl_seconds=self.config.queue.queued_scan_ttl_seconds,
                 running_grace_seconds=self.config.queue.running_scan_grace_seconds,

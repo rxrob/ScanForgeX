@@ -39,6 +39,7 @@
       <a class="workspace-tab" href="#section-integrations" data-nav-target="section-integrations">Integrations</a>
       <a class="workspace-tab" href="#section-team" data-nav-target="section-team">Team</a>
       <a class="workspace-tab" href="#section-clients" data-nav-target="section-clients">Clients</a>
+      <a class="workspace-tab" href="#section-jobs" data-nav-target="section-jobs">Jobs <span id="jobs-badge" class="nav-alert-badge" style="display:none"></span></a>
       <span id="user-nav-info" class="user-nav-info"></span>
     </nav>
 
@@ -555,6 +556,47 @@
             <select id="client-assign-asset-select" class="scan-select" style="max-width:320px"></select>
             <button class="btn-sm" id="client-assign-asset-btn">Assign</button>
           </div>
+        </div>
+      </section>
+
+      <section class="card" id="section-jobs" style="display:none">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Background jobs</p>
+            <h2>Job queue</h2>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <span id="jobs-summary" class="muted" style="font-size:13px"></span>
+            <button class="btn-sm" id="jobs-refresh-btn">Refresh</button>
+          </div>
+        </header>
+        <div class="filter-row" style="gap:8px;margin-bottom:12px">
+          <select id="jobs-filter-status" class="scan-select" style="max-width:180px">
+            <option value="">All statuses</option>
+            <option value="queued">Queued</option>
+            <option value="running">Running</option>
+            <option value="completed">Completed</option>
+            <option value="failed">Failed</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+          <select id="jobs-filter-type" class="scan-select" style="max-width:180px">
+            <option value="">All types</option>
+            <option value="scan">scan</option>
+            <option value="alert_delivery">alert_delivery</option>
+            <option value="pdf_export">pdf_export</option>
+            <option value="ticket_sync">ticket_sync</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th><th>Type</th><th>Status</th><th>Attempts</th>
+                <th>Created</th><th>Run after</th><th>Last error</th><th></th>
+              </tr>
+            </thead>
+            <tbody id="jobs-list"></tbody>
+          </table>
         </div>
       </section>
 

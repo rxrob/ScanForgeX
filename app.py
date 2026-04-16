@@ -4,9 +4,16 @@ from pathlib import Path
 
 from sitewatch.config import load_config
 from sitewatch.db import Database
+from sitewatch.job_queue import JobQueue
 from sitewatch.logging_setup import configure_logging
 from sitewatch.scan_manager import ScanManager
 from sitewatch.server import create_server
+
+
+def _scan_job_handler(scan_manager: ScanManager):
+    def handler(job, _db):
+        scan_manager.execute_scan_payload(job["payload"])
+    return handler
 
 
 def main() -> None:
@@ -14,10 +21,26 @@ def main() -> None:
     config = load_config(base_dir)
     configure_logging(config.log_path)
     database = Database(config.database_path)
-    recovered = database.fail_incomplete_scans("Scan interrupted because SiteWatch restarted.")
+    # With the persistent JobQueue, scans interrupted by a restart are
+    # recovered by requeueing their jobs — not by failing the scan rows.
+    # We still re-queue any 'running' jobs left over from the previous
+    # process so workers in the new process can pick them up.
+    recovered = database.requeue_running_jobs(note="process restart")
     admin = database.seed_admin_user()
-    scan_manager = ScanManager(config, database)
-    server = create_server(config, database, scan_manager, base_dir)
+
+    # Persistent job queue. The legacy in-memory scan workers are disabled —
+    # all scan jobs flow through the SQLite-backed `jobs` table so they survive
+    # restarts and can be observed/retried from the UI.
+    scan_manager = ScanManager(config, database, start_inline_workers=False)
+    job_queue = JobQueue(
+        database,
+        num_workers=max(1, config.queue.max_concurrent_scans),
+    )
+    job_queue.register("scan", _scan_job_handler(scan_manager))
+    scan_manager.set_job_queue(job_queue)
+    job_queue.start()
+
+    server = create_server(config, database, scan_manager, base_dir, job_queue=job_queue)
 
     print(
         f"{config.app_name} listening on http://{config.host}:{config.port} "
@@ -26,12 +49,13 @@ def main() -> None:
     if admin:
         print(f"Admin user: {admin['email']} (role: {admin['role']})")
     if recovered:
-        print(f"Recovered {recovered} interrupted scan(s).")
+        print(f"Requeued {recovered} interrupted job(s) from prior process.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        job_queue.stop()
         scan_manager.shutdown()
         server.server_close()
 

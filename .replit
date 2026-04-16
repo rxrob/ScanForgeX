@@ -5,6 +5,7 @@ packages = ["freetype", "gitFull", "glibcLocales", "playwright-driver"]
 
 [agent]
 expertMode = true
+integrations = ["python_openai_ai_integrations:1.0.0"]
 
 [workflows]
 runButton = "Project"

@@ -287,3 +287,18 @@ No changes to the share link system — `#report:scanId` still works unchanged.
 - **Nuclei** binary at `tools/nuclei/nuclei` (v3.3.7); templates at `/home/runner/nuclei-templates` symlinked to `.sitewatch-runtime/nuclei/home/nuclei-templates`. Scan manager enriches Nuclei scans with discovered page URLs from prior passive scans (scope-validated: only in-scope http/https URLs matching the asset's root host are passed). Frontend tags findings as Active (nuclei/zap) or Passive (builtin-passive) with color-coded badges.
 - `testssl.sh` is available at `tools/testssl.sh/testssl.sh`
 - A SQL syntax bug in `db.py:list_assets` (missing `(` on first subquery) was fixed during initial setup
+
+## AI Remediation Guidance (added 2026-04-16)
+
+- **Service**: `sitewatch/ai_service.py` — `generate_remediation_suggestion(finding)` uses Replit AI Integrations (OpenAI-compatible, model `gpt-5`). Sanitizes inputs (caps length, strips control chars) and outputs to mitigate prompt injection. Returns structured JSON: `what_this_means`, `how_to_fix`, `example`. Never raises; surfaces failures via `ok=False`.
+- **DB columns** (on `findings`): `ai_suggestion` (JSON text), `ai_generated_at`, `ai_edited` (bool), `ai_model`, `ai_updated_by`. Migrations via `_ensure_column`.
+- **DB method**: `Database.set_finding_ai_suggestion(finding_id, suggestion_json, model, actor, edited, force)` — returns `"manual_lock"` if `ai_edited=True` and `force=False`.
+- **Permission**: `finding.ai` (admin, analyst, developer). Mirrored in frontend `hasPermission()`.
+- **Routes**:
+  - `POST /api/findings/:id/ai-suggest` — generate + persist (set `ai_edited=False`). Body: `{"force": true}` to overwrite a manually edited entry. 409 on `manual_lock`, 503 if AI not configured, 502 if AI call fails.
+  - `PUT /api/findings/:id/ai-suggest` — save manual edit. Body: `{"suggestion": {what_this_means, how_to_fix, example}}`. Sets `ai_edited=True`. Server gained a `do_PUT` dispatcher (previously only GET/POST).
+- **GET findings** automatically include all `ai_*` fields via `_normalize_finding_row`.
+- **Frontend**: `renderAiSuggestion()` adds a purple-bordered block under each finding card with "Recommended Fix (AI-assisted)", inline edit textareas, Edited badge, model + timestamp metadata. Handlers `handleAiGenerate / openAiEditor / handleAiSave` are wired through the existing `setupRemediationDelegation()` event delegation.
+- **PDF**: `pdf_report.py` Detailed Findings section emits "Recommended Fix (AI-assisted)" with `What this means / How to fix / Example` rows when `ai_suggestion` present.
+- **Audit**: `finding.ai_generate` and `finding.ai_edit` actions logged with actor + model.
+- **Env**: `AI_INTEGRATIONS_OPENAI_BASE_URL`, `AI_INTEGRATIONS_OPENAI_API_KEY` (auto-set by Replit AI Integrations; no user-provided key needed; billed to Replit credits).

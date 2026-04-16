@@ -345,6 +345,11 @@ class Database:
             self._ensure_column(connection, "findings", "ticket_status_cached", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "ticket_last_synced_at", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "assignee_user_id", "INTEGER")
+            self._ensure_column(connection, "findings", "ai_suggestion", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "ai_generated_at", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "ai_edited", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(connection, "findings", "ai_model", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "ai_updated_by", "TEXT NOT NULL DEFAULT ''")
             connection.execute("UPDATE assets SET root_hostname = host WHERE root_hostname = ''")
             connection.execute("UPDATE assets SET allow_subdomains = 0 WHERE allow_subdomains IS NULL")
             connection.execute("UPDATE assets SET asset_type = 'website' WHERE asset_type = ''")
@@ -1411,6 +1416,43 @@ class Database:
                 "text": text.strip(),
                 "created_at": now,
             }
+
+    def set_finding_ai_suggestion(
+        self,
+        finding_id: int,
+        suggestion_json: str,
+        model: str,
+        actor: str,
+        edited: bool,
+        force: bool = False,
+    ) -> dict[str, Any] | str | None:
+        """Persist an AI suggestion. Returns the updated finding or:
+            - None if the finding does not exist,
+            - "manual_lock" if ai_edited=True and force=False (refuse to overwrite).
+        """
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            if not row:
+                return None
+            current_edited = bool(row["ai_edited"]) if "ai_edited" in row.keys() else False
+            if current_edited and not edited and not force:
+                return "manual_lock"
+            now = utc_now()
+            conn.execute(
+                """
+                UPDATE findings
+                SET ai_suggestion = ?,
+                    ai_generated_at = ?,
+                    ai_edited = ?,
+                    ai_model = ?,
+                    ai_updated_by = ?
+                WHERE id = ?
+                """,
+                (suggestion_json, now, 1 if edited else 0, model, actor, finding_id),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            return self._normalize_finding_row(updated)
 
     def get_finding_history(self, finding_id: int) -> dict[str, Any]:
         with self._connect() as conn:
@@ -2647,6 +2689,11 @@ class Database:
         result["ticket_status_cached"] = result.get("ticket_status_cached") or ""
         result["ticket_last_synced_at"] = result.get("ticket_last_synced_at") or ""
         result["assignee_user_id"] = result.get("assignee_user_id") or None
+        result["ai_suggestion"] = result.get("ai_suggestion") or ""
+        result["ai_generated_at"] = result.get("ai_generated_at") or ""
+        result["ai_edited"] = bool(result.get("ai_edited") or 0)
+        result["ai_model"] = result.get("ai_model") or ""
+        result["ai_updated_by"] = result.get("ai_updated_by") or ""
         stale_info = Database._compute_stale(result)
         result["is_stale"] = stale_info["is_stale"]
         result["stale_days"] = stale_info["stale_days"]

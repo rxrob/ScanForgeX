@@ -2195,11 +2195,84 @@ function renderFindingCards(findings, emptyText) {
             <p class="finding-field-text">${escapeHtml(finding.recommendation || "No recommendation recorded.")}</p>
           </div>
           ${renderHowToFix(finding)}
+          ${renderAiSuggestion(finding)}
           ${renderRemediationControls(finding)}
         </div>
       </article>
     `; })
     .join("");
+}
+
+function parseAiSuggestion(raw) {
+  if (!raw) return null;
+  try {
+    const data = JSON.parse(raw);
+    if (data && typeof data === "object") {
+      return {
+        what_this_means: String(data.what_this_means || ""),
+        how_to_fix: String(data.how_to_fix || ""),
+        example: String(data.example || ""),
+      };
+    }
+  } catch (_) {
+    return { what_this_means: "", how_to_fix: String(raw), example: "" };
+  }
+  return null;
+}
+
+function renderAiSuggestion(finding) {
+  if (!hasPermission("finding.ai") && !finding.ai_suggestion) return "";
+  const sug = parseAiSuggestion(finding.ai_suggestion);
+  const editedBadge = finding.ai_edited
+    ? `<span class="badge badge-ai-edited" title="Manually edited by ${escapeHtml(finding.ai_updated_by || "user")}">Edited</span>`
+    : "";
+  const generatedAt = finding.ai_generated_at
+    ? `<span class="ai-meta">Updated ${escapeHtml(finding.ai_generated_at)}${finding.ai_model ? " · " + escapeHtml(finding.ai_model) : ""}</span>`
+    : "";
+  const canGenerate = hasPermission("finding.ai");
+  const generateLabel = sug ? "Regenerate" : "AI Suggest Fix";
+  const actions = canGenerate
+    ? `<div class="ai-actions">
+         <button type="button" class="btn-sm btn-ai-generate js-ai-generate" data-finding-id="${finding.id}">${generateLabel}</button>
+         ${sug ? `<button type="button" class="btn-sm js-ai-edit" data-finding-id="${finding.id}">Edit</button>` : ""}
+       </div>`
+    : "";
+  if (!sug) {
+    return `
+      <div class="finding-field finding-ai-block" data-ai-finding-id="${finding.id}">
+        <div class="ai-header">
+          <span class="finding-field-label">Recommended Fix (AI-assisted)</span>
+          ${actions}
+        </div>
+        <p class="finding-field-text muted ai-empty">No AI suggestion yet${canGenerate ? ". Click \"AI Suggest Fix\" to generate one." : "."}</p>
+      </div>`;
+  }
+  const exampleBlock = sug.example
+    ? `<div class="ai-subfield">
+         <span class="ai-sublabel">Example</span>
+         <pre class="ai-example">${escapeHtml(sug.example)}</pre>
+       </div>`
+    : "";
+  return `
+    <div class="finding-field finding-ai-block" data-ai-finding-id="${finding.id}">
+      <div class="ai-header">
+        <span class="finding-field-label">Recommended Fix (AI-assisted)</span>
+        ${editedBadge}
+        ${generatedAt}
+        ${actions}
+      </div>
+      <div class="ai-view">
+        <div class="ai-subfield">
+          <span class="ai-sublabel">What this means</span>
+          <p class="ai-text">${escapeHtml(sug.what_this_means || "—")}</p>
+        </div>
+        <div class="ai-subfield">
+          <span class="ai-sublabel">How to fix it</span>
+          <p class="ai-text ai-text-pre">${escapeHtml(sug.how_to_fix || "—")}</p>
+        </div>
+        ${exampleBlock}
+      </div>
+    </div>`;
 }
 
 function remediationStatusBadge(status) {
@@ -6600,9 +6673,118 @@ function setupRemediationDelegation() {
       if (histBtn) {
         e.stopPropagation();
         showFindingHistoryDrawer(histBtn.dataset.findingId);
+        return;
+      }
+      const aiGen = e.target.closest(".js-ai-generate");
+      if (aiGen) {
+        e.stopPropagation();
+        handleAiGenerate(aiGen);
+        return;
+      }
+      const aiEdit = e.target.closest(".js-ai-edit");
+      if (aiEdit) {
+        e.stopPropagation();
+        openAiEditor(aiEdit.dataset.findingId);
+        return;
+      }
+      const aiSave = e.target.closest(".js-ai-save");
+      if (aiSave) {
+        e.stopPropagation();
+        handleAiSave(aiSave.dataset.findingId);
+        return;
+      }
+      const aiCancel = e.target.closest(".js-ai-cancel");
+      if (aiCancel) {
+        e.stopPropagation();
+        if (state.scanDetail) loadScanDetail(state.scanDetail.id);
       }
     });
   });
+}
+
+async function handleAiGenerate(btn) {
+  const fid = btn.dataset.findingId;
+  const block = btn.closest(".finding-ai-block");
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Generating…";
+  if (block) {
+    const empty = block.querySelector(".ai-empty");
+    if (empty) empty.textContent = "Generating with AI… this can take a few seconds.";
+  }
+  try {
+    let result;
+    try {
+      result = await api(`/api/findings/${fid}/ai-suggest`, {method: "POST"});
+    } catch (err) {
+      if (err.message && err.message.toLowerCase().includes("manual_lock")) {
+        if (!confirm("This finding has manually edited AI guidance. Overwrite with a fresh AI suggestion?")) {
+          throw new Error("Cancelled.");
+        }
+        result = await api(`/api/findings/${fid}/ai-suggest`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({force: true}),
+        });
+      } else {
+        throw err;
+      }
+    }
+    flash("AI suggestion generated.");
+    if (state.scanDetail) loadScanDetail(state.scanDetail.id);
+    return result;
+  } catch (err) {
+    flash(err.message || "AI generation failed.", true);
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+}
+
+function openAiEditor(fid) {
+  const block = document.querySelector(`.finding-ai-block[data-ai-finding-id="${fid}"]`);
+  if (!block) return;
+  const view = block.querySelector(".ai-view");
+  if (!view) return;
+  const sug = {
+    what_this_means: view.querySelector(".ai-subfield:nth-child(1) .ai-text")?.textContent || "",
+    how_to_fix: view.querySelector(".ai-subfield:nth-child(2) .ai-text")?.textContent || "",
+    example: view.querySelector(".ai-example")?.textContent || "",
+  };
+  view.innerHTML = `
+    <div class="ai-edit-form">
+      <label class="ai-sublabel">What this means</label>
+      <textarea class="ai-textarea js-ai-field" data-field="what_this_means" rows="3">${escapeHtml(sug.what_this_means)}</textarea>
+      <label class="ai-sublabel">How to fix it</label>
+      <textarea class="ai-textarea js-ai-field" data-field="how_to_fix" rows="6">${escapeHtml(sug.how_to_fix)}</textarea>
+      <label class="ai-sublabel">Example (optional)</label>
+      <textarea class="ai-textarea js-ai-field ai-textarea-mono" data-field="example" rows="4">${escapeHtml(sug.example)}</textarea>
+      <div class="ai-edit-actions">
+        <button type="button" class="btn-sm btn-primary js-ai-save" data-finding-id="${fid}">Save</button>
+        <button type="button" class="btn-sm js-ai-cancel" data-finding-id="${fid}">Cancel</button>
+      </div>
+    </div>`;
+}
+
+async function handleAiSave(fid) {
+  const block = document.querySelector(`.finding-ai-block[data-ai-finding-id="${fid}"]`);
+  if (!block) return;
+  const fields = {};
+  block.querySelectorAll(".js-ai-field").forEach((t) => { fields[t.dataset.field] = t.value; });
+  if (!fields.what_this_means.trim() && !fields.how_to_fix.trim() && !fields.example.trim()) {
+    flash("Suggestion cannot be empty.", true);
+    return;
+  }
+  try {
+    await api(`/api/findings/${fid}/ai-suggest`, {
+      method: "PUT",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({suggestion: fields}),
+    });
+    flash("AI suggestion saved.");
+    if (state.scanDetail) loadScanDetail(state.scanDetail.id);
+  } catch (err) {
+    flash(err.message || "Save failed.", true);
+  }
 }
 
 setupNavObserver();
@@ -6612,9 +6794,9 @@ setupRemediationDelegation();
 function hasPermission(perm) {
   if (!state.currentUser) return false;
   const perms = {
-    admin: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","integration.manage","schedule.manage","channel.manage","user.manage","audit.view","report.view","asset.manage","alert.manage"],
-    analyst: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","schedule.manage","channel.manage","report.view","asset.manage","alert.manage","audit.view"],
-    developer: ["scan.view","finding.view","finding.status","finding.comment","report.view","alert.manage","audit.view"],
+    admin: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","finding.ai","integration.manage","schedule.manage","channel.manage","user.manage","audit.view","report.view","asset.manage","alert.manage"],
+    analyst: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","finding.ai","schedule.manage","channel.manage","report.view","asset.manage","alert.manage","audit.view"],
+    developer: ["scan.view","finding.view","finding.status","finding.comment","finding.ai","report.view","alert.manage","audit.view"],
     viewer: ["scan.view","finding.view","report.view"],
   };
   const role = state.currentUser.role || "viewer";

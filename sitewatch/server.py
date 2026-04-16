@@ -16,6 +16,7 @@ _EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
 def _is_valid_email(email: str) -> bool:
     return bool(_EMAIL_RE.match(email.strip())) and len(email) < 255
 
+from sitewatch import ai_service
 from sitewatch.api_contract import error_payload, response_status_for_error, with_contract_version
 from sitewatch.assets import (
     default_base_url_for_host,
@@ -52,18 +53,20 @@ class SiteWatchHTTPServer(ThreadingHTTPServer):
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "admin": {
         "scan.create", "scan.view", "finding.view", "finding.status", "finding.assign",
-        "finding.comment", "finding.ticket", "finding.verify", "integration.manage",
+        "finding.comment", "finding.ticket", "finding.verify", "finding.ai",
+        "integration.manage",
         "schedule.manage", "channel.manage", "user.manage", "audit.view", "report.view",
         "asset.manage", "alert.manage",
     },
     "analyst": {
         "scan.create", "scan.view", "finding.view", "finding.status", "finding.assign",
-        "finding.comment", "finding.ticket", "finding.verify", "schedule.manage",
+        "finding.comment", "finding.ticket", "finding.verify", "finding.ai",
+        "schedule.manage",
         "channel.manage", "report.view", "asset.manage", "alert.manage", "audit.view",
     },
     "developer": {
-        "scan.view", "finding.view", "finding.status", "finding.comment", "report.view",
-        "alert.manage", "audit.view",
+        "scan.view", "finding.view", "finding.status", "finding.comment", "finding.ai",
+        "report.view", "alert.manage", "audit.view",
     },
     "viewer": {
         "scan.view", "finding.view", "report.view",
@@ -145,6 +148,17 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         self._serve_static(parsed.path)
 
+    def do_PUT(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        self._current_user = self._extract_session_user()
+        if not self._current_user:
+            self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
+            return
+        if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/ai-suggest"):
+            self._save_finding_ai_suggestion(parsed.path)
+            return
+        self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         self._current_user = self._extract_session_user()
@@ -217,6 +231,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/ticket-refresh"):
             self._refresh_finding_ticket(parsed.path)
+            return
+        if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/ai-suggest"):
+            self._generate_finding_ai_suggestion(parsed.path)
             return
         if parsed.path == "/api/integrations":
             self._save_integration()
@@ -1469,6 +1486,129 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
         updated = self.server.state.database.update_ticket_status(finding_id, ticket_status)
         self._json_response({"ok": True, "finding": updated, "ticket_status": ticket_status})
+
+    def _generate_finding_ai_suggestion(self, path: str) -> None:
+        if not self._require_permission("finding.ai"):
+            return
+        try:
+            finding_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        if not isinstance(body, dict):
+            self._json_error("invalid_body", "Request body must be a JSON object", category="validation", phase="request")
+            return
+        force = bool(body.get("force", False))
+        finding = self.server.state.database.get_finding_by_id(finding_id)
+        if not finding:
+            self._json_error("not_found", "Finding not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        if not ai_service.is_configured():
+            self._json_error(
+                "ai_not_configured",
+                "AI integration is not configured on this server.",
+                category="integration", phase="request",
+                status=HTTPStatus.SERVICE_UNAVAILABLE,
+            )
+            return
+        if bool(finding.get("ai_edited")) and not force:
+            self._json_error(
+                "manual_lock",
+                "This finding has manually edited AI guidance. Pass force=true to overwrite.",
+                category="validation", phase="request", status=HTTPStatus.CONFLICT,
+            )
+            return
+        result = ai_service.generate_remediation_suggestion(finding)
+        if not result.get("ok"):
+            self._json_error(
+                "ai_failed",
+                result.get("error") or "AI generation failed",
+                category="integration", phase="request",
+                status=HTTPStatus.BAD_GATEWAY,
+            )
+            return
+        actor = self._actor_name() or "local-operator"
+        suggestion_json = ai_service.format_suggestion_for_storage(result["suggestion"])
+        updated = self.server.state.database.set_finding_ai_suggestion(
+            finding_id,
+            suggestion_json=suggestion_json,
+            model=result.get("model", ""),
+            actor=actor,
+            edited=False,
+            force=force,
+        )
+        if updated == "manual_lock":
+            self._json_error(
+                "manual_lock",
+                "This finding has manually edited AI guidance. Pass force=true to overwrite.",
+                category="validation", phase="request", status=HTTPStatus.CONFLICT,
+            )
+            return
+        if not updated:
+            self._json_error("not_found", "Finding not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        self._audit("finding.ai_generate", "finding", str(finding_id), {"model": result.get("model", ""), "force": force})
+        self._json_response({
+            "ok": True,
+            "finding": updated,
+            "suggestion": result["suggestion"],
+            "model": result.get("model", ""),
+        })
+
+    def _save_finding_ai_suggestion(self, path: str) -> None:
+        if not self._require_permission("finding.ai"):
+            return
+        try:
+            finding_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
+            return
+        try:
+            body = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        if not body:
+            self._json_error("missing_body", "Request body is required", category="validation", phase="request")
+            return
+        if not isinstance(body, dict):
+            self._json_error("invalid_body", "Request body must be a JSON object", category="validation", phase="request")
+            return
+        finding = self.server.state.database.get_finding_by_id(finding_id)
+        if not finding:
+            self._json_error("not_found", "Finding not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        # Accept either {suggestion: {...}} or top-level fields.
+        sug_in = body.get("suggestion") if isinstance(body.get("suggestion"), dict) else body
+        suggestion = {
+            "what_this_means": str(sug_in.get("what_this_means", "")),
+            "how_to_fix": str(sug_in.get("how_to_fix", "")),
+            "example": str(sug_in.get("example", "")),
+        }
+        if not (suggestion["what_this_means"].strip() or suggestion["how_to_fix"].strip() or suggestion["example"].strip()):
+            self._json_error("empty_suggestion", "Suggestion cannot be empty", category="validation", phase="request")
+            return
+        actor = self._actor_name() or "local-operator"
+        suggestion_json = ai_service.format_suggestion_for_storage(suggestion)
+        existing_model = finding.get("ai_model", "") or ""
+        updated = self.server.state.database.set_finding_ai_suggestion(
+            finding_id,
+            suggestion_json=suggestion_json,
+            model=existing_model,
+            actor=actor,
+            edited=True,
+            force=True,
+        )
+        if not updated or updated == "manual_lock":
+            self._json_error("not_found", "Finding not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        self._audit("finding.ai_edit", "finding", str(finding_id), {})
+        self._json_response({"ok": True, "finding": updated})
 
     def _save_integration(self) -> None:
         if not self._require_permission("integration.manage"):

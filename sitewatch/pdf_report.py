@@ -920,6 +920,45 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
                         "",
                     ])
 
+                # AI-assisted remediation block (if present on the finding).
+                ai_raw = f.get("ai_suggestion") or ""
+                if ai_raw:
+                    try:
+                        import json as _json
+                        ai_data = _json.loads(ai_raw)
+                    except Exception:
+                        ai_data = {"how_to_fix": ai_raw}
+                    if isinstance(ai_data, dict):
+                        ai_label = "Recommended Fix (AI-assisted)"
+                        if f.get("ai_edited"):
+                            ai_label += " — edited"
+                        ai_what = str(ai_data.get("what_this_means") or "")[:600]
+                        ai_how = str(ai_data.get("how_to_fix") or "")[:1200]
+                        ai_ex = str(ai_data.get("example") or "")[:800]
+                        if ai_what or ai_how or ai_ex:
+                            finding_rows.append([
+                                Paragraph(f'<b>{_esc(ai_label)}</b>', sty["body_sm"]),
+                                "",
+                            ])
+                            if ai_what:
+                                finding_rows.append([
+                                    Paragraph(f'<i>What this means:</i> {_esc(ai_what)}', sty["body_sm"]),
+                                    "",
+                                ])
+                            if ai_how:
+                                finding_rows.append([
+                                    Paragraph(f'<i>How to fix:</i> {_esc(ai_how)}', sty["body_sm"]),
+                                    "",
+                                ])
+                            if ai_ex:
+                                finding_rows.append([
+                                    Paragraph(
+                                        f'<i>Example:</i> <font face="Courier" size="7.5">{_esc(ai_ex)}</font>',
+                                        sty["body_sm"],
+                                    ),
+                                    "",
+                                ])
+
                 comp_line = _compliance_line(rule_id)
                 if comp_line:
                     finding_rows.append([

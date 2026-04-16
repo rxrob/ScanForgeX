@@ -5604,6 +5604,24 @@ article.scan.scan-priority-high {
   border-left: 3px solid var(--blue, #2563eb);
 }
 
+.badge-scan-active {
+  background: #7c3aed;
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.badge-scan-passive {
+  background: #0891b2;
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 #section-alerts .empty-state,
 #section-schedules .empty-state {
   text-align: center;

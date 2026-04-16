@@ -43,7 +43,7 @@
     }
   },
   "scanner_tools": {
-    "nuclei_path": "nuclei",
+    "nuclei_path": "tools/nuclei/nuclei",
     "testssl_path": "tools/testssl.sh/testssl.sh",
     "nuclei_timeout_seconds": 300,
     "nuclei_full_timeout_seconds": 480,
@@ -56,7 +56,20 @@
       "ssl/tls-version.yaml",
       "ssl/weak-cipher-suites.yaml",
       "http/misconfiguration/http-missing-security-headers.yaml",
-      "http/misconfiguration/https-to-http-redirect.yaml"
+      "http/misconfiguration/https-to-http-redirect.yaml",
+      "http/exposed-panels",
+      "http/misconfiguration/aspx-debug-mode.yaml",
+      "http/misconfiguration/django-debug-detect.yaml",
+      "http/misconfiguration/laravel-debug-enabled.yaml",
+      "http/misconfiguration/springboot-env.yaml",
+      "http/misconfiguration/proxy-waf-detect.yaml",
+      "http/misconfiguration/cors-misconfig.yaml",
+      "http/misconfiguration/put-method-enabled.yaml",
+      "http/misconfiguration/trace-method.yaml",
+      "http/misconfiguration/options-method.yaml",
+      "http/misconfiguration/phpinfo.yaml",
+      "http/misconfiguration/server-status.yaml",
+      "http/misconfiguration/server-info.yaml"
     ],
     "nuclei_full_templates": [
       "ssl/expired-ssl.yaml",
@@ -65,7 +78,13 @@
       "ssl/self-signed-ssl.yaml",
       "ssl/ssl-dns-names.yaml",
       "ssl/untrusted-root-certificate.yaml",
-      "ssl/wildcard-tls.yaml"
+      "ssl/wildcard-tls.yaml",
+      "http/cves/2021",
+      "http/cves/2022",
+      "http/cves/2023",
+      "http/cves/2024",
+      "http/vulnerabilities",
+      "http/technologies"
     ],
     "nuclei_rate_limit": 10,
     "nuclei_concurrency": 4,

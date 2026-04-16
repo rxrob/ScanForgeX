@@ -458,14 +458,18 @@ class ScanManager:
                 self._queue.task_done()
                 continue
 
+            if scanner_id == "nuclei":
+                asset = self._enrich_asset_with_endpoints(asset)
+
             self.database.mark_scan_started(scan_id)
             self.logger.info(
-                "scan started id=%s scanner=%s mode=%s asset_id=%s target=%s",
+                "scan started id=%s scanner=%s mode=%s asset_id=%s target=%s endpoints=%d",
                 scan_id,
                 scanner_id,
                 mode,
                 asset.get("id"),
                 asset.get("base_url"),
+                len(asset.get("discovered_urls", [])),
             )
             try:
                 result = self._execute_scan_job(scanner, asset, mode, max_runtime_seconds)
@@ -528,6 +532,69 @@ class ScanManager:
         self.database.add_pages(scan_id, self._normalize_items(normalized.pages))
         self.database.add_findings(scan_id, asset_id, self._normalize_items(normalized.findings))
         self.database.add_scan_artifacts(scan_id, self._normalize_items(normalized.artifacts))
+
+    def _enrich_asset_with_endpoints(self, asset: dict[str, Any]) -> dict[str, Any]:
+        enriched = dict(asset)
+        try:
+            asset_id = int(asset["id"])
+            root_host = normalize_hostname(asset.get("host", ""))
+            if not root_host:
+                enriched["discovered_urls"] = [str(asset.get("base_url", ""))]
+                return enriched
+
+            scans = self.database.list_scans(asset_id)
+            completed_passive = [
+                s for s in scans
+                if s.get("status") == "completed"
+                and s.get("scanner") == "builtin-passive"
+            ]
+            discovered: set[str] = set()
+            dropped = 0
+            for scan_row in completed_passive[:3]:
+                scan_detail = self.database.get_scan_detail(int(scan_row["id"]))
+                if not scan_detail:
+                    continue
+                for page in scan_detail.get("pages", []):
+                    url = page.get("url", "").strip()
+                    if not url:
+                        continue
+                    try:
+                        parsed = urlparse(url)
+                        if parsed.scheme not in ("http", "https"):
+                            dropped += 1
+                            continue
+                        url_host = normalize_hostname(parsed.hostname or "")
+                        if not url_host:
+                            dropped += 1
+                            continue
+                        if not host_within_scope(url_host, root_host, allow_subdomains=True):
+                            dropped += 1
+                            continue
+                        if not self.config.is_host_allowed(url_host):
+                            dropped += 1
+                            continue
+                        discovered.add(url)
+                    except Exception:
+                        dropped += 1
+
+            base = str(asset.get("base_url", "")).strip()
+            if base:
+                discovered.add(base)
+            enriched["discovered_urls"] = sorted(discovered)
+            if dropped:
+                self.logger.info(
+                    "nuclei endpoint enrichment asset_id=%s dropped=%d (out-of-scope)",
+                    asset_id, dropped,
+                )
+            self.logger.info(
+                "nuclei endpoint enrichment asset_id=%s discovered=%d",
+                asset_id,
+                len(enriched["discovered_urls"]),
+            )
+        except Exception as exc:
+            self.logger.warning("endpoint enrichment failed asset_id=%s: %s", asset.get("id"), exc)
+            enriched["discovered_urls"] = [str(asset.get("base_url", ""))]
+        return enriched
 
     @staticmethod
     def _normalize_items(items: list[Any]) -> list[dict[str, Any]]:

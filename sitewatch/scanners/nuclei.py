@@ -77,9 +77,15 @@ class NucleiScanner(Scanner):
         if not executable:
             raise RuntimeError("Nuclei is not installed or not available at the configured path.")
 
+        discovered_urls = asset.get("discovered_urls") or []
+
         with TemporaryDirectory(prefix="sitewatch-nuclei-") as tmpdir:
             output_path = Path(tmpdir) / "nuclei.jsonl"
-            args = self._build_args(executable, asset["base_url"], output_path, mode)
+            url_list_path = None
+            if discovered_urls:
+                url_list_path = Path(tmpdir) / "targets.txt"
+                url_list_path.write_text("\n".join(discovered_urls), encoding="utf-8")
+            args = self._build_args(executable, asset["base_url"], output_path, mode, url_list_path=url_list_path)
             try:
                 execution = self.runner.run(
                     args,
@@ -235,11 +241,23 @@ class NucleiScanner(Scanner):
             )
         return artifacts
 
-    def _build_args(self, executable: str, target_url: str, output_path: Path, mode: str) -> list[str]:
+    def _build_args(
+        self,
+        executable: str,
+        target_url: str,
+        output_path: Path,
+        mode: str,
+        *,
+        url_list_path: Path | None = None,
+    ) -> list[str]:
         args = [
             executable,
-            "-u",
-            str(target_url),
+        ]
+        if url_list_path and url_list_path.exists():
+            args.extend(["-l", str(url_list_path)])
+        else:
+            args.extend(["-u", str(target_url)])
+        args.extend([
             "-jle",
             str(output_path),
             "-duc",
@@ -256,7 +274,8 @@ class NucleiScanner(Scanner):
             "-retries",
             "0",
             "-nc",
-        ]
+            "-no-interactsh",
+        ])
         for template in self._templates_for_mode(mode):
             args.extend(["-t", self._resolve_template_path(template)])
         return args

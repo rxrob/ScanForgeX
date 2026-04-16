@@ -198,6 +198,12 @@ function severityBadge(severity) {
   return `<span class="badge badge-${normalized}">${normalized}</span>`;
 }
 
+function scanTypeBadge(scanner) {
+  if (scanner === "nuclei") return `<span class="badge badge-scan-active">Active</span>`;
+  if (scanner === "zap" || scanner === "zap-import") return `<span class="badge badge-scan-active">Active</span>`;
+  return `<span class="badge badge-scan-passive">Passive</span>`;
+}
+
 function verificationStatusLabel(status) {
   if (status === "verified") return "Verified";
   if (status === "failed") return "Verification failed";
@@ -1319,7 +1325,7 @@ function renderFindings() {
           <p>${escapeHtml(finding.description)}</p>
           <p class="finding-evidence"><strong>Evidence:</strong> ${escapeHtml(finding.evidence || "No evidence supplied.")}</p>
           <p><strong>Recommendation:</strong> ${escapeHtml(finding.recommendation)}</p>
-          <p class="muted">Source: ${escapeHtml(finding.source)} · Scanner: ${escapeHtml(finding.scanner || "unknown")}</p>
+          <p class="muted">${scanTypeBadge(finding.scanner)} Source: ${escapeHtml(finding.source)} · Scanner: ${escapeHtml(finding.scanner || "unknown")}</p>
         </div>
       </article>
     `)
@@ -1840,6 +1846,7 @@ function renderFindingCards(findings, emptyText) {
               <h3>${escapeHtml(finding.title)}</h3>
             </div>
             <div class="badge-stack">
+              ${scanTypeBadge(finding.scanner)}
               <span class="severity-impact-label severity-impact-${finding.severity || "info"}">${escapeHtml(severityImpactLabel(finding.severity))}</span>
               ${severityBadge(finding.severity)}
             </div>
@@ -1901,6 +1908,7 @@ function renderFindingCards(findings, emptyText) {
             <p class="muted finding-url">${escapeHtml(finding.url)}${pagesChip}</p>
           </div>
           <div class="badge-stack">
+            ${scanTypeBadge(finding.scanner)}
             ${finding.observation_state ? observationStateBadge(finding.observation_state) : ""}
             ${severityBadge(finding.severity)}
           </div>
@@ -4501,10 +4509,28 @@ function renderScanDetail() {
 
     ${clientOnly(renderKeyFindings(findings))}
 
-    <section class="stack${_reportCleanMode ? " rc-findings-section" : ""}">
-      <h3>${_reportCleanMode ? "All Security Findings" : "Confirmed Findings"}</h3>
-      ${renderFindingsByGroup(findings, noFindingsEmpty)}
-    </section>
+    ${(() => {
+      const passiveFindings = findings.filter(f => f.scanner !== "nuclei" && f.scanner !== "zap" && f.scanner !== "zap-import");
+      const activeFindings = findings.filter(f => f.scanner === "nuclei" || f.scanner === "zap" || f.scanner === "zap-import");
+      if (activeFindings.length > 0 && passiveFindings.length > 0) {
+        return `
+          <section class="stack${_reportCleanMode ? " rc-findings-section" : ""}">
+            <h3>Passive Scan Results <span class="badge badge-scan-passive">Passive</span></h3>
+            ${renderFindingsByGroup(passiveFindings, "No passive findings.")}
+          </section>
+          <section class="stack${_reportCleanMode ? " rc-findings-section" : ""}">
+            <h3>Active Scan Results <span class="badge badge-scan-active">Active</span></h3>
+            ${renderFindingsByGroup(activeFindings, "No active findings.")}
+          </section>
+        `;
+      }
+      return `
+        <section class="stack${_reportCleanMode ? " rc-findings-section" : ""}">
+          <h3>${_reportCleanMode ? "All Security Findings" : "Confirmed Findings"}</h3>
+          ${renderFindingsByGroup(findings, noFindingsEmpty)}
+        </section>
+      `;
+    })()}
 
     ${internal(`
       <section class="stack">

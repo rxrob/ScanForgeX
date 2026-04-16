@@ -1,0 +1,201 @@
+We are at the stage where the product already has scans, findings, status tracking, alerts, schedules, ticketing foundations, PDFs, compliance mapping, change tracking, JS-rendered discovery, and client report mode.
+
+Do not rewrite the app. Do not replace working architecture. Extend the existing backend and frontend cleanly.
+
+Goal for this pass:
+Turn the current scan and finding system into a true remediation workflow product by adding ownership, stale-risk tracking, stronger ticket linkage, and alert-to-action flow.
+
+Work in this order.
+
+1. Finding ownership and required workflow notes
+
+Add an assignee model for findings.
+
+Requirements:
+- Every finding can have:
+  - assignee_name
+  - assignee_email
+  - owner_source (manual or ticket)
+- Add backend storage and migrations cleanly
+- Show assignee in finding cards, scan detail, and PDF
+- Add finding filters for:
+  - unassigned
+  - assigned to me style email filter input
+  - status
+  - stale only
+- Add inline assign / reassign UI in the finding detail area
+
+Workflow enforcement:
+- Moving a finding to Fixed must require a note
+- Moving a finding to False Positive must require a justification note
+- Moving a finding to Verified should record who verified it and when
+- Persist a status history entry for every transition:
+  - previous_status
+  - new_status
+  - actor
+  - timestamp
+  - note
+
+2. Stale-risk detection and remediation health
+
+Add stale finding logic.
+
+Rules:
+- finding is stale if:
+  - status is Open or In Progress
+  - and updated_at is older than configurable thresholds
+- Add thresholds:
+  - critical stale after 3 days
+  - high stale after 7 days
+  - medium stale after 14 days
+  - low/info stale after 30 days
+
+Requirements:
+- Compute and expose stale metadata in API
+- Add a stale badge on finding cards
+- Add a top-level remediation health summary on dashboard:
+  - open
+  - in progress
+  - fixed pending verification
+  - verified
+  - false positive
+  - stale critical/high
+- Add “aging risk” language in dashboard and report header when stale critical/high findings exist
+- Add stale-related alerts into existing alert pipeline
+
+3. Stronger ticket linkage
+
+Upgrade ticket integration from “create ticket” to actual workflow linkage.
+
+Requirements:
+- Persist for each finding:
+  - ticket_provider
+  - ticket_id
+  - ticket_key
+  - ticket_url
+  - ticket_status_cached
+  - ticket_last_synced_at
+- Prevent duplicate ticket creation for the same finding unless user explicitly chooses “Create another”
+- Add “Open ticket” button anywhere a finding has a ticket
+- Add “Create ticket” button only when no linked ticket exists
+- Add “Refresh ticket status” action
+- Where provider APIs support it, fetch and cache ticket status
+- Reflect ticket linkage in:
+  - finding cards
+  - scan detail
+  - remediation summary
+  - PDF report
+
+For this pass, support:
+- Jira
+- GitHub Issues
+- Linear
+Keep implementations modular and provider-specific.
+Do not hardcode secrets.
+Validate URLs and inputs securely.
+
+4. Alert to action flow
+
+Upgrade alert messages so alerts lead directly into work.
+
+Requirements:
+- Slack / Teams / webhook alert payloads should include:
+  - finding title
+  - severity
+  - asset
+  - status
+  - stale state if applicable
+  - direct URL to finding/report
+  - assignee if set
+  - ticket URL if present
+- Add action-oriented wording:
+  - Assign finding
+  - Review finding
+  - Verify fix
+  - Open ticket
+- If interactive Slack or Teams actions are too much for this pass, still include direct action links and a clean action block in the message
+- Add alert type for:
+  - stale critical finding
+  - stale high finding
+  - finding assigned
+  - finding moved to fixed
+  - finding verified
+
+5. Frontend UX refinement for real workflow use
+
+Do not clutter the UI.
+Make it feel more operational, not more busy.
+
+Requirements:
+- Add a compact Remediation Overview strip near the top:
+  - Open
+  - In Progress
+  - Fixed awaiting verification
+  - Verified
+  - False Positive
+  - Stale
+- Add a “Needs owner” queue surface
+- Add a “Needs verification” queue surface
+- Add quick filters above findings
+- Make sure assigned owner, stale badge, ticket badge, and status badge read clearly at a glance
+- Keep existing design language
+- Avoid giant panels unless needed
+- Mobile still needs to read cleanly
+
+6. PDF and client report alignment
+
+Upgrade PDF output and client report mode to reflect remediation workflow without overloading the client-facing experience.
+
+Technical PDF:
+- include assignee
+- include current status
+- include status history summary
+- include linked ticket reference
+- include stale markers
+- include remediation overview table
+
+Client report mode:
+- do not expose internal ticket IDs unless explicitly useful
+- show plain-language status:
+  - identified
+  - being addressed
+  - fix submitted for verification
+  - verified complete
+- show ownership only if presentable
+- keep executive tone
+
+7. Backend and security expectations
+
+Use secure, maintainable patterns:
+- no hardcoded secrets
+- validate emails and URLs
+- preserve SSRF protections
+- do not trust client status transitions without server validation
+- status history must be server authoritative
+- keep background jobs simple and Replit-friendly
+- do not add dependencies unless clearly necessary
+
+8. Validation
+
+After implementation:
+- restart app cleanly
+- verify APIs return 200
+- test:
+  - assign finding
+  - move Open -> In Progress
+  - move In Progress -> Fixed with required note
+  - move Fixed -> Verified
+  - move to False Positive with required note
+  - create ticket
+  - re-open finding with existing ticket link
+  - stale badge rendering
+  - remediation summary rendering
+  - PDF reflects new fields
+  - alert payloads include action links
+
+At the end give me:
+1. exact files changed
+2. exact new routes / schema additions
+3. any env vars needed
+4. what is now sellable because of this pass
+5. what should be next after this

@@ -325,7 +325,17 @@
               <option value="low">Low</option>
               <option value="info">Info</option>
             </select>
+            <select id="filter-rem-status">
+              <option value="">All statuses</option>
+              <option value="open">Open</option>
+              <option value="in_progress">In Progress</option>
+              <option value="fixed">Fixed</option>
+              <option value="verified">Verified</option>
+              <option value="false_positive">False Positive</option>
+            </select>
             <input id="filter-query" placeholder="search title, URL, or description" />
+            <label class="filter-check"><input type="checkbox" id="filter-unassigned" /> Unassigned</label>
+            <label class="filter-check"><input type="checkbox" id="filter-stale" /> Stale only</label>
             <button type="submit">Apply</button>
           </form>
           <div id="findings-list" class="stack findings-list"></div>

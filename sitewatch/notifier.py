@@ -64,12 +64,66 @@ def _is_safe_url(url: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _parse_metadata(alert: dict[str, Any]) -> dict[str, Any]:
+    try:
+        raw = alert.get("metadata_json") or "{}"
+        return json.loads(raw) if isinstance(raw, str) else (raw or {})
+    except Exception:
+        return {}
+
+
+def _build_action_links(alert: dict[str, Any], metadata: dict[str, Any]) -> list[str]:
+    import os
+    base_url = os.environ.get("REPLIT_DEV_DOMAIN", "")
+    if base_url and not base_url.startswith("http"):
+        base_url = f"https://{base_url}"
+    links = []
+    alert_type = alert.get("alert_type", "")
+    finding_id = metadata.get("finding_id")
+    scan_id = alert.get("scan_id")
+
+    if finding_id and base_url:
+        links.append(f"<{base_url}/#finding:{finding_id}|Review finding>")
+    if scan_id and base_url:
+        links.append(f"<{base_url}/#scan:{scan_id}|View scan>")
+    if alert_type in ("stale_critical", "stale_high") and finding_id and base_url:
+        links.append(f"<{base_url}/#finding:{finding_id}|Assign finding>")
+    if alert_type == "finding_fixed" and finding_id and base_url:
+        links.append(f"<{base_url}/#finding:{finding_id}|Verify fix>")
+    ticket_url = metadata.get("ticket_url", "")
+    if ticket_url:
+        links.append(f"<{ticket_url}|Open ticket>")
+    return links
+
+
+def _build_context_fields(alert: dict[str, Any], metadata: dict[str, Any]) -> list[str]:
+    fields = []
+    assignee = metadata.get("assignee_name") or metadata.get("assignee", "")
+    if assignee:
+        fields.append(f"*Owner:* {assignee}")
+    status = metadata.get("remediation_status") or metadata.get("new_status", "")
+    if status:
+        fields.append(f"*Status:* {status}")
+    stale = metadata.get("is_stale")
+    if stale:
+        days = metadata.get("stale_days", 0)
+        fields.append(f"*Stale:* {days} days overdue")
+    asset = metadata.get("asset_name") or metadata.get("asset_url", "")
+    if asset:
+        fields.append(f"*Asset:* {asset}")
+    ticket_key = metadata.get("ticket_key", "")
+    if ticket_key:
+        fields.append(f"*Ticket:* {ticket_key}")
+    return fields
+
+
 def _format_slack_payload(alert: dict[str, Any]) -> dict[str, Any]:
     emoji = SEVERITY_EMOJI.get(alert.get("severity", "info"), "\u2139\ufe0f")
     sev = (alert.get("severity") or "info").upper()
     title = alert.get("title", "SiteWatch Alert")
     message = alert.get("message", "")
     alert_type = (alert.get("alert_type") or "").replace("_", " ").title()
+    metadata = _parse_metadata(alert)
 
     blocks = [
         {
@@ -89,18 +143,26 @@ def _format_slack_payload(alert: dict[str, Any]) -> dict[str, Any]:
         },
     ]
 
-    metadata = {}
-    try:
-        metadata = json.loads(alert.get("metadata_json") or "{}") if isinstance(alert.get("metadata_json"), str) else (alert.get("metadata_json") or {})
-    except Exception:
-        pass
+    ctx_fields = _build_context_fields(alert, metadata)
+    if ctx_fields:
+        blocks.append({
+            "type": "section",
+            "fields": [{"type": "mrkdwn", "text": f} for f in ctx_fields[:10]],
+        })
 
     finding_titles = metadata.get("finding_titles", [])
     if finding_titles:
-        items = "\n".join(f"• {t}" for t in finding_titles[:5])
+        items = "\n".join(f"\u2022 {t}" for t in finding_titles[:5])
         blocks.append({
             "type": "section",
             "text": {"type": "mrkdwn", "text": f"*Top findings:*\n{items}"},
+        })
+
+    action_links = _build_action_links(alert, metadata)
+    if action_links:
+        blocks.append({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": " | ".join(action_links)},
         })
 
     return {"blocks": blocks, "text": f"{emoji} {title}"}
@@ -112,6 +174,7 @@ def _format_teams_payload(alert: dict[str, Any]) -> dict[str, Any]:
     title = alert.get("title", "SiteWatch Alert")
     message = alert.get("message", "")
     alert_type = (alert.get("alert_type") or "").replace("_", " ").title()
+    metadata = _parse_metadata(alert)
 
     color = {
         "critical": "FF0000",
@@ -121,7 +184,33 @@ def _format_teams_payload(alert: dict[str, Any]) -> dict[str, Any]:
         "info": "888888",
     }.get(alert.get("severity", "info"), "888888")
 
-    return {
+    facts = [
+        {"name": "Severity", "value": sev},
+        {"name": "Type", "value": alert_type},
+    ]
+    ctx_fields = _build_context_fields(alert, metadata)
+    for f in ctx_fields:
+        clean = f.replace("*", "")
+        parts = clean.split(":", 1)
+        if len(parts) == 2:
+            facts.append({"name": parts[0].strip(), "value": parts[1].strip()})
+
+    import os
+    base_url = os.environ.get("REPLIT_DEV_DOMAIN", "")
+    if base_url and not base_url.startswith("http"):
+        base_url = f"https://{base_url}"
+    actions = []
+    finding_id = metadata.get("finding_id")
+    if finding_id and base_url:
+        actions.append({"@type": "OpenUri", "name": "Review Finding", "targets": [{"os": "default", "uri": f"{base_url}/#finding:{finding_id}"}]})
+    scan_id = alert.get("scan_id")
+    if scan_id and base_url:
+        actions.append({"@type": "OpenUri", "name": "View Scan", "targets": [{"os": "default", "uri": f"{base_url}/#scan:{scan_id}"}]})
+    ticket_url = metadata.get("ticket_url", "")
+    if ticket_url:
+        actions.append({"@type": "OpenUri", "name": "Open Ticket", "targets": [{"os": "default", "uri": ticket_url}]})
+
+    card: dict[str, Any] = {
         "@type": "MessageCard",
         "@context": "http://schema.org/extensions",
         "themeColor": color,
@@ -129,23 +218,34 @@ def _format_teams_payload(alert: dict[str, Any]) -> dict[str, Any]:
         "sections": [
             {
                 "activityTitle": f"{emoji} SiteWatch: {title}",
-                "facts": [
-                    {"name": "Severity", "value": sev},
-                    {"name": "Type", "value": alert_type},
-                ],
+                "facts": facts,
                 "text": message,
                 "markdown": True,
             }
         ],
     }
+    if actions:
+        card["potentialAction"] = actions
+    return card
 
 
 def _format_webhook_payload(alert: dict[str, Any]) -> dict[str, Any]:
-    metadata = {}
-    try:
-        metadata = json.loads(alert.get("metadata_json") or "{}") if isinstance(alert.get("metadata_json"), str) else (alert.get("metadata_json") or {})
-    except Exception:
-        pass
+    metadata = _parse_metadata(alert)
+    import os
+    base_url = os.environ.get("REPLIT_DEV_DOMAIN", "")
+    if base_url and not base_url.startswith("http"):
+        base_url = f"https://{base_url}"
+
+    finding_id = metadata.get("finding_id")
+    actions = {}
+    if finding_id and base_url:
+        actions["review_finding"] = f"{base_url}/#finding:{finding_id}"
+    scan_id = alert.get("scan_id")
+    if scan_id and base_url:
+        actions["view_scan"] = f"{base_url}/#scan:{scan_id}"
+    ticket_url = metadata.get("ticket_url", "")
+    if ticket_url:
+        actions["open_ticket"] = ticket_url
 
     return {
         "event": "sitewatch.alert",
@@ -157,6 +257,14 @@ def _format_webhook_payload(alert: dict[str, Any]) -> dict[str, Any]:
         "scan_id": alert.get("scan_id"),
         "asset_id": alert.get("asset_id"),
         "metadata": metadata,
+        "actions": actions,
+        "context": {
+            "assignee": metadata.get("assignee_name", ""),
+            "status": metadata.get("remediation_status") or metadata.get("new_status", ""),
+            "is_stale": metadata.get("is_stale", False),
+            "stale_days": metadata.get("stale_days", 0),
+            "ticket_key": metadata.get("ticket_key", ""),
+        },
         "created_at": alert.get("created_at"),
     }
 

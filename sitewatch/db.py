@@ -304,9 +304,15 @@ class Database:
             self._ensure_column(connection, "findings", "metadata_json", "TEXT NOT NULL DEFAULT '{}'")
             self._ensure_column(connection, "findings", "remediation_status", "TEXT NOT NULL DEFAULT 'open'")
             self._ensure_column(connection, "findings", "assignee", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "assignee_name", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "assignee_email", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "owner_source", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "ticket_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "ticket_provider", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "ticket_url", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "ticket_key", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "ticket_status_cached", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "ticket_last_synced_at", "TEXT NOT NULL DEFAULT ''")
             connection.execute("UPDATE assets SET root_hostname = host WHERE root_hostname = ''")
             connection.execute("UPDATE assets SET allow_subdomains = 0 WHERE allow_subdomains IS NULL")
             connection.execute("UPDATE assets SET asset_type = 'website' WHERE asset_type = ''")
@@ -1218,6 +1224,7 @@ class Database:
         severity: str | None = None,
         asset_id: int | None = None,
         query: str | None = None,
+        remediation_status: str | None = None,
     ) -> list[dict[str, Any]]:
         sql = """
             SELECT
@@ -1235,6 +1242,9 @@ class Database:
         if asset_id is not None:
             sql += " AND f.asset_id = ?"
             params.append(asset_id)
+        if remediation_status:
+            sql += " AND f.remediation_status = ?"
+            params.append(remediation_status)
         if query:
             term = f"%{query}%"
             sql += """
@@ -1277,19 +1287,26 @@ class Database:
         new_status: str,
         changed_by: str = "local-operator",
         note: str = "",
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any] | str | None:
         if new_status not in self.VALID_REMEDIATION_STATUSES:
             return None
+        if new_status in ("fixed", "false_positive") and not note.strip():
+            return "note_required"
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
             if not row:
                 return None
             old_status = row["remediation_status"] or "open"
             now = utc_now()
-            conn.execute(
-                "UPDATE findings SET remediation_status = ? WHERE id = ?",
-                (new_status, finding_id),
-            )
+            update_fields = "UPDATE findings SET remediation_status = ?"
+            params: list[Any] = [new_status]
+            if new_status == "verified":
+                note_parts = [note] if note else []
+                note_parts.append(f"Verified by {changed_by} at {now}")
+                note = "; ".join(note_parts)
+            update_fields += " WHERE id = ?"
+            params.append(finding_id)
+            conn.execute(update_fields, params)
             conn.execute(
                 """
                 INSERT INTO finding_status_history
@@ -1302,14 +1319,26 @@ class Database:
             updated = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
             return self._normalize_finding_row(updated)
 
-    def update_finding_assignee(self, finding_id: int, assignee: str) -> dict[str, Any] | None:
+    def update_finding_assignee(
+        self,
+        finding_id: int,
+        assignee: str = "",
+        assignee_name: str = "",
+        assignee_email: str = "",
+        owner_source: str = "manual",
+    ) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
             if not row:
                 return None
+            display = assignee.strip() or assignee_name.strip()
             conn.execute(
-                "UPDATE findings SET assignee = ? WHERE id = ?",
-                (assignee.strip(), finding_id),
+                """
+                UPDATE findings
+                SET assignee = ?, assignee_name = ?, assignee_email = ?, owner_source = ?
+                WHERE id = ?
+                """,
+                (display, assignee_name.strip(), assignee_email.strip(), owner_source.strip(), finding_id),
             )
             conn.commit()
             updated = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
@@ -1403,6 +1432,46 @@ class Database:
                 status = r["remediation_status"] or "open"
                 counts[status] = r["cnt"]
                 total += r["cnt"]
+
+            stale_rows = conn.execute(
+                """
+                SELECT severity, COUNT(*) AS cnt
+                FROM findings
+                WHERE remediation_status IN ('open', 'in_progress')
+                  AND created_at != ''
+                GROUP BY severity
+                """
+            ).fetchall()
+            stale_critical = 0
+            stale_high = 0
+            stale_total = 0
+            for r in stale_rows:
+                sev = (r[0] or "info").lower()
+                threshold = self.STALE_THRESHOLDS_DAYS.get(sev, 30)
+                stale_in_sev = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM findings
+                    WHERE remediation_status IN ('open', 'in_progress')
+                      AND severity = ?
+                      AND created_at != ''
+                      AND julianday('now') - julianday(REPLACE(created_at, 'Z', '')) >= ?
+                    """,
+                    (r[0], threshold),
+                ).fetchone()[0]
+                stale_total += stale_in_sev
+                if sev == "critical":
+                    stale_critical = stale_in_sev
+                elif sev == "high":
+                    stale_high = stale_in_sev
+
+            unassigned = conn.execute(
+                "SELECT COUNT(*) FROM findings WHERE (assignee = '' OR assignee IS NULL) AND remediation_status IN ('open', 'in_progress')"
+            ).fetchone()[0]
+
+            needs_verification = conn.execute(
+                "SELECT COUNT(*) FROM findings WHERE remediation_status = 'fixed'"
+            ).fetchone()[0]
+
             return {
                 "total": total,
                 "open": counts.get("open", 0),
@@ -1410,6 +1479,11 @@ class Database:
                 "fixed": counts.get("fixed", 0),
                 "verified": counts.get("verified", 0),
                 "false_positive": counts.get("false_positive", 0),
+                "stale_total": stale_total,
+                "stale_critical": stale_critical,
+                "stale_high": stale_high,
+                "unassigned": unassigned,
+                "needs_verification": needs_verification,
             }
 
     def create_ticket_record(
@@ -1418,6 +1492,7 @@ class Database:
         provider: str,
         ticket_id: str,
         ticket_url: str,
+        ticket_key: str = "",
     ) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
@@ -1426,10 +1501,26 @@ class Database:
             conn.execute(
                 """
                 UPDATE findings
-                SET ticket_id = ?, ticket_provider = ?, ticket_url = ?
+                SET ticket_id = ?, ticket_provider = ?, ticket_url = ?, ticket_key = ?
                 WHERE id = ?
                 """,
-                (ticket_id, provider, ticket_url, finding_id),
+                (ticket_id, provider, ticket_url, ticket_key or ticket_id, finding_id),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            return self._normalize_finding_row(updated)
+
+    def update_ticket_status(
+        self, finding_id: int, ticket_status: str
+    ) -> dict[str, Any] | None:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE findings SET ticket_status_cached = ?, ticket_last_synced_at = ? WHERE id = ?",
+                (ticket_status, now, finding_id),
             )
             conn.commit()
             updated = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
@@ -2459,6 +2550,37 @@ class Database:
                     ),
                 )
 
+    STALE_THRESHOLDS_DAYS: dict[str, int] = {
+        "critical": 3,
+        "high": 7,
+        "medium": 14,
+        "low": 30,
+        "info": 30,
+    }
+
+    @staticmethod
+    def _compute_stale(finding: dict[str, Any]) -> dict[str, Any]:
+        status = finding.get("remediation_status") or "open"
+        if status not in ("open", "in_progress"):
+            return {"is_stale": False, "stale_days": 0}
+        severity = (finding.get("severity") or "info").lower()
+        threshold = Database.STALE_THRESHOLDS_DAYS.get(severity, 30)
+        updated_raw = finding.get("created_at") or ""
+        if not updated_raw:
+            return {"is_stale": False, "stale_days": 0}
+        try:
+            ts = updated_raw.replace("Z", "+00:00")
+            if "+" not in ts and ts.count("T") == 1:
+                ts += "+00:00"
+            from datetime import datetime as _dt, timezone as _tz
+            parsed = _dt.fromisoformat(ts)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=_tz.utc)
+            age_days = (datetime.now(_tz.utc) - parsed).days
+            return {"is_stale": age_days >= threshold, "stale_days": age_days}
+        except Exception:
+            return {"is_stale": False, "stale_days": 0}
+
     @staticmethod
     def _normalize_finding_row(row: sqlite3.Row) -> dict[str, Any]:
         result = Database._row_with_json(row, "metadata_json", output_field="metadata")
@@ -2473,9 +2595,18 @@ class Database:
         result.setdefault("observation_state", "")
         result["remediation_status"] = result.get("remediation_status") or "open"
         result["assignee"] = result.get("assignee") or ""
+        result["assignee_name"] = result.get("assignee_name") or ""
+        result["assignee_email"] = result.get("assignee_email") or ""
+        result["owner_source"] = result.get("owner_source") or ""
         result["ticket_id"] = result.get("ticket_id") or ""
         result["ticket_provider"] = result.get("ticket_provider") or ""
         result["ticket_url"] = result.get("ticket_url") or ""
+        result["ticket_key"] = result.get("ticket_key") or ""
+        result["ticket_status_cached"] = result.get("ticket_status_cached") or ""
+        result["ticket_last_synced_at"] = result.get("ticket_last_synced_at") or ""
+        stale_info = Database._compute_stale(result)
+        result["is_stale"] = stale_info["is_stale"]
+        result["stale_days"] = stale_info["stale_days"]
         return result
 
     @staticmethod

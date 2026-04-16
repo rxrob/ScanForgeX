@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+
+_EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
+
+
+def _is_valid_email(email: str) -> bool:
+    return bool(_EMAIL_RE.match(email.strip())) and len(email) < 255
 
 from sitewatch.api_contract import error_payload, response_status_for_error, with_contract_version
 from sitewatch.assets import (
@@ -108,6 +115,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/ticket"):
             self._create_finding_ticket(parsed.path)
             return
+        if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/ticket-refresh"):
+            self._refresh_finding_ticket(parsed.path)
+            return
         if parsed.path == "/api/integrations":
             self._save_integration()
             return
@@ -201,7 +211,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 self._export_scan_report(parsed_url.path)
                 return
             if parsed_url.path.endswith("/report.pdf"):
-                self._export_scan_pdf(parsed_url.path)
+                self._export_scan_pdf(self.path)
                 return
             if parsed_url.path.endswith("/branding"):
                 try:
@@ -229,10 +239,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             severity = params.get("severity", [None])[0] or None
             query = params.get("q", [None])[0] or None
             asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            remediation_status = params.get("remediation_status", [None])[0] or None
             findings = self.server.state.database.list_findings(
                 severity=severity,
                 asset_id=asset_id,
                 query=query,
+                remediation_status=remediation_status,
             )
             self._json_response({"findings": findings})
             return
@@ -883,9 +895,30 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         changed_by = str(body.get("changed_by", "local-operator")).strip() or "local-operator"
         note = str(body.get("note", "")).strip()
         result = self.server.state.database.update_finding_status(finding_id, new_status, changed_by, note)
+        if result == "note_required":
+            label = "justification note" if new_status == "false_positive" else "note"
+            self._json_error("note_required", f"A {label} is required when moving to '{new_status}'", category="validation", phase="request")
+            return
         if not result:
             self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
             return
+        try:
+            from sitewatch import notifier
+            alert_type_map = {"fixed": "finding_fixed", "verified": "finding_verified"}
+            if new_status in alert_type_map:
+                alert_id = self.server.state.database.create_alert(
+                    alert_type=alert_type_map[new_status],
+                    severity=result.get("severity", "info"),
+                    title=f"Finding {new_status}: {result.get('title', '')}",
+                    message=f"Finding #{finding_id} moved to {new_status} by {changed_by}",
+                    scan_id=result.get("scan_id"),
+                    asset_id=result.get("asset_id"),
+                    metadata={"finding_id": finding_id, "new_status": new_status, "changed_by": changed_by},
+                )
+                if alert_id:
+                    notifier.dispatch_alert_async(self.server.state.database, alert_id)
+        except Exception:
+            pass
         self._json_response({"ok": True, "finding": result})
 
     def _update_finding_assignee(self, path: str) -> None:
@@ -895,13 +928,42 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
             return
         body = self._read_json_body()
-        if body is None or "assignee" not in body:
-            self._json_error("missing_assignee", "assignee is required", category="validation", phase="request")
+        if body is None:
+            self._json_error("missing_body", "Request body is required", category="validation", phase="request")
             return
-        result = self.server.state.database.update_finding_assignee(finding_id, str(body["assignee"]))
+        assignee = str(body.get("assignee", "")).strip()
+        assignee_name = str(body.get("assignee_name", "")).strip() or assignee
+        assignee_email = str(body.get("assignee_email", "")).strip()
+        if assignee_email and not _is_valid_email(assignee_email):
+            self._json_error("invalid_email", "Invalid email format", category="validation", phase="request")
+            return
+        owner_source = str(body.get("owner_source", "manual")).strip()
+        result = self.server.state.database.update_finding_assignee(
+            finding_id,
+            assignee=assignee,
+            assignee_name=assignee_name,
+            assignee_email=assignee_email,
+            owner_source=owner_source,
+        )
         if not result:
             self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
             return
+        try:
+            if assignee_name or assignee_email:
+                from sitewatch import notifier
+                alert_id = self.server.state.database.create_alert(
+                    alert_type="finding_assigned",
+                    severity=result.get("severity", "info"),
+                    title=f"Finding assigned: {result.get('title', '')}",
+                    message=f"Finding #{finding_id} assigned to {assignee_name or assignee_email}",
+                    scan_id=result.get("scan_id"),
+                    asset_id=result.get("asset_id"),
+                    metadata={"finding_id": finding_id, "assignee_name": assignee_name, "assignee_email": assignee_email},
+                )
+                if alert_id:
+                    notifier.dispatch_alert_async(self.server.state.database, alert_id)
+        except Exception:
+            pass
         self._json_response({"ok": True, "finding": result})
 
     def _add_finding_comment(self, path: str) -> None:
@@ -971,8 +1033,17 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         body = self._read_json_body()
         provider = str(body.get("provider", "")).strip() if body else ""
-        if provider not in ("jira", "github"):
-            self._json_error("invalid_provider", "provider must be 'jira' or 'github'", category="validation", phase="request")
+        if provider not in ("jira", "github", "linear"):
+            self._json_error("invalid_provider", "provider must be 'jira', 'github', or 'linear'", category="validation", phase="request")
+            return
+        existing_ticket = finding.get("ticket_id") or ""
+        force_new = body.get("force_new", False) if body else False
+        if existing_ticket and not force_new:
+            self._json_error(
+                "ticket_exists",
+                f"Finding already has a linked ticket ({finding.get('ticket_provider', '')}: {existing_ticket}). Pass force_new=true to create another.",
+                category="validation", phase="request",
+            )
             return
 
         int_config = self.server.state.database._get_integration_config_raw(provider)
@@ -1019,6 +1090,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         import urllib.request
         ticket_id = ""
         ticket_url = ""
+        ticket_key = ""
         try:
             if provider == "github":
                 repo = config.get("repo", "")
@@ -1035,6 +1107,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     result = json.loads(resp.read().decode())
                     ticket_id = str(result.get("number", ""))
+                    ticket_key = f"#{ticket_id}"
                     ticket_url = result.get("html_url", "")
 
             elif provider == "jira":
@@ -1064,7 +1137,48 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     result = json.loads(resp.read().decode())
                     ticket_id = result.get("key", "")
+                    ticket_key = ticket_id
                     ticket_url = f"{base_url}/browse/{ticket_id}"
+
+            elif provider == "linear":
+                team_id = config.get("team_id", "")
+                if not team_id:
+                    self._json_error("no_linear_config", "Linear team_id is required", category="integration", phase="request")
+                    return
+                priority_map = {"critical": 1, "high": 2, "medium": 3, "low": 4, "info": 0}
+                gql_query = json.dumps({
+                    "query": """
+                        mutation CreateIssue($input: IssueCreateInput!) {
+                            issueCreate(input: $input) {
+                                success
+                                issue { id identifier url title }
+                            }
+                        }
+                    """,
+                    "variables": {
+                        "input": {
+                            "teamId": team_id,
+                            "title": ticket_title,
+                            "description": ticket_body,
+                            "priority": priority_map.get(finding.get("severity", ""), 3),
+                            "labelIds": [],
+                        }
+                    }
+                }).encode()
+                req = urllib.request.Request(
+                    "https://api.linear.app/graphql",
+                    data=gql_query, method="POST",
+                    headers={
+                        "Authorization": token,
+                        "Content-Type": "application/json",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    result = json.loads(resp.read().decode())
+                    issue_data = result.get("data", {}).get("issueCreate", {}).get("issue", {})
+                    ticket_id = issue_data.get("id", "")
+                    ticket_key = issue_data.get("identifier", "")
+                    ticket_url = issue_data.get("url", "")
 
         except urllib.error.HTTPError as exc:
             err_body = ""
@@ -1078,8 +1192,83 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("ticket_error", f"Failed to create {provider} ticket: {exc}", category="integration", phase="create_ticket")
             return
 
-        updated = self.server.state.database.create_ticket_record(finding_id, provider, ticket_id, ticket_url)
-        self._json_response({"ok": True, "finding": updated, "ticket_id": ticket_id, "ticket_url": ticket_url}, status=HTTPStatus.CREATED)
+        updated = self.server.state.database.create_ticket_record(finding_id, provider, ticket_id, ticket_url, ticket_key=ticket_key or ticket_id)
+        self.server.state.database.update_finding_assignee(
+            finding_id, assignee="", assignee_name=finding.get("assignee_name", ""),
+            assignee_email=finding.get("assignee_email", ""), owner_source="ticket",
+        )
+        self._json_response({"ok": True, "finding": updated, "ticket_id": ticket_id, "ticket_url": ticket_url, "ticket_key": ticket_key}, status=HTTPStatus.CREATED)
+
+    def _refresh_finding_ticket(self, path: str) -> None:
+        try:
+            finding_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
+            return
+        finding = self.server.state.database.get_finding_by_id(finding_id)
+        if not finding:
+            self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
+            return
+        provider = finding.get("ticket_provider", "")
+        ticket_id_val = finding.get("ticket_id", "")
+        if not provider or not ticket_id_val:
+            self._json_error("no_ticket", "No ticket linked to this finding", category="validation", phase="request")
+            return
+        int_config = self.server.state.database._get_integration_config_raw(provider)
+        if not int_config or not int_config.get("config"):
+            self._json_error("not_configured", f"{provider} integration is not configured", category="integration", phase="request")
+            return
+        config = int_config["config"]
+        token = config.get("api_token") or config.get("token") or ""
+        if not token:
+            self._json_error("no_token", f"No API token configured for {provider}", category="integration", phase="request")
+            return
+
+        import urllib.request
+        ticket_status = ""
+        try:
+            if provider == "github":
+                repo = config.get("repo", "")
+                api_url = f"https://api.github.com/repos/{repo}/issues/{ticket_id_val}"
+                req = urllib.request.Request(api_url, method="GET", headers={
+                    "Authorization": f"token {token}",
+                    "Accept": "application/vnd.github.v3+json",
+                })
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    result = json.loads(resp.read().decode())
+                    ticket_status = result.get("state", "")
+            elif provider == "jira":
+                base_url = config.get("base_url", "").rstrip("/")
+                import base64
+                email = config.get("email", "")
+                auth_str = base64.b64encode(f"{email}:{token}".encode()).decode()
+                api_url = f"{base_url}/rest/api/2/issue/{ticket_id_val}"
+                req = urllib.request.Request(api_url, method="GET", headers={
+                    "Authorization": f"Basic {auth_str}",
+                    "Content-Type": "application/json",
+                })
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    result = json.loads(resp.read().decode())
+                    ticket_status = result.get("fields", {}).get("status", {}).get("name", "")
+            elif provider == "linear":
+                gql_query = json.dumps({
+                    "query": "query($id: String!) { issue(id: $id) { state { name } } }",
+                    "variables": {"id": ticket_id_val}
+                }).encode()
+                req = urllib.request.Request(
+                    "https://api.linear.app/graphql",
+                    data=gql_query, method="POST",
+                    headers={"Authorization": token, "Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    result = json.loads(resp.read().decode())
+                    ticket_status = result.get("data", {}).get("issue", {}).get("state", {}).get("name", "")
+        except Exception as exc:
+            self._json_error("refresh_error", f"Failed to fetch ticket status: {exc}", category="integration", phase="ticket_refresh")
+            return
+
+        updated = self.server.state.database.update_ticket_status(finding_id, ticket_status)
+        self._json_response({"ok": True, "finding": updated, "ticket_status": ticket_status})
 
     def _save_integration(self) -> None:
         body = self._read_json_body()
@@ -1347,7 +1536,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         )
 
     def _export_scan_pdf(self, raw_path: str) -> None:
-        scan_id = self._parse_scan_export_id(raw_path, "report.pdf")
+        parsed = urlparse(raw_path)
+        scan_id = self._parse_scan_export_id(parsed.path, "report.pdf")
         if scan_id is None:
             self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
             return
@@ -1356,9 +1546,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
             return
         detail = self._scan_detail_payload(scan)
+        qs = parse_qs(parsed.query)
+        client_mode = qs.get("client", [""])[0].lower() in ("1", "true", "yes")
         try:
             from sitewatch.pdf_report import generate_pdf
-            pdf_bytes = generate_pdf(detail)
+            pdf_bytes = generate_pdf(detail, client_mode=client_mode)
         except Exception as exc:
             self.server.state.logger.error("PDF generation failed scan_id=%s: %s", scan_id, exc, exc_info=True)
             self._json_error("pdf_generation_failed", f"PDF generation failed: {exc}", category="internal", phase="export", status=HTTPStatus.INTERNAL_SERVER_ERROR)

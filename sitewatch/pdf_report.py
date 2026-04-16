@@ -451,7 +451,16 @@ def _styles() -> dict[str, ParagraphStyle]:
     }
 
 
-def generate_pdf(scan_detail: dict[str, Any]) -> bytes:
+CLIENT_STATUS_LABELS = {
+    "open": "Identified",
+    "in_progress": "Being addressed",
+    "fixed": "Fix submitted for verification",
+    "verified": "Verified complete",
+    "false_positive": "Reviewed — no action required",
+}
+
+
+def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> bytes:
     buf = io.BytesIO()
     sty = _styles()
 
@@ -584,19 +593,26 @@ def generate_pdf(scan_detail: dict[str, Any]) -> bytes:
     story.append(Spacer(1, 12))
 
     rem_counts = {"open": 0, "in_progress": 0, "fixed": 0, "verified": 0, "false_positive": 0}
+    stale_count = 0
     for f in findings:
         rs = str(f.get("remediation_status") or "open")
         if rs in rem_counts:
             rem_counts[rs] += 1
+        if f.get("is_stale"):
+            stale_count += 1
     rem_total = sum(rem_counts.values())
     if rem_total > 0:
-        story.append(Paragraph("Remediation Status", sty["h2"]))
-        rem_header = ["Open", "In Progress", "Fixed", "Verified", "False Positive"]
+        if client_mode:
+            story.append(Paragraph("Remediation Overview", sty["h2"]))
+            c_header = ["Identified", "Being Addressed", "Pending Verification", "Complete", "No Action Required"]
+        else:
+            story.append(Paragraph("Remediation Status", sty["h2"]))
+            c_header = ["Open", "In Progress", "Fixed", "Verified", "False Positive"]
         rem_vals = [str(rem_counts["open"]), str(rem_counts["in_progress"]),
                     str(rem_counts["fixed"]), str(rem_counts["verified"]),
                     str(rem_counts["false_positive"])]
         rem_tbl = Table(
-            [rem_header, rem_vals],
+            [c_header, rem_vals],
             colWidths=[(PAGE_W - 2 * MARGIN) / 5] * 5,
         )
         rem_style_cmds = [
@@ -622,6 +638,12 @@ def generate_pdf(scan_detail: dict[str, Any]) -> bytes:
             rem_style_cmds.append(("TEXTCOLOR", (3, 1), (3, 1), colors.HexColor("#059669")))
         rem_tbl.setStyle(TableStyle(rem_style_cmds))
         story.append(rem_tbl)
+        if stale_count > 0 and not client_mode:
+            story.append(Spacer(1, 4))
+            story.append(Paragraph(
+                f'<font color="#d97706"><b>Aging Risk:</b> {stale_count} finding(s) are overdue for remediation based on severity thresholds.</font>',
+                sty["body_sm"],
+            ))
         story.append(Spacer(1, 16))
 
     story.append(Paragraph("Security Score", sty["h1"]))
@@ -913,20 +935,33 @@ def generate_pdf(scan_detail: dict[str, Any]) -> bytes:
                     ])
 
                 rem_status = str(f.get("remediation_status") or "open")
-                rem_label = rem_status.replace("_", " ").title()
-                rem_parts = [f'<b>Remediation:</b> {_esc(rem_label)}']
-                assignee = f.get("assignee")
-                if assignee:
-                    rem_parts.append(f' · Assigned to {_esc(str(assignee))}')
+                if client_mode:
+                    rem_label = CLIENT_STATUS_LABELS.get(rem_status, rem_status.replace("_", " ").title())
+                else:
+                    rem_label = rem_status.replace("_", " ").title()
+                rem_parts = [f'<b>{"Progress" if client_mode else "Remediation"}:</b> {_esc(rem_label)}']
+                if f.get("is_stale") and not client_mode:
+                    days = f.get("stale_days", 0)
+                    rem_parts.append(f' · <font color="#d97706"><b>STALE ({days}d)</b></font>')
+                assignee_name = f.get("assignee_name") or f.get("assignee") or ""
+                if assignee_name and not client_mode:
+                    rem_parts.append(f' · Owner: {_esc(str(assignee_name))}')
+                elif assignee_name and client_mode:
+                    rem_parts.append(f' · Responsible: {_esc(str(assignee_name))}')
                 ticket_id = f.get("ticket_id")
                 ticket_url = f.get("ticket_url")
                 ticket_provider = f.get("ticket_provider")
-                if ticket_id:
+                ticket_key = f.get("ticket_key") or ticket_id
+                ticket_status = f.get("ticket_status_cached", "")
+                if ticket_id and not client_mode:
                     prov_label = (ticket_provider or "").capitalize()
+                    t_text = f'{prov_label} {_esc(str(ticket_key))}'
+                    if ticket_status:
+                        t_text += f' ({_esc(ticket_status)})'
                     if ticket_url:
-                        rem_parts.append(f' · {_esc(prov_label)} <a href="{_esc(str(ticket_url))}" color="blue">{_esc(str(ticket_id))}</a>')
+                        rem_parts.append(f' · <a href="{_esc(str(ticket_url))}" color="blue">{t_text}</a>')
                     else:
-                        rem_parts.append(f' · {_esc(prov_label)} {_esc(str(ticket_id))}')
+                        rem_parts.append(f' · {t_text}')
                 finding_rows.append([
                     Paragraph("".join(rem_parts), sty["body_sm"]),
                     "",

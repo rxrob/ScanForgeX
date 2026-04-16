@@ -1491,12 +1491,13 @@ function renderAssets() {
 
 function renderFindings() {
   const list = document.getElementById("findings-list");
-  if (!state.findings.length) {
-    list.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128270;</span><p>No issues detected — the system appears clean. Run a scan against a registered asset to begin assessment.</p></div>`;
+  const filtered = applyClientSideFilters(state.findings);
+  if (!filtered.length) {
+    list.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128270;</span><p>No issues match the current filters. Run a scan against a registered asset to begin assessment.</p></div>`;
     return;
   }
 
-  list.innerHTML = state.findings
+  list.innerHTML = filtered
     .map((finding) => `
       <article class="finding">
         <div class="finding-head">
@@ -1504,7 +1505,13 @@ function renderFindings() {
             <h3>${escapeHtml(finding.title)}</h3>
             <p class="muted">${escapeHtml(finding.asset_name)} · <a href="${finding.url}" target="_blank" rel="noreferrer">${escapeHtml(finding.url)}</a></p>
           </div>
-          ${severityBadge(finding.severity)}
+          <div class="badge-stack">
+            ${remediationStatusBadge(finding.remediation_status)}
+            ${staleBadge(finding)}
+            ${ownerBadge(finding)}
+            ${ticketBadge(finding)}
+            ${severityBadge(finding.severity)}
+          </div>
         </div>
         <div class="finding-body">
           <p>${escapeHtml(finding.description)}</p>
@@ -2156,6 +2163,9 @@ function renderFindingCards(findings, emptyText) {
             ${scanTypeBadge(finding.scanner)}
             ${finding.observation_state ? observationStateBadge(finding.observation_state) : ""}
             ${remediationStatusBadge(finding.remediation_status)}
+            ${staleBadge(finding)}
+            ${ownerBadge(finding)}
+            ${ticketBadge(finding)}
             ${severityBadge(finding.severity)}
           </div>
         </div>
@@ -2196,12 +2206,38 @@ function remediationStatusBadge(status) {
   return `<span class="badge badge-remediation badge-rs-${status || "open"}">${labels[status] || "Open"}</span>`;
 }
 
+function staleBadge(finding) {
+  if (!finding.is_stale) return "";
+  const days = finding.stale_days || 0;
+  const sev = (finding.severity || "info").toLowerCase();
+  const urgentClass = (sev === "critical" || sev === "high") ? "stale-urgent" : "";
+  return `<span class="badge badge-stale ${urgentClass}" title="Stale: ${days} days without resolution">${days}d stale</span>`;
+}
+
+function ownerBadge(finding) {
+  const name = finding.assignee_name || finding.assignee || "";
+  if (!name) return "";
+  return `<span class="badge badge-owner" title="${escapeHtml(finding.assignee_email || "")}">${escapeHtml(name)}</span>`;
+}
+
+function ticketBadge(finding) {
+  const key = finding.ticket_key || finding.ticket_id || "";
+  if (!key) return "";
+  const provider = escapeHtml((finding.ticket_provider || "").toUpperCase());
+  const status = finding.ticket_status_cached ? ` (${escapeHtml(finding.ticket_status_cached)})` : "";
+  const url = finding.ticket_url || "";
+  if (url) return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="badge badge-ticket" title="Open ticket">${provider} ${escapeHtml(key)}${status}</a>`;
+  return `<span class="badge badge-ticket">${provider} ${escapeHtml(key)}${status}</span>`;
+}
+
 function renderRemediationControls(finding) {
   const status = finding.remediation_status || "open";
-  const assignee = finding.assignee || "";
+  const assigneeName = finding.assignee_name || finding.assignee || "";
+  const assigneeEmail = finding.assignee_email || "";
   const ticketUrl = finding.ticket_url || "";
   const ticketId = finding.ticket_id || "";
   const ticketProvider = finding.ticket_provider || "";
+  const ticketStatusCached = finding.ticket_status_cached || "";
 
   const statusOptions = ["open", "in_progress", "fixed", "verified", "false_positive"];
   const optionsHtml = statusOptions.map(
@@ -2218,14 +2254,20 @@ function renderRemediationControls(finding) {
           </select>
         </div>
         <div class="remediation-field">
-          <label class="remediation-label">Assignee</label>
-          <input type="text" class="remediation-input js-finding-assignee" data-finding-id="${finding.id}"
-                 value="${escapeHtml(assignee)}" placeholder="Unassigned" />
+          <label class="remediation-label">Owner</label>
+          <input type="text" class="remediation-input js-finding-assignee-name" data-finding-id="${finding.id}"
+                 value="${escapeHtml(assigneeName)}" placeholder="Name" />
+        </div>
+        <div class="remediation-field">
+          <label class="remediation-label">Email</label>
+          <input type="email" class="remediation-input js-finding-assignee-email" data-finding-id="${finding.id}"
+                 value="${escapeHtml(assigneeEmail)}" placeholder="email@example.com" />
         </div>
         <div class="remediation-actions">
           ${status === "fixed" ? `<button type="button" class="btn-sm btn-verify js-verify-scan" data-finding-id="${finding.id}" title="Queue verification re-scan">Verify scan</button>` : ""}
           ${!ticketId ? `<button type="button" class="btn-sm btn-ticket js-create-ticket" data-finding-id="${finding.id}" title="Create ticket">Create ticket</button>` : ""}
-          ${ticketUrl ? `<a href="${escapeHtml(ticketUrl)}" target="_blank" rel="noopener" class="btn-sm btn-ticket-link">${escapeHtml(ticketProvider.toUpperCase())} #${escapeHtml(ticketId)}</a>` : ""}
+          ${ticketUrl ? `<a href="${escapeHtml(ticketUrl)}" target="_blank" rel="noopener" class="btn-sm btn-ticket-link">${escapeHtml(ticketProvider.toUpperCase())} ${escapeHtml(finding.ticket_key || ticketId)}${ticketStatusCached ? ` (${escapeHtml(ticketStatusCached)})` : ""}</a>` : ""}
+          ${ticketId ? `<button type="button" class="btn-sm js-refresh-ticket" data-finding-id="${finding.id}" title="Refresh ticket status">Refresh</button>` : ""}
           <button type="button" class="btn-sm btn-history js-finding-history" data-finding-id="${finding.id}" title="Activity history">History</button>
         </div>
       </div>
@@ -5461,14 +5503,29 @@ function renderAssetAuthProfileSection(asset) {
 
 function buildFindingsPath() {
   const params = new URLSearchParams();
-  const assetId = document.getElementById("filter-asset").value;
-  const severity = document.getElementById("filter-severity").value;
-  const query = document.getElementById("filter-query").value.trim();
+  const assetId = document.getElementById("filter-asset")?.value;
+  const severity = document.getElementById("filter-severity")?.value;
+  const query = document.getElementById("filter-query")?.value.trim();
+  const remStatus = document.getElementById("filter-rem-status")?.value;
   if (assetId) params.set("asset_id", assetId);
   if (severity) params.set("severity", severity);
   if (query) params.set("q", query);
+  if (remStatus) params.set("remediation_status", remStatus);
   const suffix = params.toString();
   return suffix ? `/api/findings?${suffix}` : "/api/findings";
+}
+
+function applyClientSideFilters(findings) {
+  let filtered = findings;
+  const unassignedCheck = document.getElementById("filter-unassigned");
+  if (unassignedCheck?.checked) {
+    filtered = filtered.filter((f) => !(f.assignee_name || f.assignee));
+  }
+  const staleCheck = document.getElementById("filter-stale");
+  if (staleCheck?.checked) {
+    filtered = filtered.filter((f) => f.is_stale);
+  }
+  return filtered;
 }
 
 assetForm.addEventListener("submit", async (event) => {
@@ -6074,15 +6131,38 @@ async function loadRemediationSummary() {
       return;
     }
     el.style.display = "";
+    const agingRisk = (data.stale_critical > 0 || data.stale_high > 0)
+      ? `<div class="aging-risk-warning">Aging risk: ${data.stale_critical} critical and ${data.stale_high} high-severity findings are overdue for remediation</div>`
+      : "";
     el.innerHTML = `
+      ${agingRisk}
       <div class="remediation-summary">
         <span class="rs-chip rs-open">${data.open} open</span>
         <span class="rs-chip rs-inprogress">${data.in_progress} in progress</span>
-        <span class="rs-chip rs-fixed">${data.fixed} fixed</span>
+        <span class="rs-chip rs-fixed">${data.fixed} awaiting verification</span>
         <span class="rs-chip rs-verified">${data.verified} verified</span>
         <span class="rs-chip rs-fp">${data.false_positive} false positive</span>
+        ${data.stale_total > 0 ? `<span class="rs-chip rs-stale">${data.stale_total} stale</span>` : ""}
+      </div>
+      <div class="remediation-queues">
+        ${data.unassigned > 0 ? `<button class="btn-sm rs-queue-btn js-filter-unassigned">${data.unassigned} needs owner</button>` : ""}
+        ${data.needs_verification > 0 ? `<button class="btn-sm rs-queue-btn js-filter-verification">${data.needs_verification} needs verification</button>` : ""}
       </div>
     `;
+    el.querySelector(".js-filter-unassigned")?.addEventListener("click", () => {
+      navigateTo("section-findings");
+      const statusFilter = document.getElementById("filter-rem-status");
+      if (statusFilter) statusFilter.value = "open";
+      const unassignedFilter = document.getElementById("filter-unassigned");
+      if (unassignedFilter) unassignedFilter.checked = true;
+      filterForm.dispatchEvent(new Event("submit"));
+    });
+    el.querySelector(".js-filter-verification")?.addEventListener("click", () => {
+      navigateTo("section-findings");
+      const statusFilter = document.getElementById("filter-rem-status");
+      if (statusFilter) statusFilter.value = "fixed";
+      filterForm.dispatchEvent(new Event("submit"));
+    });
   } catch {
     el.style.display = "none";
   }
@@ -6384,31 +6464,48 @@ function setupRemediationDelegation() {
       if (sel) {
         e.stopPropagation();
         const fid = sel.dataset.findingId;
+        const newStatus = sel.value;
         (async () => {
+          let note = "";
+          if (newStatus === "fixed") {
+            note = prompt("Describe what was fixed (required):");
+            if (!note || !note.trim()) { sel.value = sel.dataset.prevValue || "open"; flash("A note is required when marking as Fixed.", true); return; }
+          }
+          if (newStatus === "false_positive") {
+            note = prompt("Provide a justification for false positive (required):");
+            if (!note || !note.trim()) { sel.value = sel.dataset.prevValue || "open"; flash("A justification note is required when marking as False Positive.", true); return; }
+          }
           try {
             await api(`/api/findings/${fid}/status`, {
               method: "POST",
               headers: {"Content-Type": "application/json"},
-              body: JSON.stringify({status: sel.value}),
+              body: JSON.stringify({status: newStatus, note}),
             });
-            flash(`Finding status updated to ${sel.value.replace(/_/g, " ")}.`);
+            sel.dataset.prevValue = newStatus;
+            flash(`Finding status updated to ${newStatus.replace(/_/g, " ")}.`);
             if (state.scanDetail) loadScanDetail(state.scanDetail.id);
+            loadRemediationSummary();
           } catch (err) { flash(err.message, true); }
         })();
         return;
       }
-      const inp = e.target.closest(".js-finding-assignee");
-      if (inp) {
+      const nameInp = e.target.closest(".js-finding-assignee-name");
+      const emailInp = e.target.closest(".js-finding-assignee-email");
+      if (nameInp || emailInp) {
         e.stopPropagation();
-        const fid = inp.dataset.findingId;
+        const ctrl = nameInp || emailInp;
+        const fid = ctrl.dataset.findingId;
+        const container = ctrl.closest(".remediation-controls");
+        const name = container?.querySelector(".js-finding-assignee-name")?.value || "";
+        const email = container?.querySelector(".js-finding-assignee-email")?.value || "";
         (async () => {
           try {
             await api(`/api/findings/${fid}/assignee`, {
               method: "POST",
               headers: {"Content-Type": "application/json"},
-              body: JSON.stringify({assignee: inp.value}),
+              body: JSON.stringify({assignee_name: name, assignee_email: email}),
             });
-            flash("Assignee updated.");
+            flash("Owner updated.");
           } catch (err) { flash(err.message, true); }
         })();
       }
@@ -6437,19 +6534,58 @@ function setupRemediationDelegation() {
             integrations = (data.integrations || []).filter((i) => i.configured && i.enabled);
           } catch {}
           if (integrations.length === 0) {
-            flash("No ticketing integrations configured. Set up GitHub or Jira in the Integrations section first.", true);
+            flash("No ticketing integrations configured. Set up GitHub, Jira, or Linear in the Integrations section first.", true);
             return;
           }
-          const provider = integrations[0].provider;
+          let provider = integrations[0].provider;
+          if (integrations.length > 1) {
+            const choice = prompt(`Choose provider: ${integrations.map((i) => i.provider).join(", ")}`);
+            if (choice && integrations.some((i) => i.provider === choice.trim().toLowerCase())) {
+              provider = choice.trim().toLowerCase();
+            }
+          }
           try {
             const result = await api(`/api/findings/${fid}/ticket`, {
               method: "POST",
               headers: {"Content-Type": "application/json"},
               body: JSON.stringify({provider}),
             });
-            flash(`Ticket created: ${result.ticket_id}`);
+            flash(`Ticket created: ${result.ticket_key || result.ticket_id}`);
+            if (state.scanDetail) loadScanDetail(state.scanDetail.id);
+          } catch (err) {
+            if (err.message && err.message.includes("ticket_exists")) {
+              if (confirm("A ticket already exists. Create another?")) {
+                try {
+                  const result = await api(`/api/findings/${fid}/ticket`, {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({provider, force_new: true}),
+                  });
+                  flash(`Ticket created: ${result.ticket_key || result.ticket_id}`);
+                  if (state.scanDetail) loadScanDetail(state.scanDetail.id);
+                } catch (err2) { flash(err2.message, true); }
+              }
+            } else {
+              flash(err.message, true);
+            }
+          }
+        })();
+        return;
+      }
+      const refreshBtn = e.target.closest(".js-refresh-ticket");
+      if (refreshBtn) {
+        e.stopPropagation();
+        const fid = refreshBtn.dataset.findingId;
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = "...";
+        (async () => {
+          try {
+            const result = await api(`/api/findings/${fid}/ticket-refresh`, {method: "POST"});
+            flash(`Ticket status: ${result.ticket_status}`);
             if (state.scanDetail) loadScanDetail(state.scanDetail.id);
           } catch (err) { flash(err.message, true); }
+          refreshBtn.disabled = false;
+          refreshBtn.textContent = "Refresh";
         })();
         return;
       }

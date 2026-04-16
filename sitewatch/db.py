@@ -209,6 +209,32 @@ CREATE TABLE IF NOT EXISTS alerts (
     FOREIGN KEY (scan_id) REFERENCES scans(id),
     FOREIGN KEY (asset_id) REFERENCES assets(id)
 );
+
+CREATE TABLE IF NOT EXISTS notification_channels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    alert_rules_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS delivery_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    channel_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    response_code INTEGER,
+    response_body TEXT,
+    attempt_number INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    next_retry_at TEXT,
+    FOREIGN KEY (alert_id) REFERENCES alerts(id),
+    FOREIGN KEY (channel_id) REFERENCES notification_channels(id)
+);
 """
 
 SEVERITY_ORDER = {
@@ -1483,6 +1509,183 @@ class Database:
             except Exception:
                 d["config"] = {}
             return d
+
+    VALID_CHANNEL_TYPES = ("slack", "teams", "webhook")
+
+    def save_notification_channel(
+        self, channel_type: str, name: str, config: dict[str, Any],
+        alert_rules: dict[str, Any] | None = None, enabled: bool = True,
+        channel_id: int | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        config_json = json.dumps(config)
+        rules_json = json.dumps(alert_rules or {})
+        with self._connect() as conn:
+            if channel_id:
+                conn.execute(
+                    "UPDATE notification_channels SET channel_type=?, name=?, config_json=?, "
+                    "enabled=?, alert_rules_json=?, updated_at=? WHERE id=?",
+                    (channel_type, name, config_json, int(enabled), rules_json, now, channel_id),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM notification_channels WHERE id=?", (channel_id,)).fetchone()
+            else:
+                cursor = conn.execute(
+                    "INSERT INTO notification_channels (channel_type, name, config_json, enabled, alert_rules_json, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (channel_type, name, config_json, int(enabled), rules_json, now, now),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM notification_channels WHERE id=?", (cursor.lastrowid,)).fetchone()
+            return self._normalize_channel(row) if row else {}
+
+    def get_notification_channels(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM notification_channels ORDER BY created_at DESC").fetchall()
+            return [self._normalize_channel(r) for r in rows]
+
+    def get_notification_channel_raw(self, channel_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM notification_channels WHERE id=?", (channel_id,)).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            try:
+                d["config"] = json.loads(d.get("config_json") or "{}")
+            except Exception:
+                d["config"] = {}
+            try:
+                d["alert_rules"] = json.loads(d.get("alert_rules_json") or "{}")
+            except Exception:
+                d["alert_rules"] = {}
+            return d
+
+    def delete_notification_channel(self, channel_id: int) -> bool:
+        with self._connect() as conn:
+            cursor = conn.execute("DELETE FROM notification_channels WHERE id=?", (channel_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    @staticmethod
+    def _normalize_channel(row) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            config = json.loads(d.get("config_json") or "{}")
+        except Exception:
+            config = {}
+        try:
+            rules = json.loads(d.get("alert_rules_json") or "{}")
+        except Exception:
+            rules = {}
+        ch_type = d.get("channel_type", "")
+        configured = False
+        if ch_type == "slack":
+            configured = bool(config.get("webhook_url"))
+            d["webhook_url_preview"] = (config.get("webhook_url") or "")[:30] + "..." if config.get("webhook_url") else ""
+        elif ch_type == "teams":
+            configured = bool(config.get("webhook_url"))
+            d["webhook_url_preview"] = (config.get("webhook_url") or "")[:30] + "..." if config.get("webhook_url") else ""
+        elif ch_type == "webhook":
+            configured = bool(config.get("url"))
+            d["url_preview"] = (config.get("url") or "")[:30] + "..." if config.get("url") else ""
+        d["configured"] = configured
+        d["enabled"] = bool(d.get("enabled"))
+        d["alert_rules"] = rules
+        d.pop("config_json", None)
+        d.pop("alert_rules_json", None)
+        return d
+
+    def match_channels_for_alert(self, alert_type: str, severity: str) -> list[dict[str, Any]]:
+        channels = []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM notification_channels WHERE enabled = 1"
+            ).fetchall()
+        sev_rank = SEVERITY_ORDER.get(severity, 99)
+        for row in rows:
+            raw = dict(row)
+            try:
+                rules = json.loads(raw.get("alert_rules_json") or "{}")
+            except Exception:
+                rules = {}
+            allowed_types = rules.get("alert_types")
+            if allowed_types and alert_type not in allowed_types:
+                continue
+            min_severity = rules.get("min_severity", "info")
+            min_rank = SEVERITY_ORDER.get(min_severity, 4)
+            if sev_rank > min_rank:
+                continue
+            try:
+                raw["config"] = json.loads(raw.get("config_json") or "{}")
+            except Exception:
+                raw["config"] = {}
+            try:
+                raw["alert_rules"] = json.loads(raw.get("alert_rules_json") or "{}")
+            except Exception:
+                raw["alert_rules"] = {}
+            channels.append(raw)
+        return channels
+
+    def log_delivery(
+        self, alert_id: int, channel_id: int, channel_type: str,
+        status: str, response_code: int | None = None,
+        response_body: str | None = None, attempt_number: int = 1,
+        next_retry_at: str | None = None,
+    ) -> int:
+        now = utc_now()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "INSERT INTO delivery_logs (alert_id, channel_id, channel_type, status, "
+                "response_code, response_body, attempt_number, created_at, next_retry_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (alert_id, channel_id, channel_type, status, response_code,
+                 (response_body or "")[:2000], attempt_number, now, next_retry_at),
+            )
+            conn.commit()
+            return cursor.lastrowid  # type: ignore
+
+    def get_delivery_logs_for_alert(self, alert_id: int) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM delivery_logs WHERE alert_id = ? ORDER BY created_at DESC", (alert_id,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_delivery_logs_for_channel(self, channel_id: int, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT dl.*, a.title as alert_title, a.alert_type "
+                "FROM delivery_logs dl LEFT JOIN alerts a ON dl.alert_id = a.id "
+                "WHERE dl.channel_id = ? ORDER BY dl.created_at DESC LIMIT ?",
+                (channel_id, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_pending_retries(self) -> list[dict[str, Any]]:
+        now = utc_now()
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT dl.*, nc.config_json as nc_config_json, nc.channel_type as ch_type, nc.name as channel_name "
+                "FROM delivery_logs dl "
+                "JOIN notification_channels nc ON dl.channel_id = nc.id "
+                "WHERE dl.status = 'retrying' AND dl.next_retry_at <= ? AND nc.enabled = 1 "
+                "ORDER BY dl.next_retry_at",
+                (now,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_delivery_log(
+        self, log_id: int, status: str, response_code: int | None = None,
+        response_body: str | None = None, attempt_number: int | None = None,
+        next_retry_at: str | None = None,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE delivery_logs SET status=?, response_code=?, response_body=?, "
+                "attempt_number=COALESCE(?, attempt_number), next_retry_at=? WHERE id=?",
+                (status, response_code, (response_body or "")[:2000], attempt_number, next_retry_at, log_id),
+            )
+            conn.commit()
 
     def dashboard_summary(self) -> dict[str, Any]:
         with self._connect() as connection:
@@ -3192,7 +3395,36 @@ class Database:
                         )
                         alert_ids.append(aid)
 
+        if alert_ids:
+            try:
+                from sitewatch.notifier import dispatch_alert_async
+                for aid in alert_ids:
+                    dispatch_alert_async(self, aid)
+            except Exception:
+                import logging
+                logging.getLogger("sitewatch.db").warning("notification dispatch failed", exc_info=True)
+
         return alert_ids
+
+    def create_scan_failure_alert(self, scan_id: int, asset_id: int, asset_name: str, error_msg: str) -> int | None:
+        if self._alert_exists(scan_id, "scan_failure"):
+            return None
+        aid = self.create_alert(
+            scan_id=scan_id,
+            asset_id=asset_id,
+            alert_type="scan_failure",
+            severity="high",
+            title=f"Scan failed on {asset_name}",
+            message=f"Scan #{scan_id} failed: {error_msg[:500]}",
+            metadata={"error": error_msg[:1000]},
+        )
+        try:
+            from sitewatch.notifier import dispatch_alert_async
+            dispatch_alert_async(self, aid)
+        except Exception:
+            import logging
+            logging.getLogger("sitewatch.db").warning("notification dispatch for scan failure failed", exc_info=True)
+        return aid
 
     def alert_summary(self) -> dict[str, Any]:
         with self._connect() as conn:

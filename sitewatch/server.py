@@ -111,6 +111,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/integrations":
             self._save_integration()
             return
+        if parsed.path == "/api/notification-channels":
+            self._save_notification_channel()
+            return
+        if parsed.path.startswith("/api/notification-channels/") and parsed.path.endswith("/test"):
+            self._test_notification_channel(parsed.path)
+            return
+        if parsed.path.startswith("/api/notification-channels/") and parsed.path.endswith("/delete"):
+            self._delete_notification_channel(parsed.path)
+            return
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -274,6 +283,31 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             alerts = self.server.state.database.list_alerts(asset_id, include_dismissed)
             summary = self.server.state.database.alert_summary()
             self._json_response({"alerts": alerts, "summary": summary})
+            return
+
+        if parsed_url.path == "/api/notification-channels":
+            channels = self.server.state.database.get_notification_channels()
+            self._json_response({"channels": channels})
+            return
+
+        if parsed_url.path.startswith("/api/notification-channels/") and parsed_url.path.endswith("/logs"):
+            try:
+                channel_id = int(parsed_url.path.split("/")[3])
+            except (ValueError, IndexError):
+                self._json_error("invalid_id", "Invalid channel id", category="validation", phase="request")
+                return
+            logs = self.server.state.database.get_delivery_logs_for_channel(channel_id)
+            self._json_response({"logs": logs})
+            return
+
+        if parsed_url.path.startswith("/api/alerts/") and parsed_url.path.endswith("/deliveries"):
+            try:
+                alert_id = int(parsed_url.path.split("/")[3])
+            except (ValueError, IndexError):
+                self._json_error("invalid_id", "Invalid alert id", category="validation", phase="request")
+                return
+            logs = self.server.state.database.get_delivery_logs_for_alert(alert_id)
+            self._json_response({"deliveries": logs})
             return
 
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
@@ -1083,6 +1117,106 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         enabled = bool(body.get("enabled", True))
         result = self.server.state.database.save_integration_config(provider, config_data, enabled)
         self._json_response({"ok": True, "integration": result})
+
+    def _save_notification_channel(self) -> None:
+        body = self._read_json_body()
+        if not body:
+            self._json_error("missing_body", "Request body is required", category="validation", phase="request")
+            return
+        ch_type = str(body.get("channel_type", "")).strip()
+        if ch_type not in self.server.state.database.VALID_CHANNEL_TYPES:
+            self._json_error("invalid_type", "channel_type must be 'slack', 'teams', or 'webhook'", category="validation", phase="request")
+            return
+        name = str(body.get("name", "")).strip()
+        if not name:
+            self._json_error("missing_name", "Channel name is required", category="validation", phase="request")
+            return
+
+        channel_id = None
+        try:
+            if body.get("channel_id"):
+                channel_id = int(body["channel_id"])
+        except (ValueError, TypeError):
+            self._json_error("invalid_id", "Invalid channel_id", category="validation", phase="request")
+            return
+
+        existing_config: dict[str, Any] = {}
+        if channel_id:
+            existing = self.server.state.database.get_notification_channel_raw(channel_id)
+            if not existing:
+                self._json_error("not_found", "Channel not found", status=HTTPStatus.NOT_FOUND)
+                return
+            existing_config = existing.get("config", {})
+
+        config: dict[str, Any] = {}
+        if ch_type in ("slack", "teams"):
+            wh_url = str(body.get("webhook_url", "")).strip()
+            if not wh_url and channel_id:
+                wh_url = existing_config.get("webhook_url", "")
+            if not wh_url:
+                self._json_error("missing_url", "Webhook URL is required", category="validation", phase="request")
+                return
+            if not wh_url.startswith("https://"):
+                self._json_error("invalid_url", "Webhook URL must use HTTPS", category="validation", phase="request")
+                return
+            config["webhook_url"] = wh_url
+        elif ch_type == "webhook":
+            url = str(body.get("url", "")).strip()
+            if not url and channel_id:
+                url = existing_config.get("url", "")
+            if not url:
+                self._json_error("missing_url", "Webhook URL is required", category="validation", phase="request")
+                return
+            if not url.startswith("https://"):
+                self._json_error("invalid_url", "URL must use HTTPS", category="validation", phase="request")
+                return
+            config["url"] = url
+            raw_headers = body.get("headers")
+            if isinstance(raw_headers, dict):
+                config["headers"] = {str(k): str(v) for k, v in raw_headers.items()}
+            elif channel_id and existing_config.get("headers"):
+                config["headers"] = existing_config["headers"]
+            secret = str(body.get("secret", "")).strip()
+            if secret:
+                config["secret"] = secret
+            elif channel_id and existing_config.get("secret"):
+                config["secret"] = existing_config["secret"]
+
+        alert_rules: dict[str, Any] = {}
+        if body.get("alert_types"):
+            if isinstance(body["alert_types"], list):
+                alert_rules["alert_types"] = [str(t) for t in body["alert_types"]]
+        if body.get("min_severity"):
+            alert_rules["min_severity"] = str(body["min_severity"])
+
+        enabled = bool(body.get("enabled", True))
+
+        result = self.server.state.database.save_notification_channel(
+            ch_type, name, config, alert_rules, enabled, channel_id
+        )
+        self._json_response({"ok": True, "channel": result})
+
+    def _test_notification_channel(self, path: str) -> None:
+        try:
+            channel_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid channel id", category="validation", phase="request")
+            return
+        from sitewatch.notifier import send_test_message
+        success, message = send_test_message(self.server.state.database, channel_id)
+        self._json_response({"ok": success, "message": message})
+
+    def _delete_notification_channel(self, path: str) -> None:
+        try:
+            channel_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid channel id", category="validation", phase="request")
+            return
+        deleted = self.server.state.database.delete_notification_channel(channel_id)
+        if not deleted:
+            self._json_error("not_found", "Channel not found", status=HTTPStatus.NOT_FOUND)
+            return
+        self._json_response({"ok": True})
 
     def _test_target_payload(self) -> dict[str, Any]:
         parsed = urlparse(self.server.state.config.test_target_url)

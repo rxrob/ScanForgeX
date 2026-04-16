@@ -512,6 +512,10 @@ class ScanManager:
                     exc,
                 )
                 self.database.mark_scan_failed(scan_id, str(exc))
+                try:
+                    self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))
+                except Exception:
+                    self.logger.warning("scan failure alert creation failed", exc_info=True)
             except Exception as exc:
                 failure_result = self._result_from_error(
                     scanner_id,
@@ -527,6 +531,10 @@ class ScanManager:
                     exc,
                 )
                 self.database.mark_scan_failed(scan_id, str(exc))
+                try:
+                    self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))
+                except Exception:
+                    self.logger.warning("scan failure alert creation failed", exc_info=True)
             finally:
                 self._queue.task_done()
 
@@ -701,13 +709,19 @@ class ScanManager:
         while not self._stop_event.wait(self._SCHEDULER_INTERVAL_SECONDS):
             try:
                 due = self.database.due_schedules()
-                if not due:
-                    continue
-                self.logger.info("scheduler found %d due schedule(s)", len(due))
-                for sched in due:
-                    self._execute_schedule(sched)
+                if due:
+                    self.logger.info("scheduler found %d due schedule(s)", len(due))
+                    for sched in due:
+                        self._execute_schedule(sched)
             except Exception:
                 self.logger.warning("scheduler tick failed", exc_info=True)
+            try:
+                from sitewatch.notifier import retry_failed_deliveries
+                retried = retry_failed_deliveries(self.database)
+                if retried:
+                    self.logger.info("retried %d failed notification deliveries", retried)
+            except Exception:
+                self.logger.warning("notification retry tick failed", exc_info=True)
 
     def _execute_schedule(self, sched: dict[str, Any]) -> None:
         sched_id = int(sched["id"])

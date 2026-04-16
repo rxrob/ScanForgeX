@@ -6088,6 +6088,292 @@ async function loadRemediationSummary() {
   }
 }
 
+async function loadNotificationChannels() {
+  const container = document.getElementById("notification-channels-list");
+  if (!container) return;
+  let channels = [];
+  try {
+    const data = await api("/api/notification-channels");
+    channels = data.channels || [];
+  } catch { }
+
+  if (channels.length === 0) {
+    container.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128276;</span><p>No notification channels configured. Add one to receive alerts via Slack, Teams, or webhook.</p></div>`;
+    return;
+  }
+
+  container.innerHTML = channels.map((ch) => {
+    const icon = ch.channel_type === "slack" ? "&#128172;" : ch.channel_type === "teams" ? "&#128101;" : "&#128279;";
+    const typeLabel = ch.channel_type === "slack" ? "Slack" : ch.channel_type === "teams" ? "Microsoft Teams" : "Webhook";
+    const statusBadge = ch.enabled
+      ? `<span class="badge badge-completed">Active</span>`
+      : `<span class="badge badge-queued">Disabled</span>`;
+
+    const rules = ch.alert_rules || {};
+    const ruleChips = [];
+    if (rules.alert_types && rules.alert_types.length) {
+      ruleChips.push(rules.alert_types.map((t) => t.replace(/_/g, " ")).join(", "));
+    }
+    if (rules.min_severity) {
+      ruleChips.push(`≥ ${rules.min_severity}`);
+    }
+    const rulesText = ruleChips.length ? ruleChips.join(" · ") : "All alerts";
+
+    return `<article class="artifact channel-card">
+      <div class="finding-head">
+        <div>
+          <h3>${icon} ${escapeHtml(ch.name)}</h3>
+          <p class="muted">${typeLabel} · ${rulesText}</p>
+        </div>
+        <div class="badge-stack">
+          ${statusBadge}
+          <button class="btn-sm js-test-channel" data-channel-id="${ch.id}">Test</button>
+          <button class="btn-sm js-edit-channel" data-channel-id="${ch.id}">Edit</button>
+          <button class="btn-sm js-logs-channel" data-channel-id="${ch.id}">Logs</button>
+          <button class="btn-sm btn-danger js-delete-channel" data-channel-id="${ch.id}">Delete</button>
+        </div>
+      </div>
+    </article>`;
+  }).join("");
+
+  container.querySelectorAll(".js-test-channel").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+      try {
+        const res = await api(`/api/notification-channels/${btn.dataset.channelId}/test`, {method: "POST"});
+        flash(res.ok ? "Test message sent successfully." : `Test failed: ${res.message}`);
+      } catch (e) { flash(e.message, true); }
+      btn.disabled = false;
+      btn.textContent = "Test";
+    });
+  });
+
+  container.querySelectorAll(".js-edit-channel").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ch = channels.find((c) => c.id === Number(btn.dataset.channelId));
+      if (ch) showChannelForm(ch);
+    });
+  });
+
+  container.querySelectorAll(".js-logs-channel").forEach((btn) => {
+    btn.addEventListener("click", () => showChannelLogs(Number(btn.dataset.channelId)));
+  });
+
+  container.querySelectorAll(".js-delete-channel").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("Delete this notification channel?")) return;
+      try {
+        await api(`/api/notification-channels/${btn.dataset.channelId}/delete`, {method: "POST"});
+        flash("Channel deleted.");
+        loadNotificationChannels();
+      } catch (e) { flash(e.message, true); }
+    });
+  });
+}
+
+function showChannelForm(existing) {
+  let old = document.getElementById("channel-form-drawer");
+  if (old) old.remove();
+
+  const isEdit = !!existing;
+  const title = isEdit ? `Edit ${existing.name}` : "Add notification channel";
+  const chType = existing ? existing.channel_type : "";
+  const rules = (existing && existing.alert_rules) || {};
+
+  const alertTypeOptions = [
+    {value: "critical_findings", label: "Critical/High findings"},
+    {value: "new_findings", label: "New findings"},
+    {value: "resolved_findings", label: "Resolved findings"},
+    {value: "score_drop", label: "Score drops"},
+    {value: "scan_failure", label: "Scan failures"},
+  ];
+  const sevOptions = ["critical", "high", "medium", "low", "info"];
+  const selectedTypes = rules.alert_types || [];
+  const selectedSev = rules.min_severity || "info";
+
+  const typeSelectHtml = isEdit ? `<input type="hidden" id="ch-type" value="${chType}" /><p style="margin:0"><b>${chType === "slack" ? "Slack" : chType === "teams" ? "Teams" : "Webhook"}</b></p>` :
+    `<select id="ch-type" class="remediation-select">
+      <option value="">Select type...</option>
+      <option value="slack">Slack</option>
+      <option value="teams">Microsoft Teams</option>
+      <option value="webhook">Generic Webhook</option>
+    </select>`;
+
+  const drawer = document.createElement("div");
+  drawer.id = "channel-form-drawer";
+  drawer.className = "history-drawer";
+  drawer.innerHTML = `
+    <div class="history-drawer-backdrop"></div>
+    <div class="history-drawer-panel">
+      <div class="history-drawer-header">
+        <h3>${title}</h3>
+        <button type="button" class="history-drawer-close">&times;</button>
+      </div>
+      <div class="history-drawer-body" style="display:flex;flex-direction:column;gap:0.75rem;overflow-y:auto">
+        <div class="remediation-field" style="width:100%">
+          <label class="remediation-label">Channel Type</label>
+          ${typeSelectHtml}
+        </div>
+        <div class="remediation-field" style="width:100%">
+          <label class="remediation-label">Name</label>
+          <input type="text" class="remediation-input" id="ch-name" placeholder="e.g. Security Team Slack" value="${isEdit ? escapeHtml(existing.name) : ""}" />
+        </div>
+        <div id="ch-url-field" class="remediation-field" style="width:100%">
+          <label class="remediation-label">Webhook URL</label>
+          <input type="url" class="remediation-input" id="ch-url" placeholder="https://hooks.slack.com/..." value="" />
+        </div>
+        <div id="ch-webhook-extras" style="display:none">
+          <div class="remediation-field" style="width:100%">
+            <label class="remediation-label">Custom Headers (JSON, optional)</label>
+            <input type="text" class="remediation-input" id="ch-headers" placeholder='{"Authorization":"Bearer ..."}' />
+          </div>
+          <div class="remediation-field" style="width:100%;margin-top:0.5rem">
+            <label class="remediation-label">Signing Secret (optional)</label>
+            <input type="password" class="remediation-input" id="ch-secret" placeholder="Shared secret for HMAC" />
+          </div>
+        </div>
+        <hr style="border:none;border-top:1px solid var(--border);margin:0.5rem 0"/>
+        <div class="remediation-field" style="width:100%">
+          <label class="remediation-label">Alert types to receive</label>
+          <div id="ch-alert-types" style="display:flex;flex-direction:column;gap:0.3rem">
+            ${alertTypeOptions.map((o) =>
+              `<label style="font-size:0.82rem;display:flex;align-items:center;gap:0.4rem">
+                <input type="checkbox" value="${o.value}" ${selectedTypes.includes(o.value) ? "checked" : ""} />
+                ${o.label}
+              </label>`
+            ).join("")}
+          </div>
+          <p class="muted" style="font-size:0.72rem;margin-top:0.2rem">Leave all unchecked to receive all alert types.</p>
+        </div>
+        <div class="remediation-field" style="width:100%">
+          <label class="remediation-label">Minimum severity</label>
+          <select id="ch-min-sev" class="remediation-select">
+            ${sevOptions.map((s) => `<option value="${s}" ${s === selectedSev ? "selected" : ""}>${s.charAt(0).toUpperCase() + s.slice(1)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="remediation-field" style="width:100%">
+          <label style="font-size:0.82rem;display:flex;align-items:center;gap:0.4rem">
+            <input type="checkbox" id="ch-enabled" ${!isEdit || existing.enabled ? "checked" : ""} />
+            Enabled
+          </label>
+        </div>
+      </div>
+      <div class="history-drawer-footer">
+        <button type="button" class="btn-sm history-comment-submit" id="ch-save-btn">Save Channel</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(drawer);
+
+  const typeSelect = drawer.querySelector("#ch-type");
+  const webhookExtras = drawer.querySelector("#ch-webhook-extras");
+  function updateExtras() {
+    const val = typeSelect.value || typeSelect.getAttribute("value");
+    webhookExtras.style.display = val === "webhook" ? "" : "none";
+  }
+  if (typeSelect.tagName === "SELECT") {
+    typeSelect.addEventListener("change", updateExtras);
+  }
+  updateExtras();
+
+  const closeDrawer = () => drawer.remove();
+  drawer.querySelector(".history-drawer-backdrop").addEventListener("click", closeDrawer);
+  drawer.querySelector(".history-drawer-close").addEventListener("click", closeDrawer);
+
+  drawer.querySelector("#ch-save-btn").addEventListener("click", async () => {
+    const ct = (drawer.querySelector("#ch-type").value || drawer.querySelector("#ch-type").getAttribute("value") || "").trim();
+    const name = drawer.querySelector("#ch-name").value.trim();
+    if (!ct) { flash("Select a channel type.", true); return; }
+    if (!name) { flash("Name is required.", true); return; }
+
+    const payload = {channel_type: ct, name, enabled: drawer.querySelector("#ch-enabled").checked};
+
+    if (ct === "slack" || ct === "teams") {
+      payload.webhook_url = drawer.querySelector("#ch-url").value.trim();
+    } else if (ct === "webhook") {
+      payload.url = drawer.querySelector("#ch-url").value.trim();
+      const hdrs = drawer.querySelector("#ch-headers").value.trim();
+      if (hdrs) {
+        try { payload.headers = JSON.parse(hdrs); } catch { flash("Invalid JSON in headers.", true); return; }
+      }
+      const secret = drawer.querySelector("#ch-secret").value.trim();
+      if (secret) payload.secret = secret;
+    }
+
+    const checkedTypes = [...drawer.querySelectorAll("#ch-alert-types input:checked")].map((i) => i.value);
+    if (checkedTypes.length) payload.alert_types = checkedTypes;
+    payload.min_severity = drawer.querySelector("#ch-min-sev").value;
+
+    if (isEdit) payload.channel_id = existing.id;
+
+    try {
+      await api("/api/notification-channels", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload),
+      });
+      flash(isEdit ? "Channel updated." : "Channel created.");
+      closeDrawer();
+      loadNotificationChannels();
+    } catch (e) { flash(e.message, true); }
+  });
+}
+
+async function showChannelLogs(channelId) {
+  let old = document.getElementById("channel-logs-drawer");
+  if (old) old.remove();
+
+  const drawer = document.createElement("div");
+  drawer.id = "channel-logs-drawer";
+  drawer.className = "history-drawer";
+  drawer.innerHTML = `
+    <div class="history-drawer-backdrop"></div>
+    <div class="history-drawer-panel">
+      <div class="history-drawer-header">
+        <h3>Delivery Logs</h3>
+        <button type="button" class="history-drawer-close">&times;</button>
+      </div>
+      <div class="history-drawer-body">
+        <p class="muted">Loading...</p>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(drawer);
+
+  drawer.querySelector(".history-drawer-backdrop").addEventListener("click", () => drawer.remove());
+  drawer.querySelector(".history-drawer-close").addEventListener("click", () => drawer.remove());
+
+  const bodyEl = drawer.querySelector(".history-drawer-body");
+  try {
+    const data = await api(`/api/notification-channels/${channelId}/logs`);
+    const logs = data.logs || [];
+    if (logs.length === 0) {
+      bodyEl.innerHTML = `<p class="muted">No delivery attempts yet.</p>`;
+    } else {
+      bodyEl.innerHTML = logs.map((log) => {
+        const statusClass = log.status === "sent" ? "badge-completed" : log.status === "failed" ? "badge-failed" : "badge-queued";
+        return `<div class="history-item">
+          <div class="history-item-header">
+            <span class="history-item-type">${escapeHtml(log.alert_title || `Alert #${log.alert_id}`)}</span>
+            <span class="history-item-time">${formatDate(log.created_at)}</span>
+          </div>
+          <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;margin-top:0.2rem">
+            <span class="badge ${statusClass}">${log.status}</span>
+            ${log.response_code ? `<span class="muted" style="font-size:0.72rem">HTTP ${log.response_code}</span>` : ""}
+            <span class="muted" style="font-size:0.72rem">Attempt ${log.attempt_number}</span>
+          </div>
+          ${log.response_body ? `<p class="muted" style="font-size:0.72rem;margin-top:0.2rem;word-break:break-all">${escapeHtml(log.response_body.substring(0, 200))}</p>` : ""}
+        </div>`;
+      }).join("");
+    }
+  } catch {
+    bodyEl.innerHTML = `<p class="muted">Failed to load logs.</p>`;
+  }
+}
+
+document.getElementById("add-channel-btn")?.addEventListener("click", () => showChannelForm());
+
 function setupRemediationDelegation() {
   const targets = ["scan-detail", "findings-list"];
   targets.forEach((id) => {
@@ -6181,7 +6467,7 @@ setupScheduleForm();
 setupRemediationDelegation();
 
 loadData()
-  .then(() => Promise.all([handleShareLink(), loadSchedules(), loadAlerts(), loadIntegrations(), loadRemediationSummary()]))
+  .then(() => Promise.all([handleShareLink(), loadSchedules(), loadAlerts(), loadIntegrations(), loadRemediationSummary(), loadNotificationChannels()]))
   .catch((error) => flash(error.message, true));
 
 window.setInterval(() => {

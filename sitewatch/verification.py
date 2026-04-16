@@ -219,9 +219,12 @@ class AssetVerificationService:
         if dns is not None:
             try:
                 resolver = dns.resolver.Resolver(configure=True)
-                # Fall back to public resolvers if the system has none configured.
-                if not resolver.nameservers:
-                    resolver.nameservers = ["1.1.1.1", "8.8.8.8"]
+                # Query public resolvers first (Cloudflare, then Google) for
+                # consistent behavior across environments. Fall back to any
+                # system-configured nameservers as additional candidates.
+                system_ns = list(resolver.nameservers or [])
+                preferred = ["1.1.1.1", "8.8.8.8"]
+                resolver.nameservers = preferred + [ns for ns in system_ns if ns not in preferred]
                 resolver.lifetime = 8.0
                 resolver.timeout = 4.0
                 answer = resolver.resolve(record_name, "TXT", raise_on_no_answer=True)
@@ -241,6 +244,10 @@ class AssetVerificationService:
                 raise RuntimeError(f"no DNS nameservers reachable for {record_name}") from exc
             except dns.exception.Timeout as exc:  # type: ignore[attr-defined]
                 raise RuntimeError(f"DNS lookup timed out for {record_name}") from exc
+            except Exception:
+                # Unexpected dnspython error — fall through to legacy shell
+                # resolvers as a last-resort recovery path.
+                pass
 
         # Fallback path: shell out to dig/nslookup/host if dnspython is missing
         # or its query failed for an unexpected reason. This preserves the

@@ -9,6 +9,7 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -439,6 +440,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/scans/") and "/shares/" in parsed.path and parsed.path.endswith("/revoke"):
             self._revoke_report_share(parsed.path)
             return
+        if parsed.path == "/api/shares":
+            self._create_share_generic()
+            return
+        if parsed.path.startswith("/api/shares/") and parsed.path.endswith("/revoke"):
+            self._revoke_share_generic(parsed.path)
+            return
         if parsed.path == "/api/integrations":
             self._save_integration()
             return
@@ -580,6 +587,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_response({
                 "members": self.server.state.database.list_client_members(client_id),
             })
+            return
+        if parsed_url.path == "/api/shares":
+            self._list_shares_generic(parsed_url.query)
+            return
+        if parsed_url.path.startswith("/api/shares/") and parsed_url.path.endswith("/access-log"):
+            self._share_access_log(parsed_url.path)
             return
         if parsed_url.path == "/api/branding":
             # Workspace-level branding is readable by anyone signed in so the UI
@@ -2074,6 +2087,143 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return f"{proto}://{host}/share/{token}"
         return f"/share/{token}"
 
+    # ----- Generic share endpoints (scope: scan | asset | client) ----------
+
+    _VALID_SHARE_SCOPES = ("scan", "asset", "client")
+
+    def _resolve_expires_at(self, body: dict[str, Any]) -> str | None | tuple[None, str]:
+        """Compute ISO expires_at from the request body.
+
+        Accepts ttl_hours (number, 0/blank = no expiry) OR explicit expires_at.
+        Returns ISO timestamp, None for no expiry, or (None, error_msg) tuple.
+        """
+        if "expires_at" in body and body["expires_at"]:
+            raw = str(body["expires_at"]).strip()
+            try:
+                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                return (None, "expires_at must be ISO-8601")
+            if dt <= datetime.now(timezone.utc):
+                return (None, "expires_at must be in the future")
+            return dt.isoformat()
+        ttl = body.get("ttl_hours")
+        if ttl in (None, "", 0, "0"):
+            return None
+        try:
+            hours = float(ttl)
+        except (TypeError, ValueError):
+            return (None, "ttl_hours must be numeric")
+        if hours <= 0 or hours > 24 * 365:
+            return (None, "ttl_hours must be between 0 and 8760")
+        exp = datetime.now(timezone.utc) + timedelta(hours=hours)
+        return exp.isoformat()
+
+    def _create_share_generic(self) -> None:
+        if not self._require_permission("report.share"):
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        scope_type = str(body.get("scope_type", "")).strip()
+        if scope_type not in self._VALID_SHARE_SCOPES:
+            self._json_error("invalid_scope", "scope_type must be one of scan|asset|client",
+                             category="validation", phase="request")
+            return
+        try:
+            scope_id = int(body.get("scope_id"))
+        except (TypeError, ValueError):
+            self._json_error("invalid_scope_id", "scope_id is required",
+                             category="validation", phase="request")
+            return
+        exp = self._resolve_expires_at(body)
+        if isinstance(exp, tuple):
+            self._json_error("invalid_expiration", exp[1],
+                             category="validation", phase="request")
+            return
+        password = str(body.get("password", "") or "")
+        if password and len(password) < 4:
+            self._json_error("password_too_short", "Password must be at least 4 characters",
+                             category="validation", phase="request")
+            return
+        label = str(body.get("label", "") or "")
+        user = self._current_user or {}
+        share = self.server.state.database.create_share(
+            scope_type=scope_type, scope_id=scope_id,
+            expires_at=exp, password=password, label=label,
+            created_by_user_id=user.get("user_id"),
+            created_by_name=user.get("email", ""),
+        )
+        if not share:
+            self._json_error("scope_not_found", "Share target does not exist",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        share["status"] = self.server.state.database.share_status(share)
+        share["share_url"] = self._build_share_url(share["token"])
+        self._audit("share.create", scope_type, str(scope_id), {
+            "share_id": share["id"],
+            "expires_at": share.get("expires_at"),
+            "password_required": bool(share.get("password_required")),
+        })
+        self._json_response({"ok": True, "share": share, "share_url": share["share_url"]},
+                            HTTPStatus.CREATED)
+
+    def _list_shares_generic(self, query: str) -> None:
+        if not self._require_permission("report.share"):
+            return
+        params = parse_qs(query or "")
+        scope_type = (params.get("scope_type", [""])[0] or "").strip() or None
+        scope_id_raw = (params.get("scope_id", [""])[0] or "").strip()
+        scope_id = None
+        if scope_id_raw:
+            try:
+                scope_id = int(scope_id_raw)
+            except ValueError:
+                self._json_error("invalid_scope_id", "scope_id must be numeric",
+                                 category="validation", phase="request")
+                return
+        if scope_type and scope_type not in self._VALID_SHARE_SCOPES:
+            self._json_error("invalid_scope", "scope_type must be one of scan|asset|client",
+                             category="validation", phase="request")
+            return
+        shares = self.server.state.database.list_shares(scope_type=scope_type, scope_id=scope_id)
+        for s in shares:
+            s["status"] = self.server.state.database.share_status(s)
+            s["share_url"] = self._build_share_url(s["token"])
+        self._json_response({"shares": shares})
+
+    def _revoke_share_generic(self, path: str) -> None:
+        if not self._require_permission("report.share"):
+            return
+        try:
+            share_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_share_id", "Invalid share id",
+                             category="validation", phase="request")
+            return
+        ok = self.server.state.database.revoke_report_share(share_id)
+        if not ok:
+            self._json_error("share_not_found", "Share not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        self._audit("share.revoke", "share", str(share_id), {})
+        self._json_response({"ok": True})
+
+    def _share_access_log(self, path: str) -> None:
+        if not self._require_permission("report.share"):
+            return
+        try:
+            share_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_share_id", "Invalid share id",
+                             category="validation", phase="request")
+            return
+        events = self.server.state.database.list_share_access(share_id, limit=100)
+        self._json_response({"events": events})
+
     # =====================================================================
     # Public share surface (no login required)
     # =====================================================================
@@ -2178,34 +2328,164 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             )
             return
 
+        scope_type = str(share.get("scope_type") or "scan")
+        scope_id = int(share.get("scope_id") or share.get("scan_id") or 0)
+        ip = self._client_ip()
+        ua = self.headers.get("User-Agent", "")[:256]
+        db = self.server.state.database
+
+        # /share/<token>/data — scope-specific summary payload.
         if sub == "data":
-            scan = self.server.state.database.get_scan_detail(int(share["scan_id"]))
-            if not scan:
-                self._share_not_found()
+            if scope_type == "scan":
+                scan = db.get_scan_detail(scope_id)
+                if not scan:
+                    self._share_not_found()
+                    return
+                db.record_share_access(int(share["id"]), ip)
+                db.log_share_access(int(share["id"]), ip=ip, user_agent=ua, outcome="view")
+                payload = self._client_view_payload(scan, share=share)
+                payload["scope_type"] = "scan"
+                self._json_response(payload)
                 return
-            self.server.state.database.record_share_access(int(share["id"]))
-            payload = self._client_view_payload(scan, share=share)
-            self._json_response(payload)
+            if scope_type == "asset":
+                payload = self._share_asset_index(scope_id)
+                if payload is None:
+                    self._share_not_found()
+                    return
+                db.record_share_access(int(share["id"]), ip)
+                db.log_share_access(int(share["id"]), ip=ip, user_agent=ua, outcome="view")
+                self._json_response(payload)
+                return
+            if scope_type == "client":
+                payload = self._share_client_index(scope_id)
+                if payload is None:
+                    self._share_not_found()
+                    return
+                db.record_share_access(int(share["id"]), ip)
+                db.log_share_access(int(share["id"]), ip=ip, user_agent=ua, outcome="view")
+                self._json_response(payload)
+                return
+            self._share_not_found()
             return
 
-        if sub == "report.pdf":
-            scan = self.server.state.database.get_scan_detail(int(share["scan_id"]))
+        # /share/<token>/report.pdf — only valid for scan-scope (legacy convenience).
+        if sub == "report.pdf" and scope_type == "scan":
+            scan = db.get_scan_detail(scope_id)
             if not scan:
                 self._share_not_found()
                 return
-            detail = self._scan_detail_payload(scan)
-            try:
-                from sitewatch.pdf_report import generate_pdf
-                pdf_bytes = generate_pdf(detail, client_mode=True)
-            except Exception as exc:
-                self.server.state.logger.error("Share PDF generation failed: %s", exc, exc_info=True)
-                self._json_error("pdf_generation_failed", "PDF generation failed", category="internal", phase="export", status=HTTPStatus.INTERNAL_SERVER_ERROR)
-                return
-            self.server.state.database.record_share_access(int(share["id"]))
-            self._file_response(pdf_bytes, content_type="application/pdf", filename=f"sitewatch-report-{share['scan_id']}.pdf")
+            self._serve_share_pdf(share, scan, ip, ua)
             return
+
+        # /share/<token>/scan/<id>/data and /report.pdf — nested access for
+        # asset- and client-scoped tokens. Strict scope ownership check.
+        if len(parts) >= 6 and parts[3] == "scan":
+            try:
+                nested_scan_id = int(parts[4])
+            except ValueError:
+                self._share_not_found()
+                return
+            if not self._scan_in_share_scope(nested_scan_id, scope_type, scope_id):
+                self._share_not_found()
+                return
+            scan = db.get_scan_detail(nested_scan_id)
+            if not scan:
+                self._share_not_found()
+                return
+            tail = parts[5]
+            if tail == "data":
+                db.record_share_access(int(share["id"]), ip)
+                db.log_share_access(int(share["id"]), ip=ip, user_agent=ua,
+                                    outcome=f"view:scan:{nested_scan_id}")
+                payload = self._client_view_payload(scan, share=share)
+                payload["scope_type"] = scope_type
+                self._json_response(payload)
+                return
+            if tail == "report.pdf":
+                self._serve_share_pdf(share, scan, ip, ua)
+                return
 
         self._send_simple_response(HTTPStatus.NOT_FOUND, "Not found")
+
+    def _serve_share_pdf(self, share: dict[str, Any], scan: dict[str, Any], ip: str, ua: str) -> None:
+        db = self.server.state.database
+        detail = self._scan_detail_payload(scan)
+        try:
+            from sitewatch.pdf_report import generate_pdf
+            pdf_bytes = generate_pdf(detail, client_mode=True)
+        except Exception as exc:
+            self.server.state.logger.error("Share PDF generation failed: %s", exc, exc_info=True)
+            self._json_error("pdf_generation_failed", "PDF generation failed",
+                             category="internal", phase="export",
+                             status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        db.record_share_access(int(share["id"]), ip)
+        db.log_share_access(int(share["id"]), ip=ip, user_agent=ua,
+                            outcome=f"download:scan:{scan['id']}")
+        self._file_response(pdf_bytes, content_type="application/pdf",
+                            filename=f"sitewatch-report-{scan['id']}.pdf")
+
+    def _scan_in_share_scope(self, scan_id: int, scope_type: str, scope_id: int) -> bool:
+        """Strict server-side scope check for nested scan access."""
+        db = self.server.state.database
+        if scope_type == "scan":
+            return scan_id == scope_id
+        if scope_type == "asset":
+            scan = db.get_scan(scan_id)
+            return bool(scan and int(scan.get("asset_id") or 0) == scope_id)
+        if scope_type == "client":
+            scan = db.get_scan(scan_id)
+            if not scan:
+                return False
+            asset = db.get_asset(int(scan.get("asset_id") or 0))
+            return bool(asset and int(asset.get("client_id") or 0) == scope_id)
+        return False
+
+    def _share_asset_index(self, asset_id: int) -> dict[str, Any] | None:
+        db = self.server.state.database
+        asset = db.get_asset(asset_id)
+        if not asset:
+            return None
+        scans = db.list_scans(asset_id) or []
+        return {
+            "scope_type": "asset",
+            "asset": {"id": asset["id"], "name": asset.get("name"), "base_url": asset.get("base_url")},
+            "scans": self._summarize_scans_for_share(scans),
+        }
+
+    def _share_client_index(self, client_id: int) -> dict[str, Any] | None:
+        db = self.server.state.database
+        client = db.get_client(client_id)
+        if not client:
+            return None
+        assets = db.list_assets_for_client(client_id) or []
+        scans_by_asset = []
+        for a in assets:
+            scans = db.list_scans(int(a["id"])) or []
+            scans_by_asset.append({
+                "asset": {"id": a["id"], "name": a.get("name"), "base_url": a.get("base_url")},
+                "scans": self._summarize_scans_for_share(scans),
+            })
+        return {
+            "scope_type": "client",
+            "client": {"id": client["id"], "name": client.get("name")},
+            "assets": scans_by_asset,
+        }
+
+    @staticmethod
+    def _summarize_scans_for_share(scans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out = []
+        for s in scans:
+            if str(s.get("status")) != "completed":
+                continue
+            out.append({
+                "id": s["id"],
+                "scanner": s.get("scanner"),
+                "mode": s.get("mode"),
+                "completed_at": s.get("completed_at"),
+                "target": s.get("target"),
+            })
+        return out
 
     def _handle_share_post(self, parsed: Any) -> None:
         # /share/<token>/unlock -> verify password, set short-lived cookie

@@ -1379,12 +1379,21 @@ function bindAssetDetailClicks(root) {
   root.querySelectorAll("[data-asset-id]").forEach((assetEl) => {
     assetEl.addEventListener("click", async (e) => {
       if (e.target.closest("[data-jump-to-scans]")) return;
+      if (e.target.closest("[data-share-asset]")) return;
       const assetId = Number(assetEl.dataset.assetId);
       state.selectedAssetId = assetId;
       syncSelectedAssetControls();
       renderAssets();
       await loadAssetDetail(assetId);
       updateScannerNote();
+    });
+  });
+  root.querySelectorAll("[data-share-asset]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const assetId = Number(btn.dataset.shareAsset);
+      const name = btn.dataset.shareAssetName || `Asset #${assetId}`;
+      openShareModalScoped({ scopeType: "asset", scopeId: assetId, label: name });
     });
   });
   root.querySelectorAll("[data-jump-to-scans]").forEach((btn) => {
@@ -1488,6 +1497,7 @@ function renderAssets() {
         <td>${asset.finding_count}</td>
         <td>
           ${scanCount > 0 ? `<button type="button" class="btn-sm secondary" data-jump-to-scans="${asset.id}" title="Filter scans to this asset">Scans (${scanCount}) ↓</button>` : ""}
+          ${scanCount > 0 ? `<button type="button" class="btn-sm secondary" data-share-asset="${asset.id}" data-share-asset-name="${escapeHtml(asset.name)}" title="Generate share link for this asset">Share asset</button>` : ""}
         </td>
       </tr>
     `})
@@ -2382,6 +2392,23 @@ function getReportStatus(scanId) {
   return _reportStatuses[String(scanId)] || "draft";
 }
 async function openShareModal(scanId) {
+  return openShareModalScoped({ scopeType: "scan", scopeId: scanId, label: `Scan #${scanId}` });
+}
+
+async function openShareModalScoped(opts) {
+  const scopeType = opts.scopeType;
+  const scopeId = Number(opts.scopeId);
+  const scopeLabel = opts.label || `${scopeType} #${scopeId}`;
+  const titleByScope = {
+    scan: "Share scan report with client",
+    asset: "Share asset history with client",
+    client: "Share entire client portal",
+  };
+  const introByScope = {
+    scan: "Generate a public link your client can open without an account. The client view hides sensitive technical details.",
+    asset: "Share every completed scan for this asset. Recipients can pick a scan from the list and view its sanitized report.",
+    client: "Share the full client portal: every asset and every completed scan. Use sparingly — this is the broadest scope.",
+  };
   let modal = document.getElementById("share-modal-overlay");
   if (modal) modal.remove();
   modal = document.createElement("div");
@@ -2390,15 +2417,19 @@ async function openShareModal(scanId) {
   modal.innerHTML = `
     <div class="modal-card share-modal-card" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
       <header class="share-modal-head">
-        <h2 id="share-modal-title">Share report with client</h2>
+        <h2 id="share-modal-title">${escapeHtmlSafe(titleByScope[scopeType] || "Share")}</h2>
         <button type="button" class="modal-close" id="share-modal-close" aria-label="Close">&times;</button>
       </header>
       <p class="share-modal-intro">
-        Generate a public link your client can open without an account. The client view hides
-        sensitive technical details (evidence, fingerprints, internal IDs).
+        ${escapeHtmlSafe(introByScope[scopeType] || "")}
+        <span class="share-scope-tag">Scope: ${escapeHtmlSafe(scopeLabel)}</span>
       </p>
       <form id="share-create-form" class="share-create-form">
         <div class="share-form-row">
+          <label>
+            Label (optional)
+            <input type="text" name="label" placeholder="e.g. Q2 board review" maxlength="80" />
+          </label>
           <label>
             Expires in
             <select name="ttl_hours">
@@ -2436,7 +2467,8 @@ async function openShareModal(scanId) {
   const refreshList = async () => {
     const listEl = document.getElementById("share-list");
     try {
-      const data = await api(`/api/scans/${scanId}/shares`);
+      const qs = `scope_type=${encodeURIComponent(scopeType)}&scope_id=${encodeURIComponent(scopeId)}`;
+      const data = await api(`/api/shares?${qs}`);
       const shares = (data && data.shares) || [];
       if (!shares.length) {
         listEl.innerHTML = `<p class="share-list-empty">No share links yet.</p>`;
@@ -2458,7 +2490,7 @@ async function openShareModal(scanId) {
           if (!confirm("Revoke this share link? This cannot be undone.")) return;
           const shareId = btn.getAttribute("data-revoke-share");
           try {
-            await api(`/api/scans/${scanId}/shares/${shareId}/revoke`, { method: "POST" });
+            await api(`/api/shares/${shareId}/revoke`, { method: "POST" });
             await refreshList();
           } catch (err) {
             flash(err && err.message ? err.message : "Could not revoke share link.", true);
@@ -2476,18 +2508,22 @@ async function openShareModal(scanId) {
     errEl.textContent = "";
     const fd = new FormData(ev.target);
     const body = {};
+    body.scope_type = scopeType;
+    body.scope_id = scopeId;
     const ttl = fd.get("ttl_hours");
     if (ttl) body.ttl_hours = Number(ttl);
     const pwd = (fd.get("password") || "").toString().trim();
     if (pwd) body.password = pwd;
+    const lbl = (fd.get("label") || "").toString().trim();
+    if (lbl) body.label = lbl;
     try {
-      const result = await api(`/api/scans/${scanId}/share`, {
+      const result = await api(`/api/shares`, {
         method: "POST",
         body: JSON.stringify(body),
       });
       const url = (result && result.share_url) || "";
       try { await navigator.clipboard.writeText(url); } catch (_) {}
-      setReportStatus(scanId, "sent");
+      if (scopeType === "scan") setReportStatus(scopeId, "sent");
       flash("Share link created and copied to clipboard.");
       ev.target.reset();
       await refreshList();
@@ -7339,10 +7375,17 @@ function renderClientsList() {
   }
   el.innerHTML = _clientsState.clients.map((c) => {
     const sel = c.id === _clientsState.selectedId ? " style=\"outline:1px solid #2563eb\"" : "";
-    return `<div class="user-card"${sel}><div><div class="user-name">${escapeHtml(c.name)}</div><div class="user-email">id #${c.id} · created ${escapeHtml(c.created_at || "")}</div></div><div class="user-actions"><button class="btn-sm js-client-open" data-cid="${c.id}">Manage</button></div></div>`;
+    return `<div class="user-card"${sel}><div><div class="user-name">${escapeHtml(c.name)}</div><div class="user-email">id #${c.id} · created ${escapeHtml(c.created_at || "")}</div></div><div class="user-actions"><button class="btn-sm js-client-open" data-cid="${c.id}">Manage</button> <button class="btn-sm js-client-share" data-cid="${c.id}" data-cname="${escapeHtml(c.name)}">Share portal</button></div></div>`;
   }).join("");
   el.querySelectorAll(".js-client-open").forEach((b) => {
     b.addEventListener("click", () => openClientDetail(parseInt(b.dataset.cid, 10)));
+  });
+  el.querySelectorAll(".js-client-share").forEach((b) => {
+    b.addEventListener("click", () => openShareModalScoped({
+      scopeType: "client",
+      scopeId: parseInt(b.dataset.cid, 10),
+      label: b.dataset.cname || `Client #${b.dataset.cid}`,
+    }));
   });
 }
 

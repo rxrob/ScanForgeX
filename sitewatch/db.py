@@ -332,7 +332,10 @@ CREATE TABLE IF NOT EXISTS client_sessions (
 
 CREATE TABLE IF NOT EXISTS report_shares (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    scan_id INTEGER NOT NULL,
+    scan_id INTEGER NOT NULL DEFAULT 0,
+    scope_type TEXT NOT NULL DEFAULT 'scan',
+    scope_id INTEGER NOT NULL DEFAULT 0,
+    label TEXT NOT NULL DEFAULT '',
     token TEXT NOT NULL UNIQUE,
     expires_at TEXT,
     password_hash TEXT NOT NULL DEFAULT '',
@@ -342,10 +345,22 @@ CREATE TABLE IF NOT EXISTS report_shares (
     revoked INTEGER NOT NULL DEFAULT 0,
     access_count INTEGER NOT NULL DEFAULT 0,
     last_accessed_at TEXT,
-    FOREIGN KEY (scan_id) REFERENCES scans(id)
+    last_accessed_ip TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_report_shares_token ON report_shares(token);
 CREATE INDEX IF NOT EXISTS idx_report_shares_scan ON report_shares(scan_id);
+-- idx_report_shares_scope is created post-migration (see _migrate)
+
+CREATE TABLE IF NOT EXISTS share_access_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    share_id INTEGER NOT NULL,
+    accessed_at TEXT NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL DEFAULT 'view',
+    FOREIGN KEY (share_id) REFERENCES report_shares(id)
+);
+CREATE INDEX IF NOT EXISTS idx_share_access_share ON share_access_log(share_id);
 
 -- Generic background job queue (SQLite-backed)
 CREATE TABLE IF NOT EXISTS jobs (
@@ -532,6 +547,19 @@ class Database:
                 "UPDATE scans SET scan_reason = 'Requested from the SiteWatch interface.' WHERE scan_reason = ''"
             )
             self._migrate_auth_profiles(connection)
+            # Share-link scope expansion: legacy rows are scan-scoped.
+            self._ensure_column(connection, "report_shares", "scope_type", "TEXT NOT NULL DEFAULT 'scan'")
+            self._ensure_column(connection, "report_shares", "scope_id", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(connection, "report_shares", "label", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "report_shares", "last_accessed_ip", "TEXT NOT NULL DEFAULT ''")
+            connection.execute(
+                "UPDATE report_shares SET scope_type='scan', scope_id=scan_id "
+                "WHERE scope_id = 0 AND scan_id > 0"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_report_shares_scope "
+                "ON report_shares(scope_type, scope_id)"
+            )
             connection.commit()
 
     def create_asset(
@@ -4043,6 +4071,8 @@ class Database:
             return "MEDIUM"
         return "LOW"
 
+    _VALID_SHARE_SCOPES = ("scan", "asset", "client")
+
     def create_report_share(
         self,
         scan_id: int,
@@ -4052,30 +4082,98 @@ class Database:
         created_by_user_id: int | None = None,
         created_by_name: str = "",
     ) -> dict[str, Any] | None:
+        """Backwards-compatible entrypoint — creates a scan-scoped share."""
+        return self.create_share(
+            scope_type="scan", scope_id=int(scan_id),
+            expires_at=expires_at, password=password,
+            created_by_user_id=created_by_user_id,
+            created_by_name=created_by_name,
+        )
+
+    def create_share(
+        self,
+        *,
+        scope_type: str,
+        scope_id: int,
+        expires_at: str | None = None,
+        password: str = "",
+        label: str = "",
+        created_by_user_id: int | None = None,
+        created_by_name: str = "",
+    ) -> dict[str, Any] | None:
+        """Create a share link for a scan, asset, or client.
+
+        Returns None if the scope target does not exist. Tokens are generated
+        with `secrets.token_urlsafe(32)` (~256 bits of entropy)."""
+        if scope_type not in self._VALID_SHARE_SCOPES:
+            return None
+        scope_id = int(scope_id)
         with self._lock, self._connect() as conn:
-            scan = conn.execute("SELECT id FROM scans WHERE id = ?", (scan_id,)).fetchone()
-            if not scan:
+            target_table = {"scan": "scans", "asset": "assets", "client": "clients"}[scope_type]
+            target = conn.execute(
+                f"SELECT id FROM {target_table} WHERE id = ?", (scope_id,),
+            ).fetchone()
+            if not target:
                 return None
             token = secrets.token_urlsafe(32)
             pw_hash = self._hash_password(password) if password else ""
             now = utc_now()
+            # scan_id is preserved for legacy queries: only meaningful for scan-scoped rows.
+            legacy_scan_id = scope_id if scope_type == "scan" else 0
             conn.execute(
-                "INSERT INTO report_shares (scan_id, token, expires_at, password_hash, "
-                "created_by_user_id, created_by_name, created_at, revoked, access_count) "
-                "VALUES (?,?,?,?,?,?,?,0,0)",
-                (scan_id, token, expires_at, pw_hash, created_by_user_id, created_by_name, now),
+                "INSERT INTO report_shares (scan_id, scope_type, scope_id, label, token, "
+                "expires_at, password_hash, created_by_user_id, created_by_name, "
+                "created_at, revoked, access_count) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,0,0)",
+                (legacy_scan_id, scope_type, scope_id, str(label or "")[:200],
+                 token, expires_at, pw_hash, created_by_user_id, created_by_name, now),
             )
             conn.commit()
             row = conn.execute("SELECT * FROM report_shares WHERE token = ?", (token,)).fetchone()
             return self._safe_share(row) if row else None
 
     def list_report_shares(self, scan_id: int) -> list[dict[str, Any]]:
+        return self.list_shares(scope_type="scan", scope_id=int(scan_id))
+
+    def list_shares(
+        self, *, scope_type: str | None = None, scope_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM report_shares"
+        params: list[Any] = []
+        clauses: list[str] = []
+        if scope_type:
+            clauses.append("scope_type = ?")
+            params.append(scope_type)
+        if scope_id is not None:
+            clauses.append("scope_id = ?")
+            params.append(int(scope_id))
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at DESC"
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._safe_share(r) for r in rows]
+
+    def list_share_access(self, share_id: int, limit: int = 50) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM report_shares WHERE scan_id = ? ORDER BY created_at DESC",
-                (scan_id,),
+                "SELECT id, accessed_at, ip, user_agent, outcome FROM share_access_log "
+                "WHERE share_id = ? ORDER BY id DESC LIMIT ?",
+                (int(share_id), int(limit)),
             ).fetchall()
-            return [self._safe_share(r) for r in rows]
+            return [dict(r) for r in rows]
+
+    def log_share_access(
+        self, share_id: int, *, ip: str = "", user_agent: str = "", outcome: str = "view",
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO share_access_log (share_id, accessed_at, ip, user_agent, outcome) "
+                "VALUES (?,?,?,?,?)",
+                (int(share_id), utc_now(), str(ip or "")[:64],
+                 str(user_agent or "")[:256], str(outcome or "view")[:32]),
+            )
+            conn.commit()
 
     def get_report_share_by_token(self, token: str) -> dict[str, Any] | None:
         if not token:
@@ -4101,11 +4199,12 @@ class Database:
             return False
         return self._verify_password(password or "", share["password_hash"])
 
-    def record_share_access(self, share_id: int) -> None:
+    def record_share_access(self, share_id: int, ip: str = "") -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
-                "UPDATE report_shares SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?",
-                (utc_now(), share_id),
+                "UPDATE report_shares SET access_count = access_count + 1, "
+                "last_accessed_at = ?, last_accessed_ip = ? WHERE id = ?",
+                (utc_now(), str(ip or "")[:64], share_id),
             )
             conn.commit()
 

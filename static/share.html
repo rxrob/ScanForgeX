@@ -247,7 +247,89 @@
     list.innerHTML = html;
   }
 
+  function loadNestedScan(scanId) {
+    show("loading"); hide("report");
+    var url = "/share/" + encodeURIComponent(token) + "/scan/" + encodeURIComponent(scanId) + "/data";
+    fetch(url, { credentials: "same-origin", headers: { "Accept": "application/json" } })
+      .then(function(r) {
+        if (r.status === 404) { showError("Scan not available in this share."); return null; }
+        if (!r.ok) { showError("Could not load report (HTTP " + r.status + ")."); return null; }
+        return r.json();
+      })
+      .then(function(d) {
+        if (!d) return;
+        d.__nested_pdf = "/share/" + encodeURIComponent(token) + "/scan/" + encodeURIComponent(scanId) + "/report.pdf";
+        d.__back = true;
+        renderScanReport(d);
+      })
+      .catch(function() { showError("Network error. Please try again."); });
+  }
+
+  function renderIndex(data) {
+    hide("loading"); hide("password"); hide("error");
+    show("report");
+    var title = data.scope_type === "client"
+      ? "Client portal: " + (data.client && data.client.name ? data.client.name : "")
+      : "Asset reports: " + (data.asset && data.asset.name ? data.asset.name : "");
+    $("report-title").textContent = title;
+    $("company-name").textContent = "SiteWatch";
+    $("client-name").textContent = "your team";
+    $("target-url").textContent = data.scope_type === "client"
+      ? (data.client && data.client.name) || "—"
+      : (data.asset && (data.asset.base_url || data.asset.name)) || "—";
+    $("completed-at").textContent = "—";
+    $("pdf-link").style.display = "none";
+
+    var badge = $("risk-badge");
+    badge.className = "risk-badge risk-INFO";
+    $("risk-value").textContent = "INDEX";
+    $("what-this-means").textContent = "Pick a scan below to view its sanitized client report.";
+    $("severity-row").innerHTML = "";
+    $("next-steps").innerHTML = "";
+    $("change-panel").classList.add("hidden");
+
+    var groups = [];
+    if (data.scope_type === "asset") {
+      groups.push({ label: data.asset && data.asset.name, scans: data.scans || [] });
+    } else {
+      (data.assets || []).forEach(function(a) {
+        groups.push({ label: a.asset && a.asset.name, scans: a.scans || [] });
+      });
+    }
+    var html = "";
+    groups.forEach(function(g) {
+      html += '<div style="margin-bottom:18px"><h3 style="margin:8px 0">' + escapeHtml(g.label || "Asset") + "</h3>";
+      if (!g.scans.length) {
+        html += '<p class="finding-summary">No completed scans.</p></div>';
+        return;
+      }
+      g.scans.forEach(function(s) {
+        var label = (s.scanner || "scan") + " · " + (s.mode || "") + " · " + formatDate(s.completed_at);
+        html += '<article class="finding" style="cursor:pointer" data-pick-scan="' + s.id + '">' +
+          '<div class="finding-head"><h3>' + escapeHtml(label) + "</h3></div>" +
+          (s.target ? '<div class="finding-url">' + escapeHtml(s.target) + "</div>" : "") +
+          '<p class="finding-summary">Click to open this scan report.</p>' +
+          "</article>";
+      });
+      html += "</div>";
+    });
+    $("findings-count").textContent = "";
+    $("findings-list").innerHTML = html;
+    Array.prototype.forEach.call(document.querySelectorAll("[data-pick-scan]"), function(el) {
+      el.addEventListener("click", function() { loadNestedScan(el.getAttribute("data-pick-scan")); });
+    });
+  }
+
   function renderReport(data) {
+    if (data && (data.scope_type === "asset" || data.scope_type === "client")) {
+      window.__lastIndex = data;
+      renderIndex(data);
+      return;
+    }
+    renderScanReport(data);
+  }
+
+  function renderScanReport(data) {
     hide("loading"); hide("password"); hide("error");
     show("report");
 
@@ -257,7 +339,17 @@
     $("client-name").textContent = meta.client_name || "your team";
     $("target-url").textContent = meta.target || "—";
     $("completed-at").textContent = formatDate(meta.completed_at);
-    $("pdf-link").href = PDF_URL;
+    $("pdf-link").href = data.__nested_pdf || PDF_URL;
+    $("pdf-link").style.display = "";
+    if (data.__back && window.__lastIndex) {
+      var back = document.createElement("button");
+      back.type = "button";
+      back.textContent = "← Back to scan list";
+      back.style.cssText = "margin:8px 0 16px;background:transparent;border:1px solid #ccc;border-radius:4px;padding:6px 12px;cursor:pointer";
+      back.onclick = function() { renderIndex(window.__lastIndex); };
+      var rep = $("report");
+      rep.insertBefore(back, rep.firstChild);
+    }
 
     var rating = data.risk_rating || "LOW";
     var badge = $("risk-badge");

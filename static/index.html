@@ -556,6 +556,42 @@
             <select id="client-assign-asset-select" class="scan-select" style="max-width:320px"></select>
             <button class="btn-sm" id="client-assign-asset-btn">Assign</button>
           </div>
+
+          <h4 style="margin:20px 0 6px">White-label branding</h4>
+          <p class="muted" style="font-size:12px;margin:0 0 8px">Applied to this client's portal and PDF reports. Leave blank to inherit the workspace default.</p>
+          <div class="stack" style="gap:8px;max-width:480px">
+            <label style="font-size:12px;color:#cbd5e1">Company name
+              <input id="cb-company" class="scan-select" placeholder="Acme Security" style="display:block;margin-top:4px" />
+            </label>
+            <label style="font-size:12px;color:#cbd5e1">Footer text
+              <input id="cb-footer" class="scan-select" placeholder="© 2026 Acme — Confidential" style="display:block;margin-top:4px" />
+            </label>
+            <div class="filter-row" style="gap:12px">
+              <div>
+                <label style="font-size:12px;color:#cbd5e1">Primary
+                  <input id="cb-primary" type="color" style="display:block;margin-top:4px;height:32px;width:60px;background:transparent;border:1px solid #334155;border-radius:4px" />
+                </label>
+                <label style="font-size:11px;color:#94a3b8;display:block;margin-top:2px"><input type="checkbox" id="cb-primary-inherit" /> inherit</label>
+              </div>
+              <div>
+                <label style="font-size:12px;color:#cbd5e1">Accent
+                  <input id="cb-accent" type="color" style="display:block;margin-top:4px;height:32px;width:60px;background:transparent;border:1px solid #334155;border-radius:4px" />
+                </label>
+                <label style="font-size:11px;color:#94a3b8;display:block;margin-top:2px"><input type="checkbox" id="cb-accent-inherit" /> inherit</label>
+              </div>
+              <label style="font-size:12px;color:#cbd5e1;flex:1">Logo (PNG/JPG, max 512KB)
+                <input id="cb-logo" type="file" accept="image/png,image/jpeg,image/gif" style="display:block;margin-top:4px;font-size:12px" />
+              </label>
+            </div>
+            <div id="cb-logo-preview" style="display:none">
+              <img id="cb-logo-img" alt="logo preview" style="max-height:48px;max-width:200px;border:1px solid #334155;border-radius:4px;padding:4px;background:#0b1220" />
+              <button class="btn-sm" id="cb-logo-clear" type="button" style="margin-left:8px">Remove logo</button>
+            </div>
+            <div class="filter-row" style="gap:8px">
+              <button class="btn-sm" id="cb-save">Save branding</button>
+              <span id="cb-status" class="muted" style="font-size:12px"></span>
+            </div>
+          </div>
         </div>
       </section>
 

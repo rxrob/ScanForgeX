@@ -7354,7 +7354,26 @@ async function openClientDetail(cid) {
   const c = _clientsState.clients.find((x) => x.id === cid);
   document.getElementById("client-detail-title").textContent = "Client: " + (c ? c.name : "#" + cid);
   document.getElementById("client-invite-result").style.display = "none";
-  await Promise.all([loadClientMembers(cid), loadClientAssets(cid)]);
+  await Promise.all([loadClientMembers(cid), loadClientAssets(cid), loadClientBranding(cid)]);
+}
+
+async function loadClientBranding(cid) {
+  const r = await _clientsApi(`/api/clients/${cid}/branding`);
+  if (!r.ok) return;
+  const b = (r.body && r.body.branding) || {};
+  document.getElementById("cb-company").value = b.company_name || "";
+  document.getElementById("cb-footer").value = b.footer_text || "";
+  // Empty stored color = inherit from workspace; checkbox state mirrors that.
+  document.getElementById("cb-primary").value = b.primary_color || "#2563eb";
+  document.getElementById("cb-accent").value = b.accent_color || "#60a5fa";
+  document.getElementById("cb-primary-inherit").checked = !b.primary_color;
+  document.getElementById("cb-accent-inherit").checked = !b.accent_color;
+  _clientsState.brandingLogo = b.logo_data_url || "";
+  const prev = document.getElementById("cb-logo-preview");
+  const img = document.getElementById("cb-logo-img");
+  if (b.logo_data_url) { img.src = b.logo_data_url; prev.style.display = "block"; }
+  else { prev.style.display = "none"; img.removeAttribute("src"); }
+  document.getElementById("cb-status").textContent = "";
 }
 
 async function loadClientMembers(cid) {
@@ -7460,7 +7479,79 @@ function initClientsTab() {
       else alert((r.body && r.body.error && r.body.error.message) || "Assign failed");
     });
   }
+  initClientBrandingControls();
   loadClients();
+}
+
+const _MAX_LOGO_BYTES = 512 * 1024;
+
+function initClientBrandingControls() {
+  const fileInput = document.getElementById("cb-logo");
+  const clearBtn = document.getElementById("cb-logo-clear");
+  const saveBtn = document.getElementById("cb-save");
+  if (fileInput) {
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      if (file.size > _MAX_LOGO_BYTES) {
+        alert("Logo file is too large. Max 512 KB.");
+        fileInput.value = "";
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || "");
+        if (!dataUrl.startsWith("data:image/")) {
+          alert("Please choose an image file.");
+          return;
+        }
+        if (dataUrl.length > _MAX_LOGO_BYTES) {
+          alert("Encoded logo exceeds the 512 KB limit. Try a smaller image.");
+          return;
+        }
+        _clientsState.brandingLogo = dataUrl;
+        const img = document.getElementById("cb-logo-img");
+        img.src = dataUrl;
+        document.getElementById("cb-logo-preview").style.display = "block";
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  if (clearBtn) {
+    clearBtn.addEventListener("click", () => {
+      _clientsState.brandingLogo = "";
+      document.getElementById("cb-logo").value = "";
+      document.getElementById("cb-logo-preview").style.display = "none";
+      document.getElementById("cb-logo-img").removeAttribute("src");
+    });
+  }
+  if (saveBtn) {
+    saveBtn.addEventListener("click", async () => {
+      const cid = _clientsState.selectedId;
+      if (!cid) return;
+      const status = document.getElementById("cb-status");
+      status.textContent = "Saving…";
+      const primaryInherit = document.getElementById("cb-primary-inherit").checked;
+      const accentInherit = document.getElementById("cb-accent-inherit").checked;
+      const payload = {
+        company_name: document.getElementById("cb-company").value.trim(),
+        footer_text: document.getElementById("cb-footer").value.trim(),
+        primary_color: primaryInherit ? "" : document.getElementById("cb-primary").value,
+        accent_color: accentInherit ? "" : document.getElementById("cb-accent").value,
+        logo_data_url: _clientsState.brandingLogo || "",
+      };
+      const r = await _clientsApi(`/api/clients/${cid}/branding`, {
+        method: "POST", body: JSON.stringify(payload),
+      });
+      if (r.ok) {
+        status.textContent = "Saved.";
+        setTimeout(() => { status.textContent = ""; }, 2500);
+      } else {
+        status.textContent = "";
+        alert((r.body && r.body.error && r.body.error.message) || "Save failed");
+      }
+    });
+  }
 }
 
 (async () => {

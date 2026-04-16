@@ -391,6 +391,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/scans/") and parsed.path.endswith("/branding"):
             self._save_report_branding(parsed.path)
             return
+        if parsed.path == "/api/branding":
+            self._save_workspace_branding()
+            return
+        if parsed.path.startswith("/api/clients/") and parsed.path.endswith("/branding"):
+            self._save_client_branding_route(parsed.path)
+            return
         if parsed.path == "/api/schedules":
             self._create_schedule()
             return
@@ -573,6 +579,25 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 return
             self._json_response({
                 "members": self.server.state.database.list_client_members(client_id),
+            })
+            return
+        if parsed_url.path == "/api/branding":
+            # Workspace-level branding is readable by anyone signed in so the UI
+            # can render the logo / company name everywhere.
+            self._json_response({"branding": self.server.state.database.get_workspace_branding()})
+            return
+        if parsed_url.path.startswith("/api/clients/") and parsed_url.path.endswith("/branding"):
+            user = self._require_permission("client.manage")
+            if not user:
+                return
+            try:
+                client_id = int(parsed_url.path.split("/")[3])
+            except (ValueError, IndexError):
+                self._json_error("invalid_client_id", "Invalid client id",
+                                 category="validation", phase="request")
+                return
+            self._json_response({
+                "branding": self.server.state.database.get_client_branding(client_id),
             })
             return
         if parsed_url.path == "/api/jobs":
@@ -1229,6 +1254,96 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             scan_id, company_name, report_title, client_name
         )
         self._json_response(result)
+
+    # ----- White-label branding (workspace + per-client) -------------------
+
+    _MAX_LOGO_BYTES = 512 * 1024  # 512 KB cap on the data URL string itself.
+    _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+    def _validate_branding_payload(self, payload: dict[str, Any]) -> dict[str, str] | None:
+        company_name = str(payload.get("company_name", "")).strip()[:200]
+        footer_text = str(payload.get("footer_text", "")).strip()[:500]
+        primary_color = str(payload.get("primary_color", "")).strip()
+        accent_color = str(payload.get("accent_color", "")).strip()
+        logo_data_url = str(payload.get("logo_data_url", "")).strip()
+        if primary_color and not self._COLOR_RE.match(primary_color):
+            self._json_error("invalid_color", "primary_color must be a #RRGGBB hex",
+                             category="validation", phase="request")
+            return None
+        if accent_color and not self._COLOR_RE.match(accent_color):
+            self._json_error("invalid_color", "accent_color must be a #RRGGBB hex",
+                             category="validation", phase="request")
+            return None
+        if logo_data_url:
+            if len(logo_data_url) > self._MAX_LOGO_BYTES:
+                self._json_error("logo_too_large",
+                                 f"Logo must be under {self._MAX_LOGO_BYTES // 1024} KB",
+                                 category="validation", phase="request")
+                return None
+            if not logo_data_url.startswith("data:image/"):
+                self._json_error("invalid_logo",
+                                 "logo_data_url must be a data:image/* URL",
+                                 category="validation", phase="request")
+                return None
+        return {
+            "company_name": company_name,
+            "logo_data_url": logo_data_url,
+            "primary_color": primary_color,
+            "accent_color": accent_color,
+            "footer_text": footer_text,
+        }
+
+    def _save_workspace_branding(self) -> None:
+        user = self._require_permission("client.manage")
+        if not user:
+            return
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        fields = self._validate_branding_payload(payload)
+        if fields is None:
+            return
+        result = self.server.state.database.save_workspace_branding(**fields)
+        self.server.state.database.log_audit(
+            "branding.workspace.update", "workspace", "1",
+            actor_user_id=user.get("user_id"), actor_name=user.get("email", ""),
+            metadata={"company_name": fields["company_name"]},
+        )
+        self._json_response({"branding": result})
+
+    def _save_client_branding_route(self, path: str) -> None:
+        user = self._require_permission("client.manage")
+        if not user:
+            return
+        try:
+            client_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_client_id", "Invalid client id",
+                             category="validation", phase="request")
+            return
+        client = self.server.state.database.get_client(client_id)
+        if not client:
+            self._json_error("client_not_found", "Client not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        fields = self._validate_branding_payload(payload)
+        if fields is None:
+            return
+        result = self.server.state.database.save_client_branding(client_id, **fields)
+        self.server.state.database.log_audit(
+            "branding.client.update", "client", str(client_id),
+            actor_user_id=user.get("user_id"), actor_name=user.get("email", ""),
+            metadata={"company_name": fields["company_name"]},
+        )
+        self._json_response({"branding": result})
 
     def _create_schedule(self) -> None:
         if not self._require_permission("schedule.manage"):
@@ -2279,6 +2394,23 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         client_id = int(session["client_id"])
         db = self.server.state.database
 
+        if path == "/api/client/branding":
+            # Effective branding for this client: per-client over workspace default.
+            ws = db.get_workspace_branding()
+            cb = db.get_client_branding(client_id)
+            def _pick(*c):
+                for v in c:
+                    if v: return str(v)
+                return ""
+            self._json_response({"branding": {
+                "company_name": _pick(cb.get("company_name"), ws.get("company_name"), session.get("client_name")),
+                "logo_data_url": _pick(cb.get("logo_data_url"), ws.get("logo_data_url")),
+                "primary_color": _pick(cb.get("primary_color"), ws.get("primary_color")),
+                "accent_color": _pick(cb.get("accent_color"), ws.get("accent_color")),
+                "footer_text": _pick(cb.get("footer_text"), ws.get("footer_text")),
+            }})
+            return
+
         if path == "/api/client/assets":
             assets = db.list_assets_for_client(client_id)
             # Strip noisy internal columns.
@@ -3037,8 +3169,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         )
         payload["scan_policy"] = scan_policy
         payload["report"] = self._scan_report_export(payload)
-        branding = self.server.state.database.get_report_branding(int(payload["id"]))
-        payload["branding"] = branding or {"scan_id": payload["id"], "company_name": "", "report_title": "", "client_name": ""}
+        # Effective branding cascades: per-scan → per-client → workspace.
+        # Used by the share viewer, the client portal, and PDF rendering.
+        payload["branding"] = self.server.state.database.resolve_branding_for_scan(
+            int(payload["id"])
+        )
         return payload
 
     def _scan_report_export(self, scan: dict[str, Any]) -> dict[str, Any]:

@@ -6,7 +6,11 @@
   <title>Client Portal — SiteWatch</title>
   <link rel="stylesheet" href="/styles.css" />
   <style>
+    :root { --brand-primary: #2563eb; --brand-accent: #60a5fa; }
     body { background:#0f172a; color:#e2e8f0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin:0; }
+    .cp-brand { display:flex; align-items:center; gap:12px; }
+    .cp-brand img { max-height:40px; max-width:160px; display:block; }
+    .cp-footer { text-align:center; color:#64748b; font-size:12px; padding:24px 0 8px; }
     .cp-wrap { max-width: 1080px; margin: 0 auto; padding: 24px; }
     .cp-header { display:flex; justify-content:space-between; align-items:center; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid #1e293b; }
     .cp-header h1 { margin:0; font-size: 22px; font-weight: 600; }
@@ -22,8 +26,8 @@
     .b-ok { background:#064e3b; color:#6ee7b7; }
     .b-warn { background:#78350f; color:#fcd34d; }
     .b-pending { background:#1e3a8a; color:#93c5fd; }
-    .btn { background:#2563eb; color:#fff; border:none; padding: 8px 14px; border-radius: 6px; font-size: 13px; cursor:pointer; }
-    .btn:hover { background:#1d4ed8; }
+    .btn { background:var(--brand-primary); color:#fff; border:none; padding: 8px 14px; border-radius: 6px; font-size: 13px; cursor:pointer; }
+    .btn:hover { filter: brightness(0.92); }
     .btn.ghost { background:transparent; border:1px solid #334155; color:#cbd5e1; }
     .btn.ghost:hover { background:#1e293b; }
     .login-wrap { max-width: 420px; margin: 80px auto; padding: 32px; background:#111827; border:1px solid #1f2937; border-radius: 10px; }
@@ -70,9 +74,12 @@
 
   <div id="portal" class="cp-wrap" style="display:none">
     <div class="cp-header">
-      <div>
-        <h1 id="portal-title">Security Posture</h1>
-        <div class="meta" id="portal-meta"></div>
+      <div class="cp-brand">
+        <img id="brand-logo" alt="" style="display:none" />
+        <div>
+          <h1 id="portal-title">Security Posture</h1>
+          <div class="meta" id="portal-meta"></div>
+        </div>
       </div>
       <button class="btn ghost" id="logout-btn">Sign out</button>
     </div>
@@ -93,6 +100,8 @@
       <a href="#" class="back-link" id="back-link">← Back to reports</a>
       <div class="cp-card" id="scan-detail-body" style="margin-top:12px"></div>
     </div>
+
+    <div class="cp-footer" id="brand-footer"></div>
   </div>
 
 <script>
@@ -168,10 +177,36 @@
     try { return new Date(s).toLocaleString(); } catch(e) { return s; }
   }
 
+  async function applyBranding(){
+    try {
+      const r = await api('/api/client/branding');
+      if (!r.ok || !r.body || !r.body.branding) return null;
+      const b = r.body.branding;
+      const root = document.documentElement;
+      if (b.primary_color) root.style.setProperty('--brand-primary', b.primary_color);
+      if (b.accent_color)  root.style.setProperty('--brand-accent',  b.accent_color);
+      if (b.logo_data_url) {
+        const img = $('brand-logo');
+        // logo_data_url is server-validated to start with 'data:image/'.
+        img.src = b.logo_data_url;
+        img.style.display = 'block';
+      }
+      if (b.footer_text) {
+        $('brand-footer').textContent = b.footer_text;
+      } else if (b.company_name) {
+        $('brand-footer').textContent = '© ' + new Date().getFullYear() + ' ' + b.company_name;
+      }
+      return b;
+    } catch (e) { return null; }
+  }
+
   async function showPortal(me){
     $('login-screen').style.display = 'none';
     $('portal').style.display = 'block';
-    $('portal-title').textContent = (me.client_name || 'Security Posture');
+    const brand = await applyBranding();
+    const headline = (brand && brand.company_name) || me.client_name || 'Security Posture';
+    $('portal-title').textContent = headline;
+    document.title = headline + ' — Client Portal';
     $('portal-meta').textContent = 'Signed in as ' + me.email;
 
     const [assets, scans] = await Promise.all([

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import io
+import re
 import textwrap
 from datetime import datetime
 from typing import Any
@@ -14,6 +17,7 @@ from reportlab.platypus import (
     BaseDocTemplate,
     Frame,
     HRFlowable,
+    Image,
     NextPageTemplate,
     PageBreak,
     PageTemplate,
@@ -22,6 +26,52 @@ from reportlab.platypus import (
     Table,
     TableStyle,
 )
+
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_DATA_URL_RE = re.compile(r"^data:image/(png|jpe?g|gif);base64,(.+)$", re.IGNORECASE)
+
+
+def _safe_hex(value: Any):
+    """Return a reportlab Color from a #RRGGBB string, or None if invalid."""
+    if not value:
+        return None
+    s = str(value).strip()
+    if not _HEX_COLOR_RE.match(s):
+        return None
+    try:
+        return colors.HexColor(s)
+    except Exception:  # noqa: BLE001 — defensive: don't break PDF render on bad data
+        return None
+
+
+def _decode_logo_flowable(data_url: Any, max_height: float = 0.9 * inch):
+    """Decode a base64 data URL to a reportlab Image, or return None on failure.
+
+    Failures are intentionally silent — the PDF must still render even if the
+    tenant uploaded a malformed logo.
+    """
+    if not data_url:
+        return None
+    m = _DATA_URL_RE.match(str(data_url).strip())
+    if not m:
+        return None
+    try:
+        raw = base64.b64decode(m.group(2), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    try:
+        img = Image(io.BytesIO(raw))
+    except Exception:  # noqa: BLE001
+        return None
+    # Constrain height; preserve aspect.
+    iw, ih = float(img.imageWidth or 1), float(img.imageHeight or 1)
+    if ih > max_height:
+        scale = max_height / ih
+        img.drawHeight = ih * scale
+        img.drawWidth = iw * scale
+    img.hAlign = "CENTER"
+    return img
 
 PAGE_W, PAGE_H = letter
 MARGIN = 0.75 * inch
@@ -474,6 +524,14 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
     company = branding.get("company_name") or "SiteWatch"
     report_title = branding.get("report_title") or "Security Assessment Report"
     client_name = branding.get("client_name") or ""
+
+    # White-label overrides. Fall back to the default brand palette when the
+    # branding fields are blank or invalid. Only the cover separator and
+    # footer color are themed per-tenant; typography styles stay constant so
+    # an arbitrary color cannot break the layout.
+    accent = _safe_hex(branding.get("accent_color")) or BRAND_ACCENT
+    logo_image = _decode_logo_flowable(branding.get("logo_data_url"))
+    footer_text = (branding.get("footer_text") or "").strip()
     target = metadata.get("target") or scan_detail.get("target") or ""
     scan_id = scan_detail.get("id", "")
     completed_at = metadata.get("completed_at") or scan_detail.get("completed_at")
@@ -488,14 +546,15 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
         canvas.saveState()
         canvas.setFont("Helvetica", 7.5)
         canvas.setFillColor(colors.HexColor("#999999"))
-        canvas.drawCentredString(PAGE_W / 2, 0.5 * inch, f"{company} — Confidential — Page {doc.page}")
+        line = footer_text or f"{company} — Confidential"
+        canvas.drawCentredString(PAGE_W / 2, 0.5 * inch, f"{line} — Page {doc.page}")
         canvas.restoreState()
 
     def _cover_bg(canvas, doc):
         canvas.saveState()
         canvas.setFillColor(BRAND_LIGHT_BG)
         canvas.rect(0, 0, PAGE_W, PAGE_H, fill=1, stroke=0)
-        canvas.setStrokeColor(BRAND_ACCENT)
+        canvas.setStrokeColor(accent)
         canvas.setLineWidth(3)
         canvas.line(MARGIN, PAGE_H - 1.5 * inch, PAGE_W - MARGIN, PAGE_H - 1.5 * inch)
         canvas.restoreState()
@@ -515,7 +574,12 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
 
     story: list[Any] = []
 
-    story.append(Spacer(1, 2 * inch))
+    if logo_image is not None:
+        story.append(Spacer(1, 1.2 * inch))
+        story.append(logo_image)
+        story.append(Spacer(1, 0.4 * inch))
+    else:
+        story.append(Spacer(1, 2 * inch))
     story.append(Paragraph(_esc(report_title), sty["cover_title"]))
     story.append(Spacer(1, 6))
     if client_name:

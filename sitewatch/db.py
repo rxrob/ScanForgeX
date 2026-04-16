@@ -288,6 +288,26 @@ CREATE TABLE IF NOT EXISTS client_members (
 );
 CREATE INDEX IF NOT EXISTS idx_client_members_email ON client_members(email);
 
+CREATE TABLE IF NOT EXISTS client_branding (
+    client_id INTEGER PRIMARY KEY,
+    company_name TEXT NOT NULL DEFAULT '',
+    logo_data_url TEXT NOT NULL DEFAULT '',
+    primary_color TEXT NOT NULL DEFAULT '',
+    accent_color TEXT NOT NULL DEFAULT '',
+    footer_text TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_branding (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    company_name TEXT NOT NULL DEFAULT '',
+    logo_data_url TEXT NOT NULL DEFAULT '',
+    primary_color TEXT NOT NULL DEFAULT '',
+    accent_color TEXT NOT NULL DEFAULT '',
+    footer_text TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS client_invites (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     member_id INTEGER NOT NULL,
@@ -4704,3 +4724,118 @@ class Database:
             "started_at": row.get("started_at"),
             "completed_at": row.get("completed_at"),
         }
+
+    # ============================================================
+    # Branding (per-client + workspace default) for white-label portal
+    # ============================================================
+    _BRANDING_COLUMNS = ("company_name", "logo_data_url", "primary_color", "accent_color", "footer_text")
+
+    def get_workspace_branding(self) -> dict[str, Any]:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT company_name, logo_data_url, primary_color, accent_color, footer_text, updated_at "
+                "FROM workspace_branding WHERE id = 1"
+            ).fetchone()
+            if not row:
+                return {k: "" for k in self._BRANDING_COLUMNS} | {"updated_at": ""}
+            return dict(row)
+
+    def save_workspace_branding(self, **fields: Any) -> dict[str, Any]:
+        now = utc_now()
+        values = {k: str(fields.get(k) or "") for k in self._BRANDING_COLUMNS}
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO workspace_branding (id, company_name, logo_data_url, primary_color,
+                                                accent_color, footer_text, updated_at)
+                VALUES (1, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    company_name=excluded.company_name,
+                    logo_data_url=excluded.logo_data_url,
+                    primary_color=excluded.primary_color,
+                    accent_color=excluded.accent_color,
+                    footer_text=excluded.footer_text,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    values["company_name"], values["logo_data_url"], values["primary_color"],
+                    values["accent_color"], values["footer_text"], now,
+                ),
+            )
+            connection.commit()
+        return self.get_workspace_branding()
+
+    def get_client_branding(self, client_id: int) -> dict[str, Any]:
+        """Return raw per-client branding row (empty defaults if none)."""
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT company_name, logo_data_url, primary_color, accent_color, footer_text, updated_at "
+                "FROM client_branding WHERE client_id = ?",
+                (int(client_id),),
+            ).fetchone()
+            if not row:
+                return {k: "" for k in self._BRANDING_COLUMNS} | {"updated_at": ""}
+            return dict(row)
+
+    def save_client_branding(self, client_id: int, **fields: Any) -> dict[str, Any]:
+        now = utc_now()
+        values = {k: str(fields.get(k) or "") for k in self._BRANDING_COLUMNS}
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO client_branding (client_id, company_name, logo_data_url, primary_color,
+                                              accent_color, footer_text, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(client_id) DO UPDATE SET
+                    company_name=excluded.company_name,
+                    logo_data_url=excluded.logo_data_url,
+                    primary_color=excluded.primary_color,
+                    accent_color=excluded.accent_color,
+                    footer_text=excluded.footer_text,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    int(client_id),
+                    values["company_name"], values["logo_data_url"], values["primary_color"],
+                    values["accent_color"], values["footer_text"], now,
+                ),
+            )
+            connection.commit()
+        return self.get_client_branding(int(client_id))
+
+    def resolve_branding_for_scan(self, scan_id: int) -> dict[str, Any]:
+        """Return effective branding to render for a scan: per-scan report
+        branding (legacy) merged over per-client branding merged over the
+        workspace default. Per-client wins for logo/colors; per-scan wins for
+        company_name/report_title/client_name (tactical overrides). Empty
+        strings are treated as 'inherit'."""
+        ws = self.get_workspace_branding()
+        client_id = self.get_client_id_for_scan(scan_id)
+        cb = self.get_client_branding(int(client_id)) if client_id else {}
+        rb = self.get_report_branding(int(scan_id)) or {}
+
+        def pick(*candidates: Any) -> str:
+            for c in candidates:
+                if c:
+                    return str(c)
+            return ""
+
+        return {
+            "company_name": pick(rb.get("company_name"), cb.get("company_name"), ws.get("company_name")),
+            "report_title": pick(rb.get("report_title")),
+            "client_name": pick(rb.get("client_name")),
+            "logo_data_url": pick(cb.get("logo_data_url"), ws.get("logo_data_url")),
+            "primary_color": pick(cb.get("primary_color"), ws.get("primary_color")),
+            "accent_color": pick(cb.get("accent_color"), ws.get("accent_color")),
+            "footer_text": pick(cb.get("footer_text"), ws.get("footer_text")),
+            "client_id": client_id,
+        }
+
+    def get_client_id_for_scan(self, scan_id: int) -> int | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT client_id FROM scans WHERE id = ?", (int(scan_id),),
+            ).fetchone()
+            if not row or row["client_id"] is None:
+                return None
+            return int(row["client_id"])

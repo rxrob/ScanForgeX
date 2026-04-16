@@ -3985,6 +3985,7 @@ class Database:
         _ROLE_RANK = {"viewer": 0, "analyst": 1, "admin": 2}
         existing = self.get_user_by_email(email)
         if existing:
+            # Promote role if too low.
             current_rank = _ROLE_RANK.get(existing.get("role", "viewer"), 0)
             desired_rank = _ROLE_RANK.get(role, 2)
             if current_rank < desired_rank:
@@ -3994,8 +3995,36 @@ class Database:
                         (role, utc_now(), email),
                     )
                     conn.commit()
-                return self.get_user_by_email(email)
-            return existing
+            # Self-heal: if the stored hash isn't in this DB's
+            # `<salt_hex>:<hash_hex>` format, the verifier can never validate
+            # it (e.g. it was written by an older incompatible scheme such as
+            # werkzeug's `pbkdf2:sha256:...`). In that case, repair it by
+            # writing a fresh hash from the supplied seed password so the
+            # account becomes usable again. We never touch a hash that is
+            # already in the correct format. Read+write are done under a
+            # single lock for atomicity.
+            new_hash = self._hash_password(password)
+            with self._lock, self._connect() as conn:
+                row = conn.execute(
+                    "SELECT password_hash FROM users WHERE lower(email) = lower(?)",
+                    (email,),
+                ).fetchone()
+                stored = (row["password_hash"] if row else "") or ""
+                parts = stored.split(":")
+                looks_valid = (
+                    len(parts) == 2
+                    and len(parts[0]) == 32
+                    and all(c in "0123456789abcdef" for c in parts[0].lower())
+                    and len(parts[1]) == 64
+                    and all(c in "0123456789abcdef" for c in parts[1].lower())
+                )
+                if not looks_valid:
+                    conn.execute(
+                        "UPDATE users SET password_hash = ?, updated_at = ? WHERE lower(email) = lower(?)",
+                        (new_hash, utc_now(), email),
+                    )
+                    conn.commit()
+            return self.get_user_by_email(email)
         return self.create_user(name, email, password, role=role)
 
     @staticmethod

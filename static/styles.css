@@ -6084,3 +6084,284 @@ article.scan.scan-priority-high {
   text-align: center;
   padding: 2rem;
 }
+
+/* ── Remediation Status Badges ─────────────────────────────── */
+
+.badge-remediation {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 0.12rem 0.45rem;
+  border-radius: 20px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.badge-rs-open { background: rgba(239,68,68,0.1); color: #dc2626; border: 1px solid rgba(239,68,68,0.2); }
+.badge-rs-in_progress { background: rgba(59,130,246,0.1); color: #2563eb; border: 1px solid rgba(59,130,246,0.2); }
+.badge-rs-fixed { background: rgba(34,197,94,0.1); color: #16a34a; border: 1px solid rgba(34,197,94,0.2); }
+.badge-rs-verified { background: rgba(16,185,129,0.1); color: #059669; border: 1px solid rgba(16,185,129,0.2); }
+.badge-rs-false_positive { background: rgba(107,114,128,0.1); color: #6b7280; border: 1px solid rgba(107,114,128,0.2); }
+
+/* ── Remediation Controls ──────────────────────────────────── */
+
+.remediation-controls {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.remediation-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.remediation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 120px;
+}
+
+.remediation-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.remediation-select,
+.remediation-input {
+  font-size: 0.8rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+}
+
+.remediation-select:focus,
+.remediation-input:focus {
+  outline: 2px solid rgba(139, 92, 42, 0.3);
+  border-color: rgba(139, 92, 42, 0.4);
+}
+
+.remediation-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  margin-left: auto;
+}
+
+.btn-sm {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+}
+.btn-sm:hover {
+  background: var(--border);
+}
+
+.btn-verify {
+  background: rgba(34,197,94,0.08);
+  border-color: rgba(34,197,94,0.25);
+  color: #16a34a;
+}
+.btn-verify:hover {
+  background: rgba(34,197,94,0.15);
+}
+
+.btn-ticket {
+  background: rgba(59,130,246,0.08);
+  border-color: rgba(59,130,246,0.25);
+  color: #2563eb;
+}
+.btn-ticket:hover {
+  background: rgba(59,130,246,0.15);
+}
+
+.btn-ticket-link {
+  font-size: 0.73rem;
+  font-weight: 600;
+  padding: 0.35rem 0.7rem;
+  border-radius: 8px;
+  background: rgba(107,74,29,0.08);
+  border: 1px solid rgba(107,74,29,0.18);
+  color: #5a3e1b;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.btn-history {
+  background: rgba(107,114,128,0.08);
+  border-color: rgba(107,114,128,0.2);
+  color: #6b7280;
+}
+
+/* ── History Drawer ────────────────────────────────────────── */
+
+.history-drawer {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.history-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0,0,0,0.3);
+}
+
+.history-drawer-panel {
+  position: relative;
+  width: min(420px, 90vw);
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  box-shadow: -4px 0 24px rgba(0,0,0,0.1);
+}
+
+.history-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.history-drawer-header h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  font-family: var(--font-display);
+}
+
+.history-drawer-close {
+  background: none;
+  border: none;
+  font-size: 1.3rem;
+  cursor: pointer;
+  color: var(--muted);
+  padding: 0.2rem 0.4rem;
+  line-height: 1;
+}
+
+.history-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem 1.25rem;
+}
+
+.history-drawer-footer {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.75rem 1.25rem;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.history-comment-input {
+  flex: 1;
+  font-size: 0.82rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+}
+
+.history-item {
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.history-item:last-child {
+  border-bottom: none;
+}
+
+.history-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.3rem;
+}
+
+.history-item-type {
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.history-item-time {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.history-item-detail {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+
+.history-item-note {
+  font-size: 0.82rem;
+  color: var(--text);
+  margin: 0.25rem 0 0;
+  line-height: 1.5;
+}
+
+/* ── Remediation Summary Bar ───────────────────────────────── */
+
+.remediation-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.5rem 0;
+}
+
+.rs-chip {
+  font-size: 0.73rem;
+  font-weight: 700;
+  padding: 0.2rem 0.6rem;
+  border-radius: 20px;
+}
+
+.rs-open { background: rgba(239,68,68,0.08); color: #dc2626; }
+.rs-inprogress { background: rgba(59,130,246,0.08); color: #2563eb; }
+.rs-fixed { background: rgba(34,197,94,0.08); color: #16a34a; }
+.rs-verified { background: rgba(16,185,129,0.08); color: #059669; }
+.rs-fp { background: rgba(107,114,128,0.08); color: #6b7280; }
+
+/* ── Integration Cards ─────────────────────────────────────── */
+
+.integration-card .finding-head {
+  padding: 1rem;
+}
+
+.integration-not-configured {
+  opacity: 0.7;
+}
+
+#section-integrations .empty-state {
+  text-align: center;
+  padding: 2rem;
+}

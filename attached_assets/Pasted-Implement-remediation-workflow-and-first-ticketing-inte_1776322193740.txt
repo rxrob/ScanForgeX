@@ -1,0 +1,63 @@
+Implement remediation workflow and first ticketing integration as the next product layer.
+
+Goal:
+Turn findings into actionable work items that teams can assign, track, fix, verify, and re-scan.
+
+Build in this order:
+
+1. Finding lifecycle
+- Add finding status: open, in_progress, fixed, verified, false_positive
+- Add optional assignee field
+- Add optional note/comment history with timestamp
+- Track status change history per finding
+
+2. UI updates
+- Show current status badge on every finding in technical and client report views
+- Add status dropdown/action controls in the main findings interface
+- Show assignee and latest note
+- Add a compact activity/history drawer per finding
+
+3. Fix verification loop
+- When a finding is marked fixed, allow one-click “Queue verification scan”
+- Also support optional automatic passive re-scan of the same asset after marking fixed
+- Show whether the finding was later verified as resolved or reappeared
+
+4. Ticketing integration foundation
+- Add integration settings area for ticket providers
+- Start with Jira and GitHub Issues only
+- Support secure API token storage using server-side env/config patterns, never expose secrets to the client
+- Add one-click “Create ticket” on a finding
+- Ticket payload should include:
+  - title
+  - severity
+  - risk priority
+  - business impact
+  - evidence summary
+  - recommendation
+  - scan ID
+  - asset URL
+- Store returned external ticket ID and provider on the finding
+
+5. Reporting
+- Show ticket status/reference in finding detail and PDF export
+- Show remediation status summary in scan report
+- Add counts like:
+  - open findings
+  - in progress
+  - fixed awaiting verification
+  - verified resolved
+  - false positives
+
+6. Engineering constraints
+- Keep backend contract explicit and version-safe
+- No hard-coded secrets
+- Validate all ticketing input server-side
+- Add tests for status transitions, auto re-scan logic, and ticket creation payload shaping
+- Keep it Replit-friendly and maintainable
+
+When done, summarize:
+- new routes
+- new data model fields
+- new UI sections
+- how ticketing auth is stored
+- any follow-up needed for Slack/Teams alerts

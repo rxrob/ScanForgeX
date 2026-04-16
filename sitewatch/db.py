@@ -165,6 +165,35 @@ CREATE TABLE IF NOT EXISTS scan_schedules (
     FOREIGN KEY (asset_id) REFERENCES assets(id)
 );
 
+CREATE TABLE IF NOT EXISTS finding_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    finding_id INTEGER NOT NULL,
+    author TEXT NOT NULL DEFAULT 'local-operator',
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (finding_id) REFERENCES findings(id)
+);
+
+CREATE TABLE IF NOT EXISTS finding_status_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    finding_id INTEGER NOT NULL,
+    old_status TEXT NOT NULL,
+    new_status TEXT NOT NULL,
+    changed_by TEXT NOT NULL DEFAULT 'local-operator',
+    note TEXT NOT NULL DEFAULT '',
+    changed_at TEXT NOT NULL,
+    FOREIGN KEY (finding_id) REFERENCES findings(id)
+);
+
+CREATE TABLE IF NOT EXISTS integration_configs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL UNIQUE,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scan_id INTEGER NOT NULL,
@@ -247,6 +276,11 @@ class Database:
             self._ensure_column(connection, "findings", "confidence", "TEXT NOT NULL DEFAULT 'medium'")
             self._ensure_column(connection, "findings", "fingerprint", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "metadata_json", "TEXT NOT NULL DEFAULT '{}'")
+            self._ensure_column(connection, "findings", "remediation_status", "TEXT NOT NULL DEFAULT 'open'")
+            self._ensure_column(connection, "findings", "assignee", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "ticket_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "ticket_provider", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "ticket_url", "TEXT NOT NULL DEFAULT ''")
             connection.execute("UPDATE assets SET root_hostname = host WHERE root_hostname = ''")
             connection.execute("UPDATE assets SET allow_subdomains = 0 WHERE allow_subdomains IS NULL")
             connection.execute("UPDATE assets SET asset_type = 'website' WHERE asset_type = ''")
@@ -1204,6 +1238,252 @@ class Database:
             rows = connection.execute(sql, params).fetchall()
             return [self._normalize_finding_row(row) for row in rows]
 
+    VALID_REMEDIATION_STATUSES = {"open", "in_progress", "fixed", "verified", "false_positive"}
+
+    def get_finding_by_id(self, finding_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            return dict(row) if row else None
+
+    def update_finding_status(
+        self,
+        finding_id: int,
+        new_status: str,
+        changed_by: str = "local-operator",
+        note: str = "",
+    ) -> dict[str, Any] | None:
+        if new_status not in self.VALID_REMEDIATION_STATUSES:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            if not row:
+                return None
+            old_status = row["remediation_status"] or "open"
+            now = utc_now()
+            conn.execute(
+                "UPDATE findings SET remediation_status = ? WHERE id = ?",
+                (new_status, finding_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO finding_status_history
+                    (finding_id, old_status, new_status, changed_by, note, changed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (finding_id, old_status, new_status, changed_by, note, now),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            return self._normalize_finding_row(updated)
+
+    def update_finding_assignee(self, finding_id: int, assignee: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE findings SET assignee = ? WHERE id = ?",
+                (assignee.strip(), finding_id),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            return self._normalize_finding_row(updated)
+
+    def add_finding_comment(
+        self, finding_id: int, author: str = "local-operator", text: str = ""
+    ) -> dict[str, Any] | None:
+        if not text.strip():
+            return None
+        with self._lock, self._connect() as conn:
+            exists = conn.execute("SELECT id FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            if not exists:
+                return None
+            now = utc_now()
+            cur = conn.execute(
+                """
+                INSERT INTO finding_comments (finding_id, author, text, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (finding_id, author, text.strip(), now),
+            )
+            conn.commit()
+            return {
+                "id": cur.lastrowid,
+                "finding_id": finding_id,
+                "author": author,
+                "text": text.strip(),
+                "created_at": now,
+            }
+
+    def get_finding_history(self, finding_id: int) -> dict[str, Any]:
+        with self._connect() as conn:
+            status_rows = conn.execute(
+                """
+                SELECT id, finding_id, old_status, new_status, changed_by, note, changed_at
+                FROM finding_status_history
+                WHERE finding_id = ?
+                ORDER BY changed_at DESC
+                """,
+                (finding_id,),
+            ).fetchall()
+            comment_rows = conn.execute(
+                """
+                SELECT id, finding_id, author, text, created_at
+                FROM finding_comments
+                WHERE finding_id = ?
+                ORDER BY created_at DESC
+                """,
+                (finding_id,),
+            ).fetchall()
+            timeline: list[dict[str, Any]] = []
+            for r in status_rows:
+                timeline.append({
+                    "type": "status_change",
+                    "id": r["id"],
+                    "old_status": r["old_status"],
+                    "new_status": r["new_status"],
+                    "changed_by": r["changed_by"],
+                    "note": r["note"],
+                    "timestamp": r["changed_at"],
+                })
+            for r in comment_rows:
+                timeline.append({
+                    "type": "comment",
+                    "id": r["id"],
+                    "author": r["author"],
+                    "text": r["text"],
+                    "timestamp": r["created_at"],
+                })
+            timeline.sort(key=lambda x: x["timestamp"], reverse=True)
+            return {
+                "finding_id": finding_id,
+                "status_changes": [dict(r) for r in status_rows],
+                "comments": [dict(r) for r in comment_rows],
+                "timeline": timeline,
+            }
+
+    def get_remediation_summary(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT remediation_status, COUNT(*) AS cnt
+                FROM findings
+                GROUP BY remediation_status
+                """
+            ).fetchall()
+            counts: dict[str, int] = {}
+            total = 0
+            for r in rows:
+                status = r["remediation_status"] or "open"
+                counts[status] = r["cnt"]
+                total += r["cnt"]
+            return {
+                "total": total,
+                "open": counts.get("open", 0),
+                "in_progress": counts.get("in_progress", 0),
+                "fixed": counts.get("fixed", 0),
+                "verified": counts.get("verified", 0),
+                "false_positive": counts.get("false_positive", 0),
+            }
+
+    def create_ticket_record(
+        self,
+        finding_id: int,
+        provider: str,
+        ticket_id: str,
+        ticket_url: str,
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                """
+                UPDATE findings
+                SET ticket_id = ?, ticket_provider = ?, ticket_url = ?
+                WHERE id = ?
+                """,
+                (ticket_id, provider, ticket_url, finding_id),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+            return self._normalize_finding_row(updated)
+
+    def save_integration_config(
+        self, provider: str, config: dict[str, Any], enabled: bool = True
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM integration_configs WHERE provider = ?", (provider,)
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE integration_configs
+                    SET config_json = ?, enabled = ?, updated_at = ?
+                    WHERE provider = ?
+                    """,
+                    (json.dumps(config), 1 if enabled else 0, now, provider),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO integration_configs (provider, config_json, enabled, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (provider, json.dumps(config), 1 if enabled else 0, now, now),
+                )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM integration_configs WHERE provider = ?", (provider,)
+            ).fetchone()
+            return self._normalize_integration_config(row)
+
+    def get_integration_configs(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM integration_configs ORDER BY provider"
+            ).fetchall()
+            return [self._normalize_integration_config(r) for r in rows]
+
+    def get_integration_config(self, provider: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM integration_configs WHERE provider = ?", (provider,)
+            ).fetchone()
+            return self._normalize_integration_config(row) if row else None
+
+    @staticmethod
+    def _normalize_integration_config(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["enabled"] = bool(d.get("enabled", 1))
+        try:
+            cfg = json.loads(d.get("config_json") or "{}")
+        except Exception:
+            cfg = {}
+        has_token = bool(cfg.get("api_token") or cfg.get("api_key") or cfg.get("token"))
+        d["config_json"] = None
+        d["configured"] = has_token
+        d["base_url"] = cfg.get("base_url", "")
+        d["project_key"] = cfg.get("project_key", "")
+        d["repo"] = cfg.get("repo", "")
+        return d
+
+    def _get_integration_config_raw(self, provider: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM integration_configs WHERE provider = ?", (provider,)
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            try:
+                d["config"] = json.loads(d.get("config_json") or "{}")
+            except Exception:
+                d["config"] = {}
+            return d
+
     def dashboard_summary(self) -> dict[str, Any]:
         with self._connect() as connection:
             asset_count = connection.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
@@ -1988,6 +2268,11 @@ class Database:
         result.setdefault("first_seen", None)
         result.setdefault("last_seen", None)
         result.setdefault("observation_state", "")
+        result["remediation_status"] = result.get("remediation_status") or "open"
+        result["assignee"] = result.get("assignee") or ""
+        result["ticket_id"] = result.get("ticket_id") or ""
+        result["ticket_provider"] = result.get("ticket_provider") or ""
+        result["ticket_url"] = result.get("ticket_url") or ""
         return result
 
     @staticmethod

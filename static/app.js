@@ -2089,6 +2089,7 @@ function renderFindingCards(findings, emptyText) {
             <div class="badge-stack">
               ${renderRiskPriorityBadge(insight.riskPriority)}
               ${scanTypeBadge(finding.scanner)}
+              ${remediationStatusBadge(finding.remediation_status)}
               <span class="severity-impact-label severity-impact-${finding.severity || "info"}">${escapeHtml(severityImpactLabel(finding.severity))}</span>
               ${severityBadge(finding.severity)}
             </div>
@@ -2154,6 +2155,7 @@ function renderFindingCards(findings, emptyText) {
             ${renderRiskPriorityBadge(insight.riskPriority)}
             ${scanTypeBadge(finding.scanner)}
             ${finding.observation_state ? observationStateBadge(finding.observation_state) : ""}
+            ${remediationStatusBadge(finding.remediation_status)}
             ${severityBadge(finding.severity)}
           </div>
         </div>
@@ -2176,10 +2178,59 @@ function renderFindingCards(findings, emptyText) {
             <p class="finding-field-text">${escapeHtml(finding.recommendation || "No recommendation recorded.")}</p>
           </div>
           ${renderHowToFix(finding)}
+          ${renderRemediationControls(finding)}
         </div>
       </article>
     `; })
     .join("");
+}
+
+function remediationStatusBadge(status) {
+  const labels = {
+    open: "Open",
+    in_progress: "In Progress",
+    fixed: "Fixed",
+    verified: "Verified",
+    false_positive: "False Positive",
+  };
+  return `<span class="badge badge-remediation badge-rs-${status || "open"}">${labels[status] || "Open"}</span>`;
+}
+
+function renderRemediationControls(finding) {
+  const status = finding.remediation_status || "open";
+  const assignee = finding.assignee || "";
+  const ticketUrl = finding.ticket_url || "";
+  const ticketId = finding.ticket_id || "";
+  const ticketProvider = finding.ticket_provider || "";
+
+  const statusOptions = ["open", "in_progress", "fixed", "verified", "false_positive"];
+  const optionsHtml = statusOptions.map(
+    (s) => `<option value="${s}" ${s === status ? "selected" : ""}>${s.replace(/_/g, " ")}</option>`
+  ).join("");
+
+  return `
+    <div class="remediation-controls" data-finding-id="${finding.id}">
+      <div class="remediation-row">
+        <div class="remediation-field">
+          <label class="remediation-label">Status</label>
+          <select class="remediation-select js-finding-status" data-finding-id="${finding.id}">
+            ${optionsHtml}
+          </select>
+        </div>
+        <div class="remediation-field">
+          <label class="remediation-label">Assignee</label>
+          <input type="text" class="remediation-input js-finding-assignee" data-finding-id="${finding.id}"
+                 value="${escapeHtml(assignee)}" placeholder="Unassigned" />
+        </div>
+        <div class="remediation-actions">
+          ${status === "fixed" ? `<button type="button" class="btn-sm btn-verify js-verify-scan" data-finding-id="${finding.id}" title="Queue verification re-scan">Verify scan</button>` : ""}
+          ${!ticketId ? `<button type="button" class="btn-sm btn-ticket js-create-ticket" data-finding-id="${finding.id}" title="Create ticket">Create ticket</button>` : ""}
+          ${ticketUrl ? `<a href="${escapeHtml(ticketUrl)}" target="_blank" rel="noopener" class="btn-sm btn-ticket-link">${escapeHtml(ticketProvider.toUpperCase())} #${escapeHtml(ticketId)}</a>` : ""}
+          <button type="button" class="btn-sm btn-history js-finding-history" data-finding-id="${finding.id}" title="Activity history">History</button>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 const SEVERITY_LEVELS = ["critical", "high", "medium", "low", "info"];
@@ -5796,11 +5847,341 @@ function renderAlertBadge() {
   badge.style.display = unread > 0 ? "inline-flex" : "none";
 }
 
+async function showFindingHistoryDrawer(findingId) {
+  let existing = document.getElementById("finding-history-drawer");
+  if (existing) existing.remove();
+
+  const drawer = document.createElement("div");
+  drawer.id = "finding-history-drawer";
+  drawer.className = "history-drawer";
+  drawer.innerHTML = `
+    <div class="history-drawer-backdrop"></div>
+    <div class="history-drawer-panel">
+      <div class="history-drawer-header">
+        <h3>Finding #${findingId} — Activity</h3>
+        <button type="button" class="history-drawer-close">&times;</button>
+      </div>
+      <div class="history-drawer-body">
+        <p class="muted">Loading...</p>
+      </div>
+      <div class="history-drawer-footer">
+        <input type="text" class="history-comment-input" placeholder="Add a note..." />
+        <button type="button" class="btn-sm history-comment-submit">Add note</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(drawer);
+
+  const closeDrawer = () => drawer.remove();
+  drawer.querySelector(".history-drawer-backdrop").addEventListener("click", closeDrawer);
+  drawer.querySelector(".history-drawer-close").addEventListener("click", closeDrawer);
+
+  const bodyEl = drawer.querySelector(".history-drawer-body");
+  try {
+    const data = await api(`/api/findings/${findingId}/history`);
+    const timeline = data.timeline || [];
+    if (timeline.length === 0) {
+      bodyEl.innerHTML = `<p class="muted">No activity recorded yet.</p>`;
+    } else {
+      bodyEl.innerHTML = timeline.map((item) => {
+        if (item.type === "status_change") {
+          return `<div class="history-item history-status-change">
+            <div class="history-item-header">
+              <span class="history-item-type">Status changed</span>
+              <span class="history-item-time">${formatDate(item.timestamp)}</span>
+            </div>
+            <div class="history-item-detail">
+              ${remediationStatusBadge(item.old_status)} → ${remediationStatusBadge(item.new_status)}
+              ${item.changed_by ? `<span class="muted"> by ${escapeHtml(item.changed_by)}</span>` : ""}
+            </div>
+            ${item.note ? `<p class="history-item-note">${escapeHtml(item.note)}</p>` : ""}
+          </div>`;
+        }
+        return `<div class="history-item history-comment">
+          <div class="history-item-header">
+            <span class="history-item-type">Note by ${escapeHtml(item.author || "operator")}</span>
+            <span class="history-item-time">${formatDate(item.timestamp)}</span>
+          </div>
+          <p class="history-item-note">${escapeHtml(item.text)}</p>
+        </div>`;
+      }).join("");
+    }
+  } catch (err) {
+    bodyEl.innerHTML = `<p class="muted">Failed to load history.</p>`;
+  }
+
+  drawer.querySelector(".history-comment-submit").addEventListener("click", async () => {
+    const input = drawer.querySelector(".history-comment-input");
+    const text = input.value.trim();
+    if (!text) return;
+    try {
+      await api(`/api/findings/${findingId}/comments`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({text}),
+      });
+      input.value = "";
+      flash("Note added.");
+      showFindingHistoryDrawer(findingId);
+    } catch (err) { flash(err.message, true); }
+  });
+}
+
+async function loadIntegrations() {
+  const container = document.getElementById("integrations-list");
+  if (!container) return;
+  let integrations = [];
+  try {
+    const data = await api("/api/integrations");
+    integrations = data.integrations || [];
+  } catch {}
+
+  const providers = ["github", "jira"];
+  const cards = providers.map((p) => {
+    const cfg = integrations.find((i) => i.provider === p) || {};
+    const configured = cfg.configured || false;
+    const enabled = cfg.enabled !== false;
+    const icon = p === "github" ? "&#128025;" : "&#128196;";
+    const label = p === "github" ? "GitHub Issues" : "Jira";
+
+    if (configured) {
+      return `<article class="artifact integration-card">
+        <div class="finding-head">
+          <div>
+            <h3>${icon} ${label}</h3>
+            <p class="muted">${enabled ? "Connected and active" : "Connected but disabled"}</p>
+          </div>
+          <div class="badge-stack">
+            <span class="badge badge-completed">${enabled ? "Active" : "Disabled"}</span>
+            <button class="btn-sm js-edit-integration" data-provider="${p}">Edit</button>
+          </div>
+        </div>
+      </article>`;
+    }
+    return `<article class="artifact integration-card integration-not-configured">
+      <div class="finding-head">
+        <div>
+          <h3>${icon} ${label}</h3>
+          <p class="muted">Not configured</p>
+        </div>
+        <div class="badge-stack">
+          <button class="btn-sm js-edit-integration" data-provider="${p}">Configure</button>
+        </div>
+      </div>
+    </article>`;
+  }).join("");
+
+  container.innerHTML = cards;
+
+  container.querySelectorAll(".js-edit-integration").forEach((btn) => {
+    btn.addEventListener("click", () => showIntegrationForm(btn.dataset.provider));
+  });
+}
+
+function showIntegrationForm(provider) {
+  let existing = document.getElementById("integration-form-drawer");
+  if (existing) existing.remove();
+
+  const isGithub = provider === "github";
+  const title = isGithub ? "GitHub Issues" : "Jira";
+  const fieldsHtml = isGithub
+    ? `
+      <div class="remediation-field" style="width:100%">
+        <label class="remediation-label">Personal Access Token</label>
+        <input type="password" class="remediation-input" id="int-token" placeholder="ghp_..." />
+      </div>
+      <div class="remediation-field" style="width:100%">
+        <label class="remediation-label">Repository (owner/repo)</label>
+        <input type="text" class="remediation-input" id="int-repo" placeholder="acme/webapp" />
+      </div>
+    `
+    : `
+      <div class="remediation-field" style="width:100%">
+        <label class="remediation-label">API Token</label>
+        <input type="password" class="remediation-input" id="int-token" placeholder="Jira API token" />
+      </div>
+      <div class="remediation-field" style="width:100%">
+        <label class="remediation-label">Base URL</label>
+        <input type="text" class="remediation-input" id="int-base-url" placeholder="https://yourorg.atlassian.net" />
+      </div>
+      <div class="remediation-field" style="width:100%">
+        <label class="remediation-label">Project Key</label>
+        <input type="text" class="remediation-input" id="int-project-key" placeholder="SEC" />
+      </div>
+      <div class="remediation-field" style="width:100%">
+        <label class="remediation-label">Email</label>
+        <input type="email" class="remediation-input" id="int-email" placeholder="you@org.com" />
+      </div>
+    `;
+
+  const drawer = document.createElement("div");
+  drawer.id = "integration-form-drawer";
+  drawer.className = "history-drawer";
+  drawer.innerHTML = `
+    <div class="history-drawer-backdrop"></div>
+    <div class="history-drawer-panel">
+      <div class="history-drawer-header">
+        <h3>Configure ${title}</h3>
+        <button type="button" class="history-drawer-close">&times;</button>
+      </div>
+      <div class="history-drawer-body" style="display:flex;flex-direction:column;gap:0.75rem">
+        ${fieldsHtml}
+      </div>
+      <div class="history-drawer-footer">
+        <button type="button" class="btn-sm history-comment-submit" id="int-save-btn">Save Integration</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(drawer);
+
+  const closeDrawer = () => drawer.remove();
+  drawer.querySelector(".history-drawer-backdrop").addEventListener("click", closeDrawer);
+  drawer.querySelector(".history-drawer-close").addEventListener("click", closeDrawer);
+
+  drawer.querySelector("#int-save-btn").addEventListener("click", async () => {
+    const payload = {provider};
+    if (isGithub) {
+      payload.token = drawer.querySelector("#int-token").value.trim();
+      payload.repo = drawer.querySelector("#int-repo").value.trim();
+      if (!payload.token) { flash("Token is required.", true); return; }
+    } else {
+      payload.api_token = drawer.querySelector("#int-token").value.trim();
+      payload.base_url = drawer.querySelector("#int-base-url").value.trim();
+      payload.project_key = drawer.querySelector("#int-project-key").value.trim();
+      payload.email = drawer.querySelector("#int-email").value.trim();
+      if (!payload.api_token) { flash("API token is required.", true); return; }
+    }
+    try {
+      await api("/api/integrations", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload),
+      });
+      flash(`${title} integration saved.`);
+      closeDrawer();
+      loadIntegrations();
+    } catch (err) { flash(err.message, true); }
+  });
+}
+
+async function loadRemediationSummary() {
+  const el = document.getElementById("remediation-summary-bar");
+  if (!el) return;
+  try {
+    const data = await api("/api/remediation-summary");
+    if (data.total === 0) {
+      el.style.display = "none";
+      return;
+    }
+    el.style.display = "";
+    el.innerHTML = `
+      <div class="remediation-summary">
+        <span class="rs-chip rs-open">${data.open} open</span>
+        <span class="rs-chip rs-inprogress">${data.in_progress} in progress</span>
+        <span class="rs-chip rs-fixed">${data.fixed} fixed</span>
+        <span class="rs-chip rs-verified">${data.verified} verified</span>
+        <span class="rs-chip rs-fp">${data.false_positive} false positive</span>
+      </div>
+    `;
+  } catch {
+    el.style.display = "none";
+  }
+}
+
+function setupRemediationDelegation() {
+  const targets = ["scan-detail", "findings-list"];
+  targets.forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("change", (e) => {
+      const sel = e.target.closest(".js-finding-status");
+      if (sel) {
+        e.stopPropagation();
+        const fid = sel.dataset.findingId;
+        (async () => {
+          try {
+            await api(`/api/findings/${fid}/status`, {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({status: sel.value}),
+            });
+            flash(`Finding status updated to ${sel.value.replace(/_/g, " ")}.`);
+            if (state.scanDetail) loadScanDetail(state.scanDetail.id);
+          } catch (err) { flash(err.message, true); }
+        })();
+        return;
+      }
+      const inp = e.target.closest(".js-finding-assignee");
+      if (inp) {
+        e.stopPropagation();
+        const fid = inp.dataset.findingId;
+        (async () => {
+          try {
+            await api(`/api/findings/${fid}/assignee`, {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({assignee: inp.value}),
+            });
+            flash("Assignee updated.");
+          } catch (err) { flash(err.message, true); }
+        })();
+      }
+    });
+    el.addEventListener("click", (e) => {
+      const verifyBtn = e.target.closest(".js-verify-scan");
+      if (verifyBtn) {
+        e.stopPropagation();
+        const fid = verifyBtn.dataset.findingId;
+        (async () => {
+          try {
+            await api(`/api/findings/${fid}/verify-scan`, {method: "POST"});
+            flash("Verification scan queued.");
+          } catch (err) { flash(err.message, true); }
+        })();
+        return;
+      }
+      const ticketBtn = e.target.closest(".js-create-ticket");
+      if (ticketBtn) {
+        e.stopPropagation();
+        const fid = ticketBtn.dataset.findingId;
+        (async () => {
+          let integrations = [];
+          try {
+            const data = await api("/api/integrations");
+            integrations = (data.integrations || []).filter((i) => i.configured && i.enabled);
+          } catch {}
+          if (integrations.length === 0) {
+            flash("No ticketing integrations configured. Set up GitHub or Jira in the Integrations section first.", true);
+            return;
+          }
+          const provider = integrations[0].provider;
+          try {
+            const result = await api(`/api/findings/${fid}/ticket`, {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({provider}),
+            });
+            flash(`Ticket created: ${result.ticket_id}`);
+            if (state.scanDetail) loadScanDetail(state.scanDetail.id);
+          } catch (err) { flash(err.message, true); }
+        })();
+        return;
+      }
+      const histBtn = e.target.closest(".js-finding-history");
+      if (histBtn) {
+        e.stopPropagation();
+        showFindingHistoryDrawer(histBtn.dataset.findingId);
+      }
+    });
+  });
+}
+
 setupNavObserver();
 setupScheduleForm();
+setupRemediationDelegation();
 
 loadData()
-  .then(() => Promise.all([handleShareLink(), loadSchedules(), loadAlerts()]))
+  .then(() => Promise.all([handleShareLink(), loadSchedules(), loadAlerts(), loadIntegrations(), loadRemediationSummary()]))
   .catch((error) => flash(error.message, true));
 
 window.setInterval(() => {

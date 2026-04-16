@@ -15,6 +15,7 @@
       <a class="workspace-tab" href="#section-detail" data-nav-target="section-detail">Report</a>
       <a class="workspace-tab" href="#section-schedules" data-nav-target="section-schedules">Schedules</a>
       <a class="workspace-tab" href="#section-alerts" data-nav-target="section-alerts">Alerts <span id="alert-badge" class="nav-alert-badge" style="display:none"></span></a>
+      <a class="workspace-tab" href="#section-integrations" data-nav-target="section-integrations">Integrations</a>
     </nav>
 
     <div id="onboarding-strip"></div>
@@ -54,6 +55,7 @@
       </section>
 
       <div id="security-summary-statement" style="display:none"></div>
+      <div id="remediation-summary-bar" style="display:none"></div>
       <div id="first-scan-discovery" style="display:none"></div>
       <div id="workspace-summary" style="display:none"></div>
       <div id="first-run-card" style="display:none"></div>
@@ -435,6 +437,17 @@
           </div>
         </header>
         <div id="alerts-list" class="stack"></div>
+      </section>
+
+      <section class="card" id="section-integrations">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Ticketing Integrations</p>
+            <h2>Connect to your issue tracker</h2>
+            <p class="section-why">Link findings to Jira or GitHub Issues to track remediation work. Tokens are stored server-side and never exposed to the browser.</p>
+          </div>
+        </header>
+        <div id="integrations-list" class="stack"></div>
       </section>
 
       <p id="flash" class="flash" aria-live="polite"></p>

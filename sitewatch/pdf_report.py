@@ -581,7 +581,48 @@ def generate_pdf(scan_detail: dict[str, Any]) -> bytes:
 
     for para_text in textwrap.wrap(exec_summary, width=120):
         story.append(Paragraph(_esc(para_text), sty["body"]))
-    story.append(Spacer(1, 16))
+    story.append(Spacer(1, 12))
+
+    rem_counts = {"open": 0, "in_progress": 0, "fixed": 0, "verified": 0, "false_positive": 0}
+    for f in findings:
+        rs = str(f.get("remediation_status") or "open")
+        if rs in rem_counts:
+            rem_counts[rs] += 1
+    rem_total = sum(rem_counts.values())
+    if rem_total > 0:
+        story.append(Paragraph("Remediation Status", sty["h2"]))
+        rem_header = ["Open", "In Progress", "Fixed", "Verified", "False Positive"]
+        rem_vals = [str(rem_counts["open"]), str(rem_counts["in_progress"]),
+                    str(rem_counts["fixed"]), str(rem_counts["verified"]),
+                    str(rem_counts["false_positive"])]
+        rem_tbl = Table(
+            [rem_header, rem_vals],
+            colWidths=[(PAGE_W - 2 * MARGIN) / 5] * 5,
+        )
+        rem_style_cmds = [
+            ("BACKGROUND", (0, 0), (-1, 0), BRAND_DARK),
+            ("TEXTCOLOR", (0, 0), (-1, 0), BRAND_WHITE),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, 0), 8),
+            ("FONTSIZE", (0, 1), (-1, 1), 10),
+            ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cccccc")),
+            ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+        ]
+        if rem_counts["open"] > 0:
+            rem_style_cmds.append(("TEXTCOLOR", (0, 1), (0, 1), colors.HexColor("#dc2626")))
+        if rem_counts["in_progress"] > 0:
+            rem_style_cmds.append(("TEXTCOLOR", (1, 1), (1, 1), colors.HexColor("#2563eb")))
+        if rem_counts["fixed"] > 0:
+            rem_style_cmds.append(("TEXTCOLOR", (2, 1), (2, 1), colors.HexColor("#16a34a")))
+        if rem_counts["verified"] > 0:
+            rem_style_cmds.append(("TEXTCOLOR", (3, 1), (3, 1), colors.HexColor("#059669")))
+        rem_tbl.setStyle(TableStyle(rem_style_cmds))
+        story.append(rem_tbl)
+        story.append(Spacer(1, 16))
 
     story.append(Paragraph("Security Score", sty["h1"]))
     story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#cccccc"), spaceAfter=8))
@@ -870,6 +911,26 @@ def generate_pdf(scan_detail: dict[str, Any]) -> bytes:
                         Paragraph(f'<b>Status:</b> {_esc(obs_label)}', sty["body_sm"]),
                         "",
                     ])
+
+                rem_status = str(f.get("remediation_status") or "open")
+                rem_label = rem_status.replace("_", " ").title()
+                rem_parts = [f'<b>Remediation:</b> {_esc(rem_label)}']
+                assignee = f.get("assignee")
+                if assignee:
+                    rem_parts.append(f' · Assigned to {_esc(str(assignee))}')
+                ticket_id = f.get("ticket_id")
+                ticket_url = f.get("ticket_url")
+                ticket_provider = f.get("ticket_provider")
+                if ticket_id:
+                    prov_label = (ticket_provider or "").capitalize()
+                    if ticket_url:
+                        rem_parts.append(f' · {_esc(prov_label)} <a href="{_esc(str(ticket_url))}" color="blue">{_esc(str(ticket_id))}</a>')
+                    else:
+                        rem_parts.append(f' · {_esc(prov_label)} {_esc(str(ticket_id))}')
+                finding_rows.append([
+                    Paragraph("".join(rem_parts), sty["body_sm"]),
+                    "",
+                ])
 
                 f_tbl = Table(finding_rows, colWidths=[PAGE_W - 2 * MARGIN - 1.8 * inch, 1.8 * inch])
                 style_cmds = [

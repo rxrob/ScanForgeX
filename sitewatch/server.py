@@ -93,6 +93,24 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/alerts/") and parsed.path.endswith("/read"):
             self._mark_alert_read(parsed.path)
             return
+        if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/status"):
+            self._update_finding_status(parsed.path)
+            return
+        if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/assignee"):
+            self._update_finding_assignee(parsed.path)
+            return
+        if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/comments"):
+            self._add_finding_comment(parsed.path)
+            return
+        if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/verify-scan"):
+            self._queue_verify_scan(parsed.path)
+            return
+        if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/ticket"):
+            self._create_finding_ticket(parsed.path)
+            return
+        if parsed.path == "/api/integrations":
+            self._save_integration()
+            return
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -208,6 +226,26 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 query=query,
             )
             self._json_response({"findings": findings})
+            return
+
+        if parsed_url.path.startswith("/api/findings/") and parsed_url.path.endswith("/history"):
+            try:
+                finding_id = int(parsed_url.path.split("/")[3])
+            except (IndexError, ValueError):
+                self._json_error("invalid_id", "Invalid finding ID", status=HTTPStatus.BAD_REQUEST)
+                return
+            data = self.server.state.database.get_finding_history(finding_id)
+            self._json_response(data)
+            return
+
+        if parsed_url.path == "/api/integrations":
+            configs = self.server.state.database.get_integration_configs()
+            self._json_response({"integrations": configs})
+            return
+
+        if parsed_url.path == "/api/remediation-summary":
+            data = self.server.state.database.get_remediation_summary()
+            self._json_response(data)
             return
 
         if parsed_url.path == "/api/first-scan-discovery":
@@ -788,6 +826,263 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         self.server.state.database.mark_alert_read(alert_id)
         self._json_response({"ok": True})
+
+    def _update_finding_status(self, path: str) -> None:
+        try:
+            finding_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
+            return
+        body = self._read_json_body()
+        if not body or "status" not in body:
+            self._json_error("missing_status", "status is required", category="validation", phase="request")
+            return
+        new_status = str(body["status"]).strip()
+        valid = self.server.state.database.VALID_REMEDIATION_STATUSES
+        if new_status not in valid:
+            self._json_error(
+                "invalid_status",
+                f"status must be one of: {', '.join(sorted(valid))}",
+                category="validation", phase="request",
+            )
+            return
+        changed_by = str(body.get("changed_by", "local-operator")).strip() or "local-operator"
+        note = str(body.get("note", "")).strip()
+        result = self.server.state.database.update_finding_status(finding_id, new_status, changed_by, note)
+        if not result:
+            self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
+            return
+        self._json_response({"ok": True, "finding": result})
+
+    def _update_finding_assignee(self, path: str) -> None:
+        try:
+            finding_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
+            return
+        body = self._read_json_body()
+        if body is None or "assignee" not in body:
+            self._json_error("missing_assignee", "assignee is required", category="validation", phase="request")
+            return
+        result = self.server.state.database.update_finding_assignee(finding_id, str(body["assignee"]))
+        if not result:
+            self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
+            return
+        self._json_response({"ok": True, "finding": result})
+
+    def _add_finding_comment(self, path: str) -> None:
+        try:
+            finding_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
+            return
+        body = self._read_json_body()
+        if not body or not str(body.get("text", "")).strip():
+            self._json_error("missing_text", "text is required", category="validation", phase="request")
+            return
+        author = str(body.get("author", "local-operator")).strip() or "local-operator"
+        result = self.server.state.database.add_finding_comment(finding_id, author, str(body["text"]))
+        if not result:
+            self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
+            return
+        self._json_response({"ok": True, "comment": result}, status=HTTPStatus.CREATED)
+
+    def _queue_verify_scan(self, path: str) -> None:
+        try:
+            finding_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
+            return
+        finding = self.server.state.database.get_finding_by_id(finding_id)
+        if not finding:
+            self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
+            return
+        rem_status = finding.get("remediation_status") or "open"
+        if rem_status not in ("fixed", "verified"):
+            self._json_error("invalid_status", "Verification scan requires finding status 'fixed' or 'verified'", category="validation", phase="request")
+            return
+        asset_id = finding["asset_id"]
+        scanner = finding.get("scanner") or "builtin-passive"
+        asset = self.server.state.database.get_asset_detail(asset_id)
+        if not asset:
+            self._json_error("asset_not_found", "Associated asset not found", status=HTTPStatus.NOT_FOUND)
+            return
+        host = asset.get("host") or asset.get("root_hostname") or ""
+        if not self.server.state.config.is_host_allowed(host):
+            self._json_error("not_allowed", f"Host {host} is not in the allowlist", category="authorization", phase="request")
+            return
+        scan_reason = f"verification re-scan for finding #{finding_id}: {finding.get('title', '')}"
+        try:
+            scan = self.server.state.scan_manager.submit_scan(
+                asset=asset,
+                scanner_id=scanner,
+                mode="quick",
+                requester_ip="",
+                requester_user_agent="SiteWatch verification",
+                scan_reason=scan_reason,
+            )
+            self._json_response({"ok": True, "scan": scan}, status=HTTPStatus.CREATED)
+        except Exception as exc:
+            self._json_error("scan_error", str(exc), category="scan", phase="enqueue")
+
+    def _create_finding_ticket(self, path: str) -> None:
+        try:
+            finding_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
+            return
+        finding = self.server.state.database.get_finding_by_id(finding_id)
+        if not finding:
+            self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
+            return
+        body = self._read_json_body()
+        provider = str(body.get("provider", "")).strip() if body else ""
+        if provider not in ("jira", "github"):
+            self._json_error("invalid_provider", "provider must be 'jira' or 'github'", category="validation", phase="request")
+            return
+
+        int_config = self.server.state.database._get_integration_config_raw(provider)
+        if not int_config or not int_config.get("config"):
+            self._json_error("not_configured", f"{provider} integration is not configured", category="integration", phase="request")
+            return
+        config = int_config["config"]
+        token = config.get("api_token") or config.get("token") or ""
+        if not token:
+            self._json_error("no_token", f"No API token configured for {provider}", category="integration", phase="request")
+            return
+
+        asset = self.server.state.database.get_asset_detail(finding["asset_id"])
+        asset_url = asset.get("base_url", "") if asset else ""
+        sev = finding.get("severity", "unknown")
+        sev_impact = {
+            "critical": "Immediate risk — requires urgent remediation",
+            "high": "High priority — could weaken access controls or expose data",
+            "medium": "Moderate risk — reduces overall security posture",
+            "low": "Low impact — minor configuration or informational issue",
+            "info": "Informational observation — no direct risk",
+        }
+        business_impact = sev_impact.get(sev, "Security finding requiring review")
+        risk_priority = f"{sev.capitalize()} Priority"
+
+        ticket_body_lines = [
+            f"**Severity:** {finding.get('severity', 'unknown')}",
+            f"**Risk Priority:** {risk_priority}",
+            f"**Business Impact:** {business_impact}",
+            f"**Asset:** {asset_url}",
+            f"**URL:** {finding.get('url', '')}",
+            "",
+            f"**Description:** {finding.get('description', '')}",
+            "",
+            f"**Evidence:**\n```\n{finding.get('evidence', '')}\n```",
+            "",
+            f"**Recommendation:** {finding.get('recommendation', '')}",
+            "",
+            f"**Scan ID:** {finding.get('scan_id', '')}",
+        ]
+        ticket_body = "\n".join(ticket_body_lines)
+        ticket_title = f"[{finding.get('severity', '').upper()}] {finding.get('title', 'Security Finding')}"
+
+        import urllib.request
+        ticket_id = ""
+        ticket_url = ""
+        try:
+            if provider == "github":
+                repo = config.get("repo", "")
+                if not repo:
+                    self._json_error("no_repo", "GitHub repo not configured (owner/repo format)", category="integration", phase="request")
+                    return
+                api_url = f"https://api.github.com/repos/{repo}/issues"
+                payload = json.dumps({"title": ticket_title, "body": ticket_body, "labels": ["security", finding.get("severity", "")]}).encode()
+                req = urllib.request.Request(api_url, data=payload, method="POST", headers={
+                    "Authorization": f"token {token}",
+                    "Accept": "application/vnd.github.v3+json",
+                    "Content-Type": "application/json",
+                })
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    result = json.loads(resp.read().decode())
+                    ticket_id = str(result.get("number", ""))
+                    ticket_url = result.get("html_url", "")
+
+            elif provider == "jira":
+                base_url = config.get("base_url", "").rstrip("/")
+                project_key = config.get("project_key", "")
+                email = config.get("email", "")
+                if not base_url or not project_key:
+                    self._json_error("no_jira_config", "Jira base_url and project_key are required", category="integration", phase="request")
+                    return
+                api_url = f"{base_url}/rest/api/2/issue"
+                import base64
+                auth_str = base64.b64encode(f"{email}:{token}".encode()).decode()
+                payload = json.dumps({
+                    "fields": {
+                        "project": {"key": project_key},
+                        "summary": ticket_title,
+                        "description": ticket_body,
+                        "issuetype": {"name": "Bug"},
+                        "priority": {"name": "High" if finding.get("severity") in ("critical", "high") else "Medium"},
+                        "labels": ["security", finding.get("severity", "")],
+                    }
+                }).encode()
+                req = urllib.request.Request(api_url, data=payload, method="POST", headers={
+                    "Authorization": f"Basic {auth_str}",
+                    "Content-Type": "application/json",
+                })
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    result = json.loads(resp.read().decode())
+                    ticket_id = result.get("key", "")
+                    ticket_url = f"{base_url}/browse/{ticket_id}"
+
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode()[:500]
+            except Exception:
+                pass
+            self._json_error("ticket_api_error", f"{provider} API error ({exc.code}): {err_body}", category="integration", phase="create_ticket")
+            return
+        except Exception as exc:
+            self._json_error("ticket_error", f"Failed to create {provider} ticket: {exc}", category="integration", phase="create_ticket")
+            return
+
+        updated = self.server.state.database.create_ticket_record(finding_id, provider, ticket_id, ticket_url)
+        self._json_response({"ok": True, "finding": updated, "ticket_id": ticket_id, "ticket_url": ticket_url}, status=HTTPStatus.CREATED)
+
+    def _save_integration(self) -> None:
+        body = self._read_json_body()
+        if not body:
+            self._json_error("missing_body", "Request body is required", category="validation", phase="request")
+            return
+        provider = str(body.get("provider", "")).strip()
+        if provider not in ("jira", "github"):
+            self._json_error("invalid_provider", "provider must be 'jira' or 'github'", category="validation", phase="request")
+            return
+        config_data: dict[str, Any] = {}
+        if provider == "github":
+            config_data["token"] = str(body.get("token", "")).strip()
+            config_data["repo"] = str(body.get("repo", "")).strip()
+            if not config_data["token"]:
+                self._json_error("missing_token", "GitHub token is required", category="validation", phase="request")
+                return
+        elif provider == "jira":
+            config_data["api_token"] = str(body.get("api_token", "")).strip()
+            config_data["base_url"] = str(body.get("base_url", "")).strip()
+            config_data["project_key"] = str(body.get("project_key", "")).strip()
+            config_data["email"] = str(body.get("email", "")).strip()
+            if not config_data["api_token"]:
+                self._json_error("missing_token", "Jira API token is required", category="validation", phase="request")
+                return
+            if config_data["base_url"]:
+                from urllib.parse import urlparse as _urlparse
+                parsed_base = _urlparse(config_data["base_url"])
+                if parsed_base.scheme not in ("https",):
+                    self._json_error("invalid_url", "Jira base URL must use HTTPS", category="validation", phase="request")
+                    return
+                if not parsed_base.hostname or not parsed_base.hostname.endswith(".atlassian.net"):
+                    self._json_error("invalid_url", "Jira base URL must be an *.atlassian.net domain", category="validation", phase="request")
+                    return
+        enabled = bool(body.get("enabled", True))
+        result = self.server.state.database.save_integration_config(provider, config_data, enabled)
+        self._json_response({"ok": True, "integration": result})
 
     def _test_target_payload(self) -> dict[str, Any]:
         parsed = urlparse(self.server.state.config.test_target_url)

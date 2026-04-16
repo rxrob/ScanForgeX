@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import mimetypes
 import re
+import secrets
+import threading
+import time
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,6 +16,73 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
+
+
+def _short_text(text: str, max_len: int = 280) -> str:
+    text = (text or "").strip()
+    if not text:
+        return ""
+    # Drop common technical noise that creeps into descriptions.
+    text = re.sub(r"\s+", " ", text)
+    if len(text) <= max_len:
+        return text
+    return text[: max_len - 1].rsplit(" ", 1)[0] + "…"
+
+
+_BUSINESS_IMPACT = {
+    "critical": "Could lead to data exposure, account takeover, or service disruption affecting customers.",
+    "high": "Significant risk to customer trust, regulated data, or business continuity if exploited.",
+    "medium": "Reduces your overall security posture and may be combined with other issues by an attacker.",
+    "low": "Minor weakness — best practice gap that reduces resilience over time.",
+    "info": "Informational observation — useful to be aware of, no immediate action required.",
+}
+
+
+def _business_impact_for(severity: str) -> str:
+    return _BUSINESS_IMPACT.get(str(severity or "info").lower(), _BUSINESS_IMPACT["info"])
+
+
+def _risk_summary_text(risk_rating: str, sev_counts: dict[str, int]) -> str:
+    crit = int(sev_counts.get("critical", 0) or 0)
+    high = int(sev_counts.get("high", 0) or 0)
+    medium = int(sev_counts.get("medium", 0) or 0)
+    if risk_rating == "HIGH":
+        if crit:
+            return (
+                f"Your site currently has {crit} critical issue{'s' if crit != 1 else ''} "
+                "that should be addressed quickly. These are the kinds of weaknesses that "
+                "attackers actively look for, and fixing them sharply reduces your risk."
+            )
+        return (
+            f"Several high-severity issues were identified ({high}). "
+            "These represent material risk to your business and should be prioritized in the next sprint."
+        )
+    if risk_rating == "MEDIUM":
+        return (
+            "Your site is in reasonable shape, but a handful of issues were identified that are worth fixing. "
+            "Most are quick wins that strengthen your overall security posture."
+        )
+    return (
+        "Your site is in good shape — no critical or high-severity issues were found. "
+        "A few minor recommendations are included to keep things tight."
+    )
+
+
+def _next_steps_for(risk_rating: str, sev_counts: dict[str, int]) -> list[str]:
+    crit = int(sev_counts.get("critical", 0) or 0)
+    high = int(sev_counts.get("high", 0) or 0)
+    medium = int(sev_counts.get("medium", 0) or 0)
+    steps: list[str] = []
+    if crit:
+        steps.append(f"Address the {crit} critical finding{'s' if crit != 1 else ''} this week — these have the highest blast radius.")
+    if high:
+        steps.append(f"Plan remediation for the {high} high-severity finding{'s' if high != 1 else ''} in your next sprint.")
+    if medium and not crit and not high:
+        steps.append(f"Group the {medium} medium-severity finding{'s' if medium != 1 else ''} into a hardening sprint.")
+    steps.append("Re-run the assessment after fixes to confirm the issues are resolved.")
+    if risk_rating == "LOW":
+        steps.append("Consider scheduling a recurring scan so you catch regressions early.")
+    return steps
 
 
 def _is_valid_email(email: str) -> bool:
@@ -56,13 +128,14 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "finding.comment", "finding.ticket", "finding.verify", "finding.ai",
         "integration.manage",
         "schedule.manage", "channel.manage", "user.manage", "audit.view", "report.view",
-        "asset.manage", "alert.manage",
+        "asset.manage", "alert.manage", "report.share",
     },
     "analyst": {
         "scan.create", "scan.view", "finding.view", "finding.status", "finding.assign",
         "finding.comment", "finding.ticket", "finding.verify", "finding.ai",
         "schedule.manage",
         "channel.manage", "report.view", "asset.manage", "alert.manage", "audit.view",
+        "report.share",
     },
     "developer": {
         "scan.view", "finding.view", "finding.status", "finding.comment", "finding.ai",
@@ -77,7 +150,36 @@ PUBLIC_PATHS = {
     "/api/auth/login", "/api/auth/register", "/api/auth/me",
 }
 
-PUBLIC_PREFIXES: list[str] = []
+PUBLIC_PREFIXES: list[str] = ["/share/"]
+
+SHARE_UNLOCK_COOKIE_PREFIX = "sw_share_"
+SHARE_UNLOCK_TTL_SECONDS = 60 * 60 * 4  # 4 hours
+
+# In-memory rate limiter for the public /share/* surface.
+# Keyed by (bucket, ip). bucket is a string like "share_unlock" or "share_view".
+_RATE_BUCKETS: dict[tuple[str, str], list[float]] = {}
+_RATE_LOCK = threading.Lock()
+_SHARE_SECRET_HOLDER: dict[str, bytes] = {}
+
+
+def _rate_limit_check(bucket: str, ip: str, max_hits: int, window_seconds: float) -> bool:
+    """Returns True if request is allowed, False if rate-limited."""
+    import time as _time
+    now = _time.monotonic()
+    key = (bucket, ip or "")
+    with _RATE_LOCK:
+        hits = [t for t in _RATE_BUCKETS.get(key, []) if (now - t) < window_seconds]
+        if len(hits) >= max_hits:
+            _RATE_BUCKETS[key] = hits
+            return False
+        hits.append(now)
+        _RATE_BUCKETS[key] = hits
+        # opportunistic cleanup
+        if len(_RATE_BUCKETS) > 5000:
+            for k in list(_RATE_BUCKETS.keys())[:1000]:
+                if not _RATE_BUCKETS[k] or (now - _RATE_BUCKETS[k][-1]) > window_seconds * 4:
+                    _RATE_BUCKETS.pop(k, None)
+    return True
 
 SESSION_COOKIE_NAME = "sw_session"
 
@@ -139,6 +241,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         self._current_user = self._extract_session_user()
+        if parsed.path.startswith("/share/"):
+            self._handle_share_get(parsed)
+            return
         if parsed.path.startswith("/api/"):
             if parsed.path not in PUBLIC_PATHS and not any(parsed.path.startswith(p) for p in PUBLIC_PREFIXES):
                 if not self._current_user:
@@ -162,6 +267,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         self._current_user = self._extract_session_user()
+        if parsed.path.startswith("/share/"):
+            self._handle_share_post(parsed)
+            return
         if parsed.path == "/api/auth/login":
             self._auth_login()
             return
@@ -234,6 +342,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/ai-suggest"):
             self._generate_finding_ai_suggestion(parsed.path)
+            return
+        if parsed.path.startswith("/api/scans/") and parsed.path.endswith("/share"):
+            self._create_report_share(parsed.path)
+            return
+        if parsed.path.startswith("/api/scans/") and "/shares/" in parsed.path and parsed.path.endswith("/revoke"):
+            self._revoke_report_share(parsed.path)
             return
         if parsed.path == "/api/integrations":
             self._save_integration()
@@ -383,6 +497,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                     return
                 branding = self.server.state.database.get_report_branding(scan_id)
                 self._json_response(branding or {"scan_id": scan_id, "company_name": "", "report_title": "", "client_name": ""})
+                return
+            if parsed_url.path.endswith("/shares"):
+                self._list_report_shares(parsed_url.path)
                 return
             try:
                 scan_id = int(parsed_url.path.rsplit("/", 1)[-1])
@@ -1609,6 +1726,403 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         self._audit("finding.ai_edit", "finding", str(finding_id), {})
         self._json_response({"ok": True, "finding": updated})
+
+    # =====================================================================
+    # Report sharing (authenticated CRUD on report_shares)
+    # =====================================================================
+
+    def _create_report_share(self, path: str) -> None:
+        if not self._require_permission("report.share"):
+            return
+        try:
+            scan_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        if not isinstance(body, dict):
+            self._json_error("invalid_body", "Request body must be a JSON object", category="validation", phase="request")
+            return
+
+        scan = self.server.state.database.get_scan_detail(scan_id)
+        if not scan:
+            self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+
+        # Optional expiration: hours-from-now or ISO timestamp.
+        expires_at: str | None = None
+        ttl_hours = body.get("ttl_hours")
+        if ttl_hours is not None:
+            try:
+                hours = int(ttl_hours)
+                if hours <= 0 or hours > 24 * 365:
+                    raise ValueError("ttl out of range")
+                from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+                expires_at = (_dt.now(_tz.utc) + _td(hours=hours)).isoformat()
+            except (TypeError, ValueError):
+                self._json_error("invalid_ttl", "ttl_hours must be a positive integer (max 8760)", category="validation", phase="request")
+                return
+        elif body.get("expires_at"):
+            expires_at = str(body.get("expires_at"))
+
+        password = str(body.get("password", "") or "")
+        if password and len(password) < 4:
+            self._json_error("weak_password", "Share password must be at least 4 characters", category="validation", phase="request")
+            return
+
+        user = self._current_user or {}
+        share = self.server.state.database.create_report_share(
+            scan_id,
+            expires_at=expires_at,
+            password=password,
+            created_by_user_id=user.get("user_id"),
+            created_by_name=user.get("name", ""),
+        )
+        if not share:
+            self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        self._audit("report.share_create", "scan", str(scan_id), {
+            "share_id": share["id"],
+            "expires_at": expires_at,
+            "password_protected": bool(password),
+        })
+        share_url = self._build_share_url(share["token"])
+        self._json_response({"ok": True, "share": share, "share_url": share_url}, HTTPStatus.CREATED)
+
+    def _list_report_shares(self, path: str) -> None:
+        if not self._require_permission("report.share"):
+            return
+        try:
+            scan_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+            return
+        shares = self.server.state.database.list_report_shares(scan_id)
+        for s in shares:
+            s["status"] = self.server.state.database.share_status(s)
+            s["share_url"] = self._build_share_url(s["token"])
+        self._json_response({"shares": shares})
+
+    def _revoke_report_share(self, path: str) -> None:
+        if not self._require_permission("report.share"):
+            return
+        # Path: /api/scans/<scan_id>/shares/<share_id>/revoke
+        parts = path.split("/")
+        try:
+            scan_id = int(parts[3])
+            share_id = int(parts[5])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid id", category="validation", phase="request")
+            return
+        ok = self.server.state.database.revoke_report_share(share_id)
+        if not ok:
+            self._json_error("not_found", "Share not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        self._audit("report.share_revoke", "scan", str(scan_id), {"share_id": share_id})
+        self._json_response({"ok": True})
+
+    def _build_share_url(self, token: str) -> str:
+        host = self.headers.get("Host", "")
+        proto_hdr = self.headers.get("X-Forwarded-Proto", "")
+        proto = proto_hdr or ("https" if self.headers.get("X-Forwarded-Ssl", "").lower() == "on" else "http")
+        if host:
+            return f"{proto}://{host}/share/{token}"
+        return f"/share/{token}"
+
+    # =====================================================================
+    # Public share surface (no login required)
+    # =====================================================================
+
+    def _client_ip(self) -> str:
+        # SECURITY: rate limiting on the public share surface keys on the real
+        # socket peer ONLY. X-Forwarded-For is client-controllable and an
+        # attacker can rotate spoofed values to defeat throttles; we therefore
+        # never feed it into the rate-limit bucket. This may aggregate distinct
+        # clients sitting behind a single trusted reverse proxy under one
+        # bucket — that is the safe trade-off for brute-force protection given
+        # we have no configured trusted-proxy allowlist.
+        return self.client_address[0] if self.client_address else ""
+
+    def _share_unlock_cookie_name(self, token: str) -> str:
+        # Use only token chars that are safe for cookie names
+        safe = re.sub(r"[^A-Za-z0-9_-]", "", token)[:48]
+        return f"{SHARE_UNLOCK_COOKIE_PREFIX}{safe}"
+
+    def _share_unlock_secret(self) -> bytes:
+        sec = _SHARE_SECRET_HOLDER.get("secret")
+        if not sec:
+            sec = secrets.token_bytes(32)
+            _SHARE_SECRET_HOLDER["secret"] = sec
+        return sec
+
+    def _make_share_unlock_token(self, token: str) -> str:
+        exp = int(time.time()) + SHARE_UNLOCK_TTL_SECONDS
+        msg = f"{token}|{exp}".encode()
+        sig = hmac.new(self._share_unlock_secret(), msg, hashlib.sha256).hexdigest()
+        return f"{exp}.{sig}"
+
+    def _check_share_unlock_cookie(self, token: str) -> bool:
+        cookie_header = self.headers.get("Cookie", "")
+        name = self._share_unlock_cookie_name(token)
+        value = ""
+        for part in cookie_header.split(";"):
+            part = part.strip()
+            if part.startswith(f"{name}="):
+                value = part[len(name) + 1:]
+                break
+        if not value or "." not in value:
+            return False
+        exp_s, sig = value.split(".", 1)
+        try:
+            exp = int(exp_s)
+        except ValueError:
+            return False
+        if exp < int(time.time()):
+            return False
+        msg = f"{token}|{exp}".encode()
+        expected = hmac.new(self._share_unlock_secret(), msg, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, expected)
+
+    def _resolve_active_share(self, token: str) -> dict[str, Any] | None:
+        share = self.server.state.database.get_report_share_by_token(token)
+        if not share:
+            return None
+        if self.server.state.database.share_status(share) != "active":
+            return None
+        return share
+
+    def _share_not_found(self) -> None:
+        # Always return 404 for any invalid / expired / revoked / mismatched token
+        # so we don't leak existence.
+        self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+
+    def _handle_share_get(self, parsed: Any) -> None:
+        # /share/<token>             -> serve share viewer HTML
+        # /share/<token>/data        -> JSON client-view payload
+        # /share/<token>/report.pdf  -> PDF client-mode export
+        ip = self._client_ip()
+        if not _rate_limit_check("share_get", ip, max_hits=120, window_seconds=60):
+            self._send_simple_response(HTTPStatus.TOO_MANY_REQUESTS, "Too many requests")
+            return
+        parts = parsed.path.split("/")
+        # parts: ['', 'share', '<token>', maybe 'data' or 'report.pdf']
+        if len(parts) < 3 or not parts[2]:
+            self._send_simple_response(HTTPStatus.NOT_FOUND, "Not found")
+            return
+        token = parts[2]
+        # Token shape sanity check before any DB hit (prevent path tricks).
+        if not re.match(r"^[A-Za-z0-9_-]{16,128}$", token):
+            self._send_simple_response(HTTPStatus.NOT_FOUND, "Not found")
+            return
+        sub = parts[3] if len(parts) >= 4 else ""
+
+        if sub == "":
+            # Serve viewer HTML (token validation happens via JS calling /data)
+            self._serve_share_viewer()
+            return
+
+        share = self._resolve_active_share(token)
+        if not share:
+            self._share_not_found()
+            return
+        if share.get("password_required") and not self._check_share_unlock_cookie(token):
+            self._json_error(
+                "password_required",
+                "Password required",
+                category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED,
+            )
+            return
+
+        if sub == "data":
+            scan = self.server.state.database.get_scan_detail(int(share["scan_id"]))
+            if not scan:
+                self._share_not_found()
+                return
+            self.server.state.database.record_share_access(int(share["id"]))
+            payload = self._client_view_payload(scan, share=share)
+            self._json_response(payload)
+            return
+
+        if sub == "report.pdf":
+            scan = self.server.state.database.get_scan_detail(int(share["scan_id"]))
+            if not scan:
+                self._share_not_found()
+                return
+            detail = self._scan_detail_payload(scan)
+            try:
+                from sitewatch.pdf_report import generate_pdf
+                pdf_bytes = generate_pdf(detail, client_mode=True)
+            except Exception as exc:
+                self.server.state.logger.error("Share PDF generation failed: %s", exc, exc_info=True)
+                self._json_error("pdf_generation_failed", "PDF generation failed", category="internal", phase="export", status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            self.server.state.database.record_share_access(int(share["id"]))
+            self._file_response(pdf_bytes, content_type="application/pdf", filename=f"sitewatch-report-{share['scan_id']}.pdf")
+            return
+
+        self._send_simple_response(HTTPStatus.NOT_FOUND, "Not found")
+
+    def _handle_share_post(self, parsed: Any) -> None:
+        # /share/<token>/unlock -> verify password, set short-lived cookie
+        ip = self._client_ip()
+        if not _rate_limit_check("share_post", ip, max_hits=20, window_seconds=60):
+            self._send_simple_response(HTTPStatus.TOO_MANY_REQUESTS, "Too many requests")
+            return
+        parts = parsed.path.split("/")
+        if len(parts) < 4 or parts[3] != "unlock":
+            self._send_simple_response(HTTPStatus.NOT_FOUND, "Not found")
+            return
+        token = parts[2]
+        if not re.match(r"^[A-Za-z0-9_-]{16,128}$", token):
+            self._share_not_found()
+            return
+        # Stricter rate limit on unlock attempts to slow brute force.
+        if not _rate_limit_check(f"share_unlock:{token}", ip, max_hits=8, window_seconds=60):
+            self._send_simple_response(HTTPStatus.TOO_MANY_REQUESTS, "Too many attempts. Try again shortly.")
+            return
+        share = self._resolve_active_share(token)
+        if not share:
+            self._share_not_found()
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError:
+            body = {}
+        password = str(body.get("password", "") or "")
+        if not share.get("password_required"):
+            self._json_response({"ok": True})
+            return
+        if not self.server.state.database.verify_share_password(token, password):
+            self._json_error("invalid_password", "Invalid password", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
+            return
+        cookie_value = self._make_share_unlock_token(token)
+        cookie_name = self._share_unlock_cookie_name(token)
+        cookie = (
+            f"{cookie_name}={cookie_value}; Path=/share/{token}; HttpOnly; SameSite=Lax; "
+            f"Max-Age={SHARE_UNLOCK_TTL_SECONDS}"
+        )
+        self._json_response_with_cookie({"ok": True}, cookie)
+
+    def _serve_share_viewer(self) -> None:
+        state = self.server.state
+        target = (state.static_dir / "share.html").resolve()
+        if not target.exists() or not target.is_file():
+            self._send_simple_response(HTTPStatus.NOT_FOUND, "Share viewer unavailable")
+            return
+        body = target.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        # No caching: shared links may be revoked at any time
+        self.send_header("Cache-Control", "no-store")
+        # Basic clickjacking + sniff protection on the public surface
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_simple_response(self, status: HTTPStatus, message: str) -> None:
+        body = message.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    # ----- Client-view (executive) payload transformation -----
+
+    def _client_view_payload(self, scan: dict[str, Any], share: dict[str, Any] | None = None) -> dict[str, Any]:
+        detail = self._scan_detail_payload(scan)
+        report = detail.get("report") or {}
+        summary = report.get("summary") or {}
+        comparison = report.get("comparison") or {}
+        sev_counts_raw = summary.get("severity_counts") or {}
+        sev_counts = {
+            "critical": int(sev_counts_raw.get("critical", 0) or 0),
+            "high": int(sev_counts_raw.get("high", 0) or 0),
+            "medium": int(sev_counts_raw.get("medium", 0) or 0),
+            "low": int(sev_counts_raw.get("low", 0) or 0),
+            "info": int(sev_counts_raw.get("info", 0) or 0),
+        }
+        risk_rating = self.server.state.database.compute_risk_rating(sev_counts)
+
+        branding = detail.get("branding") or {}
+        target = scan.get("target") or (report.get("metadata") or {}).get("target") or ""
+        completed_at = scan.get("completed_at") or (report.get("metadata") or {}).get("completed_at")
+
+        # Build simplified findings — strip evidence, internal IDs, technical fields.
+        client_findings: list[dict[str, Any]] = []
+        for f in (report.get("findings") or []):
+            if str(f.get("status") or "") == "false_positive":
+                continue
+            ai = ai_service.parse_stored_suggestion(f.get("ai_suggestion") or "") if hasattr(ai_service, "parse_stored_suggestion") else None
+            client_findings.append({
+                "title": str(f.get("title") or ""),
+                "severity": str(f.get("severity") or "info"),
+                "url": str(f.get("url") or ""),
+                "summary": _short_text(str(f.get("description") or "")),
+                "business_impact": _business_impact_for(str(f.get("severity") or "info")),
+                "remediation_status": str(f.get("remediation_status") or "open"),
+                "ai_suggestion": ai,
+                "ai_edited": bool(f.get("ai_edited")),
+            })
+
+        # Sort: critical -> high -> medium -> low -> info
+        sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+        client_findings.sort(key=lambda x: sev_rank.get(x["severity"], 5))
+
+        # "What changed since last scan" — concise version
+        change_summary: dict[str, Any] = {}
+        if comparison.get("status") == "comparable":
+            insights = comparison.get("change_insights") or {}
+            change_summary = {
+                "available": True,
+                "new_count": int(comparison.get("new_count", 0) or 0),
+                "resolved_count": int(comparison.get("resolved_count", 0) or 0),
+                "recurring_count": int(comparison.get("recurring_count", 0) or 0),
+                "risk_trend": str(insights.get("risk_trend") or "stable"),
+                "risk_trend_label": str(insights.get("risk_trend_label") or ""),
+                "bullets": [str(b) for b in (insights.get("bullets") or [])][:5],
+            }
+        else:
+            change_summary = {"available": False}
+
+        meta = {
+            "scan_id": int(scan.get("id") or 0),
+            "target": target,
+            "completed_at": completed_at,
+            "company_name": branding.get("company_name") or "SiteWatch",
+            "report_title": branding.get("report_title") or "Security Assessment Report",
+            "client_name": branding.get("client_name") or "",
+        }
+        share_meta = None
+        if share:
+            share_meta = {
+                "expires_at": share.get("expires_at"),
+                "password_protected": bool(share.get("password_required")),
+            }
+        what_this_means = _risk_summary_text(risk_rating, sev_counts)
+        next_steps = _next_steps_for(risk_rating, sev_counts)
+
+        return {
+            "meta": meta,
+            "share": share_meta,
+            "risk_rating": risk_rating,
+            "severity_counts": sev_counts,
+            "totals": {
+                "total_findings": len(client_findings),
+                "confirmed": int(summary.get("confirmed_count", 0) or 0),
+            },
+            "what_this_means": what_this_means,
+            "recommended_next_steps": next_steps,
+            "change_summary": change_summary,
+            "findings": client_findings,
+        }
 
     def _save_integration(self) -> None:
         if not self._require_permission("integration.manage"):

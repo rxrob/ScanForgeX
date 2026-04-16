@@ -1,0 +1,132 @@
+We now have a production-level security platform with:
+
+- scanning (passive + JS + nuclei)
+- findings with severity, evidence, and AI remediation
+- remediation workflow (status, assignee, history)
+- ticketing integrations
+- alerts (Slack/Teams/Webhooks)
+- RBAC + audit logs
+- PDF reporting
+
+Now implement the final client-facing layer:
+
+GOAL:
+Make reports shareable, non-technical, and easy to sell to businesses.
+
+-----------------------------------
+1. SHAREABLE REPORT LINKS
+-----------------------------------
+
+Add:
+
+DB:
+- share_token (unique, secure random string)
+- share_expires_at (nullable timestamp)
+- share_password_hash (nullable)
+
+Routes:
+- POST /api/reports/:id/share
+  → generate token, optional expiration + password
+
+- GET /share/:token
+  → returns read-only report
+
+Rules:
+- no login required
+- enforce expiration
+- enforce password if set
+- return 404 for invalid tokens (no leaking existence)
+
+-----------------------------------
+2. EXECUTIVE VIEW MODE
+-----------------------------------
+
+Add a simplified “client view”:
+
+Backend:
+- flag: client_mode = true
+
+Transform data:
+- simplify findings:
+  → title (plain English)
+  → short description
+  → business impact
+  → AI remediation
+
+- hide:
+  → raw evidence blobs
+  → internal IDs
+  → audit logs
+  → technical debug fields
+
+Add:
+- overall risk rating:
+  → HIGH / MEDIUM / LOW
+- counts:
+  → critical / high / medium / low
+
+-----------------------------------
+3. FRONTEND CHANGES
+-----------------------------------
+
+Report page:
+
+- Add toggle:
+  → “Technical View” / “Client View”
+
+- Add button:
+  → “Share Report”
+
+Modal:
+- copy link
+- expiration toggle
+- optional password input
+
+-----------------------------------
+4. PDF IMPROVEMENTS
+-----------------------------------
+
+Top section:
+
+EXECUTIVE SUMMARY:
+- Overall risk level
+- # of critical issues
+- “What this means” paragraph
+- “Recommended next steps”
+
+Include:
+- AI remediation per finding
+- “What changed since last scan”
+
+-----------------------------------
+5. SECURITY HARDENING
+-----------------------------------
+
+- tokens must be:
+  → cryptographically random
+- rate limit /share endpoint
+- prevent brute-force token attempts
+- sanitize all output (no XSS)
+
+-----------------------------------
+6. VALIDATION
+-----------------------------------
+
+Test:
+- share link works without login
+- expired links fail
+- password-protected links require password
+- no sensitive internal data leaks
+- PDF matches client view
+
+-----------------------------------
+OUTPUT:
+-----------------------------------
+
+Return:
+1. DB schema changes
+2. new routes
+3. frontend updates
+4. security protections
+5. example share link flow
+6. why this improves product value

@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="robots" content="noindex, nofollow" />
+<title>Security Assessment Report</title>
+<link rel="stylesheet" href="/styles.css" />
+<style>
+  body { padding: 2rem 1rem 4rem; }
+  .share-shell { max-width: 960px; margin: 0 auto; }
+  .share-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1.4rem 1.6rem; background: var(--surface-strong); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .share-header h1 { margin: 0 0 0.3rem; font-family: var(--font-display); font-size: 1.6rem; }
+  .share-header .meta-line { color: var(--muted); font-size: 0.92rem; }
+  .share-header .download { white-space: nowrap; }
+  .risk-card { margin-top: 1.2rem; padding: 1.4rem 1.6rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); display: grid; grid-template-columns: auto 1fr; gap: 1.2rem; align-items: center; }
+  .risk-badge { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; width: 130px; height: 130px; border-radius: 50%; color: #fff; font-family: var(--font-display); }
+  .risk-badge .label { font-size: 0.78rem; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.85; }
+  .risk-badge .value { font-size: 2.1rem; font-weight: 600; line-height: 1; }
+  .risk-HIGH { background: var(--high); }
+  .risk-MEDIUM { background: var(--medium); }
+  .risk-LOW { background: var(--low); }
+  .risk-text h2 { margin: 0 0 0.3rem; font-family: var(--font-display); }
+  .risk-text p { margin: 0; color: var(--text); line-height: 1.5; }
+  .severity-row { margin-top: 1rem; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .sev-pill { padding: 0.35rem 0.8rem; border-radius: 999px; font-size: 0.85rem; color: #fff; }
+  .sev-pill.critical { background: var(--critical); }
+  .sev-pill.high { background: var(--high); }
+  .sev-pill.medium { background: var(--medium); }
+  .sev-pill.low { background: var(--low); }
+  .sev-pill.info { background: var(--info); }
+  .panel { margin-top: 1.2rem; padding: 1.4rem 1.6rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+  .panel h2 { margin: 0 0 0.7rem; font-family: var(--font-display); font-size: 1.25rem; }
+  .next-steps { margin: 0; padding-left: 1.2rem; }
+  .next-steps li { margin: 0.3rem 0; line-height: 1.5; }
+  .change-bullets { margin: 0.5rem 0 0; padding-left: 1.2rem; color: var(--muted); }
+  .findings-list { display: flex; flex-direction: column; gap: 0.9rem; margin-top: 0.6rem; }
+  .finding { padding: 1rem 1.2rem; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-strong); }
+  .finding-head { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+  .finding-head h3 { margin: 0; font-size: 1.05rem; font-family: var(--font-display); }
+  .finding-url { color: var(--muted); font-size: 0.85rem; margin-top: 0.2rem; word-break: break-all; }
+  .finding-summary { margin-top: 0.5rem; line-height: 1.5; }
+  .finding-impact { margin-top: 0.5rem; font-size: 0.92rem; color: var(--muted); }
+  .ai-block { margin-top: 0.7rem; padding: 0.7rem 0.9rem; background: rgba(157, 77, 36, 0.08); border-left: 3px solid var(--brand); border-radius: 8px; }
+  .ai-block h4 { margin: 0 0 0.3rem; font-size: 0.92rem; color: var(--brand-deep); }
+  .ai-block p { margin: 0.2rem 0; line-height: 1.45; font-size: 0.92rem; }
+  .ai-block code { background: rgba(0,0,0,0.05); padding: 0.05rem 0.3rem; border-radius: 4px; }
+  .ai-edited-tag { font-size: 0.72rem; padding: 0.1rem 0.45rem; background: var(--success); color: #fff; border-radius: 999px; margin-left: 0.4rem; }
+  .footer-note { margin-top: 1.6rem; text-align: center; color: var(--muted); font-size: 0.82rem; }
+  .center-card { max-width: 420px; margin: 6rem auto; padding: 2rem; background: var(--surface-strong); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); text-align: center; }
+  .center-card h1 { font-family: var(--font-display); margin-top: 0; }
+  .center-card input { width: 100%; padding: 0.7rem 0.9rem; border: 1px solid var(--border); border-radius: 12px; margin: 0.5rem 0; background: #fff; }
+  .center-card .err { color: var(--high); min-height: 1.2em; font-size: 0.9rem; }
+  .pill-status { padding: 0.2rem 0.7rem; border-radius: 999px; font-size: 0.78rem; color: #fff; text-transform: uppercase; letter-spacing: 0.06em; }
+  .pill-status.open { background: var(--high); }
+  .pill-status.in_progress { background: var(--medium); }
+  .pill-status.fixed, .pill-status.resolved { background: var(--success); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <div id="loading" class="center-card">
+    <h1>Loading report…</h1>
+    <p class="muted">Verifying access.</p>
+  </div>
+
+  <div id="password" class="center-card hidden">
+    <h1>Protected Report</h1>
+    <p>This security report is password-protected. Please enter the password provided to you.</p>
+    <form id="password-form">
+      <input type="password" id="password-input" placeholder="Password" autocomplete="off" required />
+      <div class="err" id="password-error"></div>
+      <button type="submit">Unlock report</button>
+    </form>
+  </div>
+
+  <div id="error" class="center-card hidden">
+    <h1>Report unavailable</h1>
+    <p id="error-message">This share link is invalid, has expired, or has been revoked. Please contact the team that sent it to you.</p>
+  </div>
+
+  <div id="report" class="share-shell hidden">
+    <header class="share-header">
+      <div>
+        <h1 id="report-title">Security Assessment Report</h1>
+        <div class="meta-line"><span id="company-name"></span> · for <span id="client-name">your team</span></div>
+        <div class="meta-line">Target: <strong id="target-url"></strong></div>
+        <div class="meta-line">Completed: <span id="completed-at"></span></div>
+      </div>
+      <div>
+        <a id="pdf-link" class="button-link download" href="#" target="_blank" rel="noopener">Download PDF</a>
+      </div>
+    </header>
+
+    <section class="risk-card">
+      <div id="risk-badge" class="risk-badge risk-LOW">
+        <span class="label">Overall Risk</span>
+        <span class="value" id="risk-value">LOW</span>
+      </div>
+      <div class="risk-text">
+        <h2>What this means for your business</h2>
+        <p id="what-this-means"></p>
+        <div class="severity-row" id="severity-row"></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Recommended next steps</h2>
+      <ol class="next-steps" id="next-steps"></ol>
+    </section>
+
+    <section class="panel" id="change-panel">
+      <h2>What changed since last scan</h2>
+      <p id="change-text"></p>
+      <ul class="change-bullets" id="change-bullets"></ul>
+    </section>
+
+    <section class="panel">
+      <h2>Findings (<span id="findings-count">0</span>)</h2>
+      <div class="findings-list" id="findings-list"></div>
+    </section>
+
+    <p class="footer-note">This is a client-facing summary. Sensitive technical details have been omitted. Contact your assessment team for the full report.</p>
+  </div>
+
+<script>
+(function() {
+  var pathParts = window.location.pathname.split("/").filter(Boolean);
+  var token = pathParts[1] || "";
+  var DATA_URL = "/share/" + encodeURIComponent(token) + "/data";
+  var UNLOCK_URL = "/share/" + encodeURIComponent(token) + "/unlock";
+  var PDF_URL = "/share/" + encodeURIComponent(token) + "/report.pdf";
+
+  function $(id) { return document.getElementById(id); }
+  function show(id) { $(id).classList.remove("hidden"); }
+  function hide(id) { $(id).classList.add("hidden"); }
+
+  function showError(msg) {
+    hide("loading"); hide("password"); hide("report");
+    if (msg) $("error-message").textContent = msg;
+    show("error");
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function formatDate(iso) {
+    if (!iso) return "—";
+    try {
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    } catch (e) { return iso; }
+  }
+
+  function loadData() {
+    fetch(DATA_URL, { credentials: "same-origin", headers: { "Accept": "application/json" } })
+      .then(function(r) {
+        if (r.status === 401) {
+          return r.json().then(function(b) {
+            if (b && b.error && b.error.code === "password_required") {
+              hide("loading"); show("password");
+              return null;
+            }
+            showError("Access denied for this report.");
+            return null;
+          });
+        }
+        if (r.status === 404) { showError(); return null; }
+        if (!r.ok) { showError("Could not load report (HTTP " + r.status + ")."); return null; }
+        return r.json();
+      })
+      .then(function(data) { if (data) renderReport(data); })
+      .catch(function() { showError("Network error. Please try again."); });
+  }
+
+  function unlock(ev) {
+    ev.preventDefault();
+    var pwd = $("password-input").value;
+    $("password-error").textContent = "";
+    fetch(UNLOCK_URL, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: pwd }),
+    })
+      .then(function(r) { return r.json().then(function(b) { return { status: r.status, body: b }; }); })
+      .then(function(res) {
+        if (res.status === 200 && res.body && res.body.ok) {
+          hide("password"); show("loading");
+          loadData();
+        } else if (res.status === 429) {
+          $("password-error").textContent = "Too many attempts. Please wait a minute and try again.";
+        } else {
+          $("password-error").textContent = "Incorrect password.";
+        }
+      })
+      .catch(function() { $("password-error").textContent = "Network error."; });
+  }
+
+  function renderSeverityPills(counts) {
+    var order = ["critical", "high", "medium", "low", "info"];
+    var html = "";
+    order.forEach(function(sev) {
+      var n = counts[sev] || 0;
+      if (n > 0) {
+        html += '<span class="sev-pill ' + sev + '">' + n + " " + sev + "</span>";
+      }
+    });
+    if (!html) html = '<span class="sev-pill low">0 issues</span>';
+    $("severity-row").innerHTML = html;
+  }
+
+  function renderFindings(findings) {
+    var list = $("findings-list");
+    if (!findings.length) {
+      list.innerHTML = "<p>No issues to report. Great job!</p>";
+      return;
+    }
+    var html = "";
+    findings.forEach(function(f) {
+      var ai = "";
+      if (f.ai_suggestion && (f.ai_suggestion.summary || f.ai_suggestion.fix)) {
+        var parts = "";
+        if (f.ai_suggestion.summary) parts += "<p><strong>Summary:</strong> " + escapeHtml(f.ai_suggestion.summary) + "</p>";
+        if (f.ai_suggestion.fix) parts += "<p><strong>Recommended fix:</strong> " + escapeHtml(f.ai_suggestion.fix) + "</p>";
+        if (f.ai_suggestion.references) parts += "<p><strong>References:</strong> " + escapeHtml(f.ai_suggestion.references) + "</p>";
+        var edited = f.ai_edited ? '<span class="ai-edited-tag">Reviewed</span>' : "";
+        ai = '<div class="ai-block"><h4>Recommended Fix' + edited + "</h4>" + parts + "</div>";
+      }
+      var status = String(f.remediation_status || "open").toLowerCase();
+      html += '<article class="finding">' +
+        '<div class="finding-head">' +
+          '<span class="sev-pill ' + escapeHtml(f.severity) + '">' + escapeHtml(f.severity) + "</span>" +
+          '<h3>' + escapeHtml(f.title) + "</h3>" +
+          '<span class="pill-status ' + escapeHtml(status) + '">' + escapeHtml(status.replace(/_/g, " ")) + "</span>" +
+        "</div>" +
+        (f.url ? '<div class="finding-url">' + escapeHtml(f.url) + "</div>" : "") +
+        (f.summary ? '<p class="finding-summary">' + escapeHtml(f.summary) + "</p>" : "") +
+        '<p class="finding-impact"><em>Why it matters:</em> ' + escapeHtml(f.business_impact) + "</p>" +
+        ai +
+      "</article>";
+    });
+    list.innerHTML = html;
+  }
+
+  function renderReport(data) {
+    hide("loading"); hide("password"); hide("error");
+    show("report");
+
+    var meta = data.meta || {};
+    $("report-title").textContent = meta.report_title || "Security Assessment Report";
+    $("company-name").textContent = meta.company_name || "SiteWatch";
+    $("client-name").textContent = meta.client_name || "your team";
+    $("target-url").textContent = meta.target || "—";
+    $("completed-at").textContent = formatDate(meta.completed_at);
+    $("pdf-link").href = PDF_URL;
+
+    var rating = data.risk_rating || "LOW";
+    var badge = $("risk-badge");
+    badge.className = "risk-badge risk-" + rating;
+    $("risk-value").textContent = rating;
+    $("what-this-means").textContent = data.what_this_means || "";
+
+    renderSeverityPills(data.severity_counts || {});
+
+    var steps = data.recommended_next_steps || [];
+    $("next-steps").innerHTML = steps.map(function(s) {
+      return "<li>" + escapeHtml(s) + "</li>";
+    }).join("");
+
+    var change = data.change_summary || {};
+    if (change.available) {
+      var trend = change.risk_trend_label || change.risk_trend || "stable";
+      $("change-text").textContent =
+        "Risk trend: " + trend + ". " +
+        "New: " + change.new_count + " · Resolved: " + change.resolved_count + " · Recurring: " + change.recurring_count + ".";
+      var bullets = change.bullets || [];
+      $("change-bullets").innerHTML = bullets.map(function(b) {
+        return "<li>" + escapeHtml(b) + "</li>";
+      }).join("");
+    } else {
+      $("change-panel").classList.add("hidden");
+    }
+
+    var findings = data.findings || [];
+    $("findings-count").textContent = findings.length;
+    renderFindings(findings);
+  }
+
+  if (!token) { showError("Invalid share link."); return; }
+  $("password-form").addEventListener("submit", unlock);
+  loadData();
+})();
+</script>
+</body>
+</html>

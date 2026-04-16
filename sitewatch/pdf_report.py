@@ -896,7 +896,7 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
 
                 finding_rows.append([
                     Paragraph(f'<b>{_esc(title)}</b>', sty["cell"]),
-                    Paragraph(_esc(rule_id), sty["cell_sm"]),
+                    Paragraph(_esc(rule_id) if not client_mode else "", sty["cell_sm"]),
                 ])
 
                 if description:
@@ -906,7 +906,7 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
                         "",
                     ])
 
-                if evidence and str(evidence).strip():
+                if evidence and str(evidence).strip() and not client_mode:
                     ev_text = str(evidence).strip()[:300]
                     finding_rows.append([
                         Paragraph(f'<b>Evidence:</b> <font face="Courier" size="7.5">{_esc(ev_text)}</font>', sty["body_sm"]),

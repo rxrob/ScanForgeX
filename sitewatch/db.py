@@ -266,6 +266,23 @@ CREATE TABLE IF NOT EXISTS audit_log (
     metadata_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS report_shares (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id INTEGER NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    expires_at TEXT,
+    password_hash TEXT NOT NULL DEFAULT '',
+    created_by_user_id INTEGER,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    access_count INTEGER NOT NULL DEFAULT 0,
+    last_accessed_at TEXT,
+    FOREIGN KEY (scan_id) REFERENCES scans(id)
+);
+CREATE INDEX IF NOT EXISTS idx_report_shares_token ON report_shares(token);
+CREATE INDEX IF NOT EXISTS idx_report_shares_scan ON report_shares(scan_id);
 """
 
 SEVERITY_ORDER = {
@@ -3885,3 +3902,104 @@ class Database:
                 "team_backlog": backlog,
                 "needs_verification": needs_verification,
             }
+
+    # -------------------- Report Shares --------------------
+
+    @staticmethod
+    def compute_risk_rating(severity_counts: dict[str, int]) -> str:
+        sc = severity_counts or {}
+        crit = int(sc.get("critical", 0) or 0)
+        high = int(sc.get("high", 0) or 0)
+        medium = int(sc.get("medium", 0) or 0)
+        if crit > 0 or high >= 3:
+            return "HIGH"
+        if high > 0 or medium >= 3:
+            return "MEDIUM"
+        return "LOW"
+
+    def create_report_share(
+        self,
+        scan_id: int,
+        *,
+        expires_at: str | None = None,
+        password: str = "",
+        created_by_user_id: int | None = None,
+        created_by_name: str = "",
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            scan = conn.execute("SELECT id FROM scans WHERE id = ?", (scan_id,)).fetchone()
+            if not scan:
+                return None
+            token = secrets.token_urlsafe(32)
+            pw_hash = self._hash_password(password) if password else ""
+            now = utc_now()
+            conn.execute(
+                "INSERT INTO report_shares (scan_id, token, expires_at, password_hash, "
+                "created_by_user_id, created_by_name, created_at, revoked, access_count) "
+                "VALUES (?,?,?,?,?,?,?,0,0)",
+                (scan_id, token, expires_at, pw_hash, created_by_user_id, created_by_name, now),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM report_shares WHERE token = ?", (token,)).fetchone()
+            return self._safe_share(row) if row else None
+
+    def list_report_shares(self, scan_id: int) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM report_shares WHERE scan_id = ? ORDER BY created_at DESC",
+                (scan_id,),
+            ).fetchall()
+            return [self._safe_share(r) for r in rows]
+
+    def get_report_share_by_token(self, token: str) -> dict[str, Any] | None:
+        if not token:
+            return None
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM report_shares WHERE token = ?", (token,)).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["password_required"] = bool(d.get("password_hash"))
+            d["revoked"] = bool(d.get("revoked"))
+            return d
+
+    def revoke_report_share(self, share_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("UPDATE report_shares SET revoked = 1 WHERE id = ?", (share_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def verify_share_password(self, token: str, password: str) -> bool:
+        share = self.get_report_share_by_token(token)
+        if not share or not share.get("password_hash"):
+            return False
+        return self._verify_password(password or "", share["password_hash"])
+
+    def record_share_access(self, share_id: int) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE report_shares SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?",
+                (utc_now(), share_id),
+            )
+            conn.commit()
+
+    @staticmethod
+    def _safe_share(row: Any) -> dict[str, Any]:
+        d = dict(row)
+        d.pop("password_hash", None)
+        d["password_required"] = bool(row["password_hash"]) if "password_hash" in row.keys() else False
+        d["revoked"] = bool(d.get("revoked"))
+        return d
+
+    def share_status(self, share: dict[str, Any]) -> str:
+        if share.get("revoked"):
+            return "revoked"
+        exp = share.get("expires_at")
+        if exp:
+            try:
+                dt = datetime.fromisoformat(str(exp).replace("Z", "+00:00"))
+                if dt <= datetime.now(timezone.utc):
+                    return "expired"
+            except Exception:
+                return "expired"
+        return "active"

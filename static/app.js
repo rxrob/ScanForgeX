@@ -2381,6 +2381,163 @@ function saveReportStatuses() {
 function getReportStatus(scanId) {
   return _reportStatuses[String(scanId)] || "draft";
 }
+async function openShareModal(scanId) {
+  let modal = document.getElementById("share-modal-overlay");
+  if (modal) modal.remove();
+  modal = document.createElement("div");
+  modal.id = "share-modal-overlay";
+  modal.className = "modal-overlay share-modal-overlay";
+  modal.innerHTML = `
+    <div class="modal-card share-modal-card" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+      <header class="share-modal-head">
+        <h2 id="share-modal-title">Share report with client</h2>
+        <button type="button" class="modal-close" id="share-modal-close" aria-label="Close">&times;</button>
+      </header>
+      <p class="share-modal-intro">
+        Generate a public link your client can open without an account. The client view hides
+        sensitive technical details (evidence, fingerprints, internal IDs).
+      </p>
+      <form id="share-create-form" class="share-create-form">
+        <div class="share-form-row">
+          <label>
+            Expires in
+            <select name="ttl_hours">
+              <option value="24">24 hours</option>
+              <option value="72" selected>3 days</option>
+              <option value="168">7 days</option>
+              <option value="720">30 days</option>
+              <option value="">No expiration</option>
+            </select>
+          </label>
+          <label>
+            Password (optional)
+            <input type="text" name="password" placeholder="Leave blank for no password" autocomplete="off" />
+          </label>
+        </div>
+        <button type="submit" class="share-create-btn">Generate share link</button>
+        <div class="share-form-error" id="share-form-error"></div>
+      </form>
+      <div class="share-list-wrap">
+        <h3>Existing share links</h3>
+        <div id="share-list" class="share-list">
+          <p class="share-list-empty">Loading…</p>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  const close = () => modal.remove();
+  modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
+  document.getElementById("share-modal-close").addEventListener("click", close);
+  document.addEventListener("keydown", function escHandler(ev) {
+    if (ev.key === "Escape") { close(); document.removeEventListener("keydown", escHandler); }
+  });
+
+  const refreshList = async () => {
+    const listEl = document.getElementById("share-list");
+    try {
+      const data = await api(`/api/scans/${scanId}/shares`);
+      const shares = (data && data.shares) || [];
+      if (!shares.length) {
+        listEl.innerHTML = `<p class="share-list-empty">No share links yet.</p>`;
+        return;
+      }
+      listEl.innerHTML = shares.map(renderShareRow).join("");
+      listEl.querySelectorAll("[data-copy-share]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const url = btn.getAttribute("data-copy-share");
+          try {
+            await navigator.clipboard.writeText(url);
+            btn.textContent = "Copied";
+            setTimeout(() => { btn.textContent = "Copy link"; }, 1400);
+          } catch (_) { flash("Could not copy link.", true); }
+        });
+      });
+      listEl.querySelectorAll("[data-revoke-share]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("Revoke this share link? This cannot be undone.")) return;
+          const shareId = btn.getAttribute("data-revoke-share");
+          try {
+            await api(`/api/scans/${scanId}/shares/${shareId}/revoke`, { method: "POST" });
+            await refreshList();
+          } catch (err) {
+            flash(err && err.message ? err.message : "Could not revoke share link.", true);
+          }
+        });
+      });
+    } catch (err) {
+      listEl.innerHTML = `<p class="share-list-empty">Could not load share links.</p>`;
+    }
+  };
+
+  document.getElementById("share-create-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const errEl = document.getElementById("share-form-error");
+    errEl.textContent = "";
+    const fd = new FormData(ev.target);
+    const body = {};
+    const ttl = fd.get("ttl_hours");
+    if (ttl) body.ttl_hours = Number(ttl);
+    const pwd = (fd.get("password") || "").toString().trim();
+    if (pwd) body.password = pwd;
+    try {
+      const result = await api(`/api/scans/${scanId}/share`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      const url = (result && result.share_url) || "";
+      try { await navigator.clipboard.writeText(url); } catch (_) {}
+      setReportStatus(scanId, "sent");
+      flash("Share link created and copied to clipboard.");
+      ev.target.reset();
+      await refreshList();
+    } catch (err) {
+      errEl.textContent = (err && err.message) || "Could not create share link.";
+    }
+  });
+
+  await refreshList();
+}
+
+function renderShareRow(share) {
+  const status = share.status || "active";
+  const expires = share.expires_at ? new Date(share.expires_at).toLocaleString() : "Never";
+  const created = share.created_at ? new Date(share.created_at).toLocaleString() : "—";
+  const lockIcon = share.password_required ? '<span class="share-lock" title="Password protected">&#128274;</span>' : "";
+  const accessLine = (share.access_count || 0) > 0
+    ? `Opened ${share.access_count} time${share.access_count === 1 ? "" : "s"}`
+    : "Not yet opened";
+  const url = share.share_url || `/share/${share.token}`;
+  const escapedUrl = url.replace(/"/g, "&quot;");
+  const actions = status === "active"
+    ? `<button type="button" class="share-row-btn" data-copy-share="${escapedUrl}">Copy link</button>
+       <button type="button" class="share-row-btn share-row-btn-danger" data-revoke-share="${share.id}">Revoke</button>`
+    : "";
+  return `
+    <div class="share-row share-row-${status}">
+      <div class="share-row-main">
+        <div class="share-row-status">
+          <span class="share-status-pill share-status-${status}">${status}</span>
+          ${lockIcon}
+        </div>
+        <div class="share-row-url" title="${escapedUrl}">${escapedUrl}</div>
+        <div class="share-row-meta">
+          Created ${created} by ${escapeHtmlSafe(share.created_by_name || "—")}
+          · Expires ${expires}
+          · ${accessLine}
+        </div>
+      </div>
+      <div class="share-row-actions">${actions}</div>
+    </div>
+  `;
+}
+
+function escapeHtmlSafe(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
 function setReportStatus(scanId, status) {
   _reportStatuses[String(scanId)] = status;
   saveReportStatuses();
@@ -5260,18 +5417,8 @@ function renderScanDetail() {
     renderScanDetail();
   });
 
-  document.getElementById("share-report-btn")?.addEventListener("click", async () => {
-    const shareUrl = `${location.origin}${location.pathname}#report:${scan.id}`;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setReportStatus(scan.id, "sent");
-      flash("Report link copied to clipboard — paste it to share with your client.");
-      renderScanDetail();
-    } catch (_) {
-      flash(`Share link: ${shareUrl}`, false);
-      setReportStatus(scan.id, "sent");
-      renderScanDetail();
-    }
+  document.getElementById("share-report-btn")?.addEventListener("click", () => {
+    openShareModal(scan.id);
   });
 
   document.getElementById("copy-summary-btn")?.addEventListener("click", async () => {

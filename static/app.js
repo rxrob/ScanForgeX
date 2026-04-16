@@ -4454,10 +4454,10 @@ function renderScanDetail() {
               <span class="export-btn-label">Copy Executive Summary</span>
               <span class="export-btn-desc">Copy the summary text to your clipboard</span>
             </button>
-            <button type="button" class="export-btn secondary" id="print-report-btn">
-              <span class="export-btn-label">Download / Print Report</span>
-              <span class="export-btn-desc">Print or save as PDF from your browser</span>
-            </button>
+            <a class="button-link export-btn secondary" href="/api/scans/${scan.id}/report.pdf" target="_blank" rel="noreferrer" id="download-pdf-btn">
+              <span class="export-btn-label">Download PDF Report</span>
+              <span class="export-btn-desc">Professional client-ready PDF with cover page, score, and findings</span>
+            </a>
           ` : `
             <a class="button-link export-btn" href="/api/scans/${scan.id}/export.json" target="_blank" rel="noreferrer">
               <span class="export-btn-label">Machine-readable JSON</span>
@@ -4466,6 +4466,10 @@ function renderScanDetail() {
             <a class="button-link secondary export-btn" href="/api/scans/${scan.id}/report.txt" target="_blank" rel="noreferrer">
               <span class="export-btn-label">Remediation report (.txt)</span>
               <span class="export-btn-desc">Human-readable prioritised guidance for remediation teams</span>
+            </a>
+            <a class="button-link secondary export-btn" href="/api/scans/${scan.id}/report.pdf" target="_blank" rel="noreferrer">
+              <span class="export-btn-label">Download PDF Report</span>
+              <span class="export-btn-desc">Professional client-ready PDF with cover page, score, and findings</span>
             </a>
           `}
         </div>
@@ -4591,10 +4595,6 @@ function renderScanDetail() {
     } catch (_) {
       flash("Could not copy — select the text and copy manually.", true);
     }
-  });
-
-  document.getElementById("print-report-btn")?.addEventListener("click", () => {
-    window.print();
   });
 
   let _brandingSaveTimer = null;

@@ -47,7 +47,7 @@ Key settings in `config.json`:
 - **Share Report**: "Share Report" button copies `#report:SCAN_ID` hash link. Opening link auto-activates clean mode and marks as Viewed.
 - **Next Steps**: Client-mode section at report bottom with 3–5 non-technical action items.
 - **Generated On / Scan ID stamp**: Assessment date, scan ID, comparison reference shown in client mode header.
-- **Enhanced Export (client mode)**: "Copy Executive Summary" (clipboard) + "Download / Print Report" (window.print).
+- **PDF Report Export**: Server-side PDF generation via `reportlab` at `/api/scans/:id/report.pdf`. Includes: branded cover page, executive summary, security score with category breakdown, severity distribution, change tracking, detailed findings with evidence/remediation, and recommended next steps. Available from both client and technical export panels.
 - **Print CSS**: `@media print` hides nav/dashboard/scan-list, preserves report content with clean margins.
 - **Scan polling**: `startScanPoll(scanId)` polls every 3s, guarded by `_scanPollId`.
 - **Auth profiles**: Attachment gated on `asset.verification_status === "verified"`.

@@ -173,6 +173,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             if parsed_url.path.endswith("/report.txt"):
                 self._export_scan_report(parsed_url.path)
                 return
+            if parsed_url.path.endswith("/report.pdf"):
+                self._export_scan_pdf(parsed_url.path)
+                return
             if parsed_url.path.endswith("/branding"):
                 try:
                     scan_id = int(parsed_url.path.split("/")[3])
@@ -908,6 +911,25 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             content_type="application/json; charset=utf-8",
             filename=f"sitewatch-scan-{scan_id}.json",
         )
+
+    def _export_scan_pdf(self, raw_path: str) -> None:
+        scan_id = self._parse_scan_export_id(raw_path, "report.pdf")
+        if scan_id is None:
+            self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+            return
+        scan = self.server.state.database.get_scan_detail(scan_id)
+        if not scan:
+            self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
+            return
+        detail = self._scan_detail_payload(scan)
+        try:
+            from sitewatch.pdf_report import generate_pdf
+            pdf_bytes = generate_pdf(detail)
+        except Exception as exc:
+            self.server.state.logger.error("PDF generation failed scan_id=%s: %s", scan_id, exc, exc_info=True)
+            self._json_error("pdf_generation_failed", f"PDF generation failed: {exc}", category="internal", phase="export", status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        self._file_response(pdf_bytes, content_type="application/pdf", filename=f"sitewatch-report-{scan_id}.pdf")
 
     def _export_scan_report(self, raw_path: str) -> None:
         scan_id = self._parse_scan_export_id(raw_path, "report.txt")

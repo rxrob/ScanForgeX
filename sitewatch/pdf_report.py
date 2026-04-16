@@ -1,0 +1,692 @@
+from __future__ import annotations
+
+import io
+import textwrap
+from datetime import datetime
+from typing import Any
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import inch
+from reportlab.platypus import (
+    BaseDocTemplate,
+    Frame,
+    HRFlowable,
+    NextPageTemplate,
+    PageBreak,
+    PageTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+PAGE_W, PAGE_H = letter
+MARGIN = 0.75 * inch
+
+BRAND_DARK = colors.HexColor("#1a1a1a")
+BRAND_ACCENT = colors.HexColor("#b45309")
+BRAND_LIGHT_BG = colors.HexColor("#f5f0e8")
+BRAND_WHITE = colors.white
+
+SEV_COLORS = {
+    "critical": colors.HexColor("#dc2626"),
+    "high": colors.HexColor("#ea580c"),
+    "medium": colors.HexColor("#d97706"),
+    "low": colors.HexColor("#2563eb"),
+    "info": colors.HexColor("#6b7280"),
+}
+
+SEV_LABELS = {
+    "critical": "Critical",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
+    "info": "Informational",
+}
+
+SEV_ORDER = ["critical", "high", "medium", "low", "info"]
+
+SCORE_LABELS = {
+    90: "Strong Security Posture",
+    75: "Minor Concerns",
+    55: "Needs Attention",
+    35: "Significant Risk",
+    0: "High Risk",
+}
+
+HOW_TO_FIX = {
+    "transport.insecure_http": "Configure your web server to redirect all HTTP requests to HTTPS. In Nginx, add 'return 301 https://$host$request_uri;' to the port 80 server block.",
+    "transport.hsts_missing": "Add the header 'Strict-Transport-Security: max-age=31536000; includeSubDomains' to all HTTPS responses.",
+    "headers.csp_missing": "Implement a Content-Security-Policy header. Start with a report-only policy to avoid breaking functionality, then enforce once validated.",
+    "headers.hsts_missing": "Add the Strict-Transport-Security header with at least max-age=31536000 to enforce HTTPS connections.",
+    "headers.x_content_type_missing": "Add the header 'X-Content-Type-Options: nosniff' to prevent MIME-type sniffing attacks.",
+    "headers.x_frame_options_missing": "Add the header 'X-Frame-Options: DENY' or 'SAMEORIGIN' to prevent clickjacking attacks.",
+    "headers.referrer_policy_missing": "Add the header 'Referrer-Policy: strict-origin-when-cross-origin' to control information leakage.",
+    "headers.permissions_policy_missing": "Add a Permissions-Policy header to restrict browser feature access (camera, microphone, geolocation, etc.).",
+}
+
+
+def _score_label(score: int) -> str:
+    for threshold in sorted(SCORE_LABELS.keys(), reverse=True):
+        if score >= threshold:
+            return SCORE_LABELS[threshold]
+    return "High Risk"
+
+
+def _fmt_date(val: str | None) -> str:
+    if not val:
+        return "N/A"
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        return dt.strftime("%B %d, %Y at %H:%M UTC")
+    except Exception:
+        return str(val)
+
+
+def _short_date(val: str | None) -> str:
+    if not val:
+        return "N/A"
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        return dt.strftime("%b %d, %Y")
+    except Exception:
+        return str(val)
+
+
+def _esc(text: str) -> str:
+    return (
+        str(text)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+_SCORE_RULES: dict[str, dict] = {
+    "transport.insecure_http":        {"cat": "tls",         "deduct": 40},
+    "transport.no_https_redirect":    {"cat": "tls",         "deduct": 25},
+    "tls.no_certificate":             {"cat": "tls",         "deduct": 50},
+    "tls.certificate_expired":        {"cat": "tls",         "deduct": 45},
+    "tls.certificate_invalid":        {"cat": "tls",         "deduct": 40},
+    "tls.certificate_expiring_soon":  {"cat": "tls",         "deduct": 15},
+    "header.missing_hsts":            {"cat": "headers",     "deduct": 20},
+    "header.missing_csp":             {"cat": "headers",     "deduct": 20},
+    "header.missing_xfo":             {"cat": "headers",     "deduct": 12},
+    "header.missing_xcto":            {"cat": "headers",     "deduct": 10},
+    "header.missing_referrer_policy": {"cat": "headers",     "deduct": 5},
+    "header.missing_permissions_policy": {"cat": "headers",  "deduct": 4},
+    "info.server_banner":             {"cat": "headers",     "deduct": 5},
+    "info.powered_by_banner":         {"cat": "headers",     "deduct": 4},
+    "form.password_over_http":        {"cat": "auth",        "deduct": 40},
+    "form.password_get_method":       {"cat": "auth",        "deduct": 15},
+    "cookie.missing_secure":          {"cat": "auth",        "deduct": 25},
+    "cookie.missing_httponly":        {"cat": "auth",        "deduct": 15},
+    "cookie.missing_samesite":        {"cat": "auth",        "deduct": 10},
+    "content.directory_listing":      {"cat": "application", "deduct": 25},
+    "content.mixed_content_active":   {"cat": "application", "deduct": 20},
+    "content.mixed_content_passive":  {"cat": "application", "deduct": 10},
+    "content.http_reference":         {"cat": "application", "deduct": 4},
+    "metadata.missing_security_txt":  {"cat": "application", "deduct": 3},
+}
+
+_SEV_FALLBACK = {"critical": 28, "high": 15, "medium": 8, "low": 3, "info": 2}
+_SEV_CAP = {"critical": 50, "high": 32, "medium": 20, "low": 8, "info": 6}
+
+
+def _compute_score(findings: list[dict], summary: dict, scan: dict) -> dict:
+    cat_deduct_totals: dict[str, int] = {"tls": 0, "headers": 0, "auth": 0, "application": 0}
+    ext_caps: dict[str, dict[str, int]] = {
+        "tls": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
+        "application": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
+    }
+
+    for f in findings:
+        rule = str(f.get("rule_id", ""))
+        sev = str(f.get("severity", "info"))
+
+        if rule in _SCORE_RULES:
+            r = _SCORE_RULES[rule]
+            cat_deduct_totals[r["cat"]] = cat_deduct_totals.get(r["cat"], 0) + r["deduct"]
+        elif rule.startswith("testssl."):
+            deduct = _SEV_FALLBACK.get(sev, 5)
+            cap = _SEV_CAP.get(sev, 15)
+            used = ext_caps["tls"].get(sev, 0)
+            if used < cap:
+                actual = min(deduct, cap - used)
+                ext_caps["tls"][sev] = used + actual
+                cat_deduct_totals["tls"] += actual
+        elif rule.startswith("nuclei.") or rule.startswith("zap."):
+            deduct = _SEV_FALLBACK.get(sev, 5)
+            cap = _SEV_CAP.get(sev, 15)
+            used = ext_caps["application"].get(sev, 0)
+            if used < cap:
+                actual = min(deduct, cap - used)
+                ext_caps["application"][sev] = used + actual
+                cat_deduct_totals["application"] += actual
+
+    cat_scores = {}
+    for cat in ["tls", "headers", "auth", "application"]:
+        cat_scores[cat] = max(0, round(100 - cat_deduct_totals.get(cat, 0)))
+
+    sh_score = 100
+    report = scan.get("report", {})
+    tool_outputs = report.get("tool_outputs", [])
+    if str(scan.get("status", "")) == "failed":
+        sh_score -= 40
+    error_count = 0
+    for a in tool_outputs:
+        if isinstance(a, dict) and a.get("artifact_type") == "scan-log":
+            meta = a.get("metadata") or {}
+            if isinstance(meta, dict):
+                error_count += int(meta.get("error_count", 0))
+    if error_count > 0:
+        sh_score -= min(20, error_count * 8)
+    pages = scan.get("pages", [])
+    coverage_art = None
+    for a in tool_outputs:
+        if isinstance(a, dict) and a.get("artifact_type") == "coverage":
+            coverage_art = a
+            break
+    cov_meta = (coverage_art.get("metadata") or {}) if coverage_art else {}
+    pages_scanned = cov_meta.get("pages_scanned") or len(pages) or 0
+    coverage_pct = cov_meta.get("coverage_percent", 0)
+    if pages_scanned == 0:
+        sh_score -= 20
+    elif pages_scanned == 1:
+        sh_score -= 8
+    if 0 < coverage_pct < 30:
+        sh_score -= 15
+    elif 0 < coverage_pct < 60:
+        sh_score -= 8
+    sh_score = max(0, round(sh_score))
+    cat_scores["scan_health"] = sh_score
+
+    weights = {"tls": 0.25, "headers": 0.20, "auth": 0.15, "application": 0.25, "scan_health": 0.15}
+    overall = sum(cat_scores[c] * weights[c] for c in weights) / sum(weights.values())
+    overall = round(overall)
+
+    cats = {}
+    for c in ["tls", "headers", "auth", "application", "scan_health"]:
+        cats[c] = {"score": cat_scores[c], "weight": int(weights[c] * 100), "items": []}
+
+    return {
+        "overall": overall,
+        "label": _score_label(overall),
+        "categories": cats,
+    }
+
+
+def _build_exec_summary(findings: list[dict], summary: dict, comparison: dict, score: dict) -> str:
+    sev = summary.get("severity_counts", {})
+    total = summary.get("confirmed_count", 0)
+    crit = sev.get("critical", 0)
+    high = sev.get("high", 0)
+    medium = sev.get("medium", 0)
+
+    parts = []
+    if total == 0:
+        parts.append("No security findings were identified during this assessment.")
+    else:
+        parts.append(f"This assessment identified {total} security finding{'s' if total != 1 else ''}.")
+        breakdown = []
+        if crit:
+            breakdown.append(f"{crit} critical")
+        if high:
+            breakdown.append(f"{high} high")
+        if medium:
+            breakdown.append(f"{medium} medium")
+        if breakdown:
+            parts.append(f"Severity breakdown: {', '.join(breakdown)}.")
+
+    comp_status = comparison.get("status", "baseline_required")
+    if comp_status == "comparable":
+        new_c = comparison.get("new_count", 0)
+        resolved_c = comparison.get("resolved_count", 0)
+        if new_c:
+            parts.append(f"{new_c} new issue{'s' if new_c != 1 else ''} detected since the previous scan.")
+        if resolved_c:
+            parts.append(f"{resolved_c} previously reported issue{'s' if resolved_c != 1 else ''} resolved.")
+        if not new_c and not resolved_c:
+            parts.append("No changes from the previous assessment baseline.")
+
+    parts.append(f"Overall security score: {score['overall']}/100 ({score['label']}).")
+    return " ".join(parts)
+
+
+def _styles() -> dict[str, ParagraphStyle]:
+    base = getSampleStyleSheet()
+    return {
+        "cover_title": ParagraphStyle(
+            "cover_title", parent=base["Title"],
+            fontSize=28, leading=34, textColor=BRAND_DARK,
+            alignment=TA_LEFT, spaceAfter=6,
+        ),
+        "cover_subtitle": ParagraphStyle(
+            "cover_subtitle", parent=base["Normal"],
+            fontSize=14, leading=18, textColor=BRAND_ACCENT,
+            alignment=TA_LEFT, spaceAfter=4,
+        ),
+        "cover_meta": ParagraphStyle(
+            "cover_meta", parent=base["Normal"],
+            fontSize=10, leading=14, textColor=colors.HexColor("#555555"),
+            alignment=TA_LEFT,
+        ),
+        "h1": ParagraphStyle(
+            "h1", parent=base["Heading1"],
+            fontSize=18, leading=22, textColor=BRAND_DARK,
+            spaceBefore=16, spaceAfter=8,
+        ),
+        "h2": ParagraphStyle(
+            "h2", parent=base["Heading2"],
+            fontSize=14, leading=17, textColor=BRAND_DARK,
+            spaceBefore=12, spaceAfter=6,
+        ),
+        "h3": ParagraphStyle(
+            "h3", parent=base["Heading3"],
+            fontSize=11, leading=14, textColor=BRAND_DARK,
+            spaceBefore=8, spaceAfter=4,
+        ),
+        "body": ParagraphStyle(
+            "body", parent=base["Normal"],
+            fontSize=9.5, leading=13, textColor=BRAND_DARK,
+        ),
+        "body_sm": ParagraphStyle(
+            "body_sm", parent=base["Normal"],
+            fontSize=8.5, leading=11, textColor=colors.HexColor("#444444"),
+        ),
+        "muted": ParagraphStyle(
+            "muted", parent=base["Normal"],
+            fontSize=8.5, leading=11, textColor=colors.HexColor("#888888"),
+        ),
+        "score_big": ParagraphStyle(
+            "score_big", parent=base["Normal"],
+            fontSize=36, leading=40, textColor=BRAND_ACCENT,
+            alignment=TA_CENTER,
+        ),
+        "score_label": ParagraphStyle(
+            "score_label", parent=base["Normal"],
+            fontSize=11, leading=14, textColor=BRAND_DARK,
+            alignment=TA_CENTER,
+        ),
+        "footer": ParagraphStyle(
+            "footer", parent=base["Normal"],
+            fontSize=7.5, leading=9, textColor=colors.HexColor("#999999"),
+            alignment=TA_CENTER,
+        ),
+        "sev_badge": ParagraphStyle(
+            "sev_badge", parent=base["Normal"],
+            fontSize=8, leading=10, textColor=BRAND_WHITE,
+            alignment=TA_CENTER,
+        ),
+        "cell": ParagraphStyle(
+            "cell", parent=base["Normal"],
+            fontSize=9, leading=12, textColor=BRAND_DARK,
+        ),
+        "cell_sm": ParagraphStyle(
+            "cell_sm", parent=base["Normal"],
+            fontSize=8, leading=10, textColor=colors.HexColor("#555555"),
+        ),
+    }
+
+
+def generate_pdf(scan_detail: dict[str, Any]) -> bytes:
+    buf = io.BytesIO()
+    sty = _styles()
+
+    report = scan_detail.get("report", {})
+    summary = report.get("summary", {})
+    metadata = report.get("metadata", {})
+    findings = report.get("findings", [])
+    comparison = report.get("comparison", {})
+    branding = scan_detail.get("branding", {})
+
+    company = branding.get("company_name") or "SiteWatch"
+    report_title = branding.get("report_title") or "Security Assessment Report"
+    client_name = branding.get("client_name") or ""
+    target = metadata.get("target") or scan_detail.get("target") or ""
+    scan_id = scan_detail.get("id", "")
+    completed_at = metadata.get("completed_at") or scan_detail.get("completed_at")
+
+    score_data = _compute_score(findings, summary, scan_detail)
+    exec_summary = _build_exec_summary(findings, summary, comparison, score_data)
+
+    content_frame = Frame(MARGIN, MARGIN, PAGE_W - 2 * MARGIN, PAGE_H - 2 * MARGIN, id="content")
+    cover_frame = Frame(MARGIN, MARGIN, PAGE_W - 2 * MARGIN, PAGE_H - 2 * MARGIN, id="cover")
+
+    def _footer(canvas, doc):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 7.5)
+        canvas.setFillColor(colors.HexColor("#999999"))
+        canvas.drawCentredString(PAGE_W / 2, 0.5 * inch, f"{company} — Confidential — Page {doc.page}")
+        canvas.restoreState()
+
+    def _cover_bg(canvas, doc):
+        canvas.saveState()
+        canvas.setFillColor(BRAND_LIGHT_BG)
+        canvas.rect(0, 0, PAGE_W, PAGE_H, fill=1, stroke=0)
+        canvas.setStrokeColor(BRAND_ACCENT)
+        canvas.setLineWidth(3)
+        canvas.line(MARGIN, PAGE_H - 1.5 * inch, PAGE_W - MARGIN, PAGE_H - 1.5 * inch)
+        canvas.restoreState()
+
+    doc = BaseDocTemplate(
+        buf,
+        pagesize=letter,
+        leftMargin=MARGIN,
+        rightMargin=MARGIN,
+        topMargin=MARGIN,
+        bottomMargin=MARGIN,
+    )
+    doc.addPageTemplates([
+        PageTemplate(id="cover", frames=[cover_frame], onPage=_cover_bg),
+        PageTemplate(id="content", frames=[content_frame], onPage=_footer),
+    ])
+
+    story: list[Any] = []
+
+    story.append(Spacer(1, 2 * inch))
+    story.append(Paragraph(_esc(report_title), sty["cover_title"]))
+    story.append(Spacer(1, 6))
+    if client_name:
+        story.append(Paragraph(f"Prepared for: {_esc(client_name)}", sty["cover_subtitle"]))
+    story.append(Paragraph(f"Prepared by: {_esc(company)}", sty["cover_subtitle"]))
+    story.append(Spacer(1, 24))
+    story.append(HRFlowable(width="60%", thickness=1, color=BRAND_ACCENT, spaceAfter=12))
+    cover_meta_lines = [
+        f"Target: {_esc(target)}",
+        f"Assessment Date: {_esc(_fmt_date(completed_at))}",
+        f"Scan ID: {_esc(str(scan_id))}",
+        f"Scanner: {_esc(str(metadata.get('scanner', '')))} ({_esc(str(metadata.get('mode', 'quick')))} mode)",
+    ]
+    for line in cover_meta_lines:
+        story.append(Paragraph(line, sty["cover_meta"]))
+        story.append(Spacer(1, 2))
+
+    story.append(Spacer(1, 36))
+    story.append(Paragraph("CONFIDENTIAL", ParagraphStyle(
+        "conf", parent=sty["cover_meta"], fontSize=9, textColor=colors.HexColor("#b45309"),
+        alignment=TA_LEFT,
+    )))
+    story.append(Paragraph(
+        "This document contains sensitive security assessment results. "
+        "Distribution should be limited to authorized personnel only.",
+        sty["cover_meta"],
+    ))
+
+    story.append(NextPageTemplate("content"))
+    story.append(PageBreak())
+
+    story.append(Paragraph("Executive Summary", sty["h1"]))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#cccccc"), spaceAfter=8))
+    for para_text in textwrap.wrap(exec_summary, width=120):
+        story.append(Paragraph(_esc(para_text), sty["body"]))
+    story.append(Spacer(1, 16))
+
+    story.append(Paragraph("Security Score", sty["h1"]))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#cccccc"), spaceAfter=8))
+
+    score_val = score_data["overall"]
+    score_color = (
+        colors.HexColor("#16a34a") if score_val >= 80
+        else colors.HexColor("#d97706") if score_val >= 55
+        else colors.HexColor("#dc2626")
+    )
+
+    score_table_data = [[
+        Paragraph(f'<font color="#{score_color.hexval()[2:]}">{score_val}</font><font size="14" color="#888888"> / 100</font>', sty["score_big"]),
+        Paragraph(score_data["label"], sty["score_label"]),
+    ]]
+    score_tbl = Table(score_table_data, colWidths=[2 * inch, 4 * inch])
+    score_tbl.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (0, 0), (0, 0), "CENTER"),
+        ("ALIGN", (1, 0), (1, 0), "LEFT"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 12),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ("BACKGROUND", (0, 0), (-1, -1), BRAND_LIGHT_BG),
+        ("ROUNDEDCORNERS", [6, 6, 6, 6]),
+    ]))
+    story.append(score_tbl)
+    story.append(Spacer(1, 12))
+
+    cat_labels = {
+        "tls": "TLS / SSL",
+        "headers": "HTTP Headers",
+        "auth": "Authentication",
+        "application": "Application",
+        "scan_health": "Scan Health",
+    }
+    cat_data = [["Category", "Score", "Weight", "Status"]]
+    for cat_key in ["tls", "headers", "auth", "application", "scan_health"]:
+        cat = score_data["categories"][cat_key]
+        s = cat["score"]
+        status = "Excellent" if s >= 90 else "Good" if s >= 75 else "Fair" if s >= 55 else "Poor"
+        cat_data.append([
+            Paragraph(cat_labels[cat_key], sty["cell"]),
+            Paragraph(str(s), sty["cell"]),
+            Paragraph(f"{cat['weight']}%", sty["cell"]),
+            Paragraph(status, sty["cell"]),
+        ])
+
+    cat_tbl = Table(cat_data, colWidths=[2.5 * inch, 1.2 * inch, 1.2 * inch, 1.5 * inch])
+    cat_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), BRAND_DARK),
+        ("TEXTCOLOR", (0, 0), (-1, 0), BRAND_WHITE),
+        ("FONTSIZE", (0, 0), (-1, 0), 9),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 1), (-1, -1), 9),
+        ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#dddddd")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [BRAND_WHITE, BRAND_LIGHT_BG]),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    story.append(cat_tbl)
+    story.append(Spacer(1, 12))
+
+    sev_counts = summary.get("severity_counts", {})
+    if any(sev_counts.get(s, 0) for s in SEV_ORDER):
+        story.append(Paragraph("Severity Distribution", sty["h2"]))
+        sev_data = [["Severity", "Count"]]
+        for s in SEV_ORDER:
+            c = sev_counts.get(s, 0)
+            if c > 0:
+                sev_data.append([Paragraph(SEV_LABELS.get(s, s), sty["cell"]), Paragraph(str(c), sty["cell"])])
+        sev_tbl = Table(sev_data, colWidths=[3 * inch, 2 * inch])
+        sev_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), BRAND_DARK),
+            ("TEXTCOLOR", (0, 0), (-1, 0), BRAND_WHITE),
+            ("FONTSIZE", (0, 0), (-1, 0), 9),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#dddddd")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [BRAND_WHITE, BRAND_LIGHT_BG]),
+            ("ALIGN", (1, 0), (1, -1), "CENTER"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ]))
+        story.append(sev_tbl)
+        story.append(Spacer(1, 12))
+
+    if comparison.get("status") == "comparable":
+        story.append(Paragraph("Change Tracking", sty["h2"]))
+        comp_data = [
+            ["Metric", "Count"],
+            ["New findings", str(comparison.get("new_count", 0))],
+            ["Recurring findings", str(comparison.get("recurring_count", 0))],
+            ["Resolved findings", str(comparison.get("resolved_count", 0))],
+        ]
+        comp_tbl = Table(comp_data, colWidths=[3 * inch, 2 * inch])
+        comp_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), BRAND_DARK),
+            ("TEXTCOLOR", (0, 0), (-1, 0), BRAND_WHITE),
+            ("FONTSIZE", (0, 0), (-1, -1), 9),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#dddddd")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [BRAND_WHITE, BRAND_LIGHT_BG]),
+            ("ALIGN", (1, 0), (1, -1), "CENTER"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ]))
+        story.append(comp_tbl)
+        story.append(Spacer(1, 12))
+
+    if findings:
+        story.append(PageBreak())
+        story.append(Paragraph("Detailed Findings", sty["h1"]))
+        story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#cccccc"), spaceAfter=8))
+
+        grouped: dict[str, list[dict]] = {}
+        for f in findings:
+            sev = str(f.get("severity", "info"))
+            grouped.setdefault(sev, []).append(f)
+
+        for sev_key in SEV_ORDER:
+            sev_findings = grouped.get(sev_key, [])
+            if not sev_findings:
+                continue
+
+            sev_color = SEV_COLORS.get(sev_key, colors.HexColor("#888888"))
+            story.append(Spacer(1, 8))
+            sev_header_tbl = Table(
+                [[Paragraph(
+                    f'{SEV_LABELS.get(sev_key, sev_key)} ({len(sev_findings)})',
+                    ParagraphStyle("sh", parent=sty["h2"], textColor=BRAND_WHITE, spaceBefore=0, spaceAfter=0),
+                )]],
+                colWidths=[PAGE_W - 2 * MARGIN],
+            )
+            sev_header_tbl.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, -1), sev_color),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("ROUNDEDCORNERS", [4, 4, 0, 0]),
+            ]))
+            story.append(sev_header_tbl)
+
+            for idx, f in enumerate(sev_findings):
+                title = str(f.get("title", "Untitled"))
+                description = str(f.get("description", ""))
+                rule_id = str(f.get("rule_id", ""))
+                evidence = f.get("evidence") or f.get("raw_evidence") or ""
+                if isinstance(evidence, dict):
+                    evidence = str(evidence.get("snippet") or evidence.get("value") or "")
+                observation = str(f.get("observation_state", ""))
+                remediation = str(f.get("remediation") or f.get("recommendation", ""))
+                how_to_fix = HOW_TO_FIX.get(rule_id, "")
+
+                bg = BRAND_LIGHT_BG if idx % 2 == 0 else BRAND_WHITE
+                finding_rows: list[list] = []
+
+                finding_rows.append([
+                    Paragraph(f'<b>{_esc(title)}</b>', sty["cell"]),
+                    Paragraph(_esc(rule_id), sty["cell_sm"]),
+                ])
+
+                if description:
+                    desc_wrapped = description[:500]
+                    finding_rows.append([
+                        Paragraph(_esc(desc_wrapped), sty["body_sm"]),
+                        "",
+                    ])
+
+                if evidence and str(evidence).strip():
+                    ev_text = str(evidence).strip()[:300]
+                    finding_rows.append([
+                        Paragraph(f'<b>Evidence:</b> <font face="Courier" size="7.5">{_esc(ev_text)}</font>', sty["body_sm"]),
+                        "",
+                    ])
+
+                fix_text = how_to_fix or remediation
+                if fix_text:
+                    finding_rows.append([
+                        Paragraph(f'<b>Remediation:</b> {_esc(fix_text[:400])}', sty["body_sm"]),
+                        "",
+                    ])
+
+                if observation and observation not in ("", "current"):
+                    obs_label = {"new": "New", "recurring": "Recurring", "resolved": "Resolved"}.get(observation, observation)
+                    finding_rows.append([
+                        Paragraph(f'<b>Status:</b> {_esc(obs_label)}', sty["body_sm"]),
+                        "",
+                    ])
+
+                f_tbl = Table(finding_rows, colWidths=[PAGE_W - 2 * MARGIN - 1.8 * inch, 1.8 * inch])
+                style_cmds = [
+                    ("BACKGROUND", (0, 0), (-1, -1), bg),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                    ("LINEBELOW", (0, -1), (-1, -1), 0.3, colors.HexColor("#dddddd")),
+                ]
+                if len(finding_rows) > 1:
+                    style_cmds.append(("SPAN", (0, 1), (-1, 1)))
+                    for r in range(2, len(finding_rows)):
+                        style_cmds.append(("SPAN", (0, r), (-1, r)))
+                f_tbl.setStyle(TableStyle(style_cmds))
+                story.append(f_tbl)
+
+    story.append(Spacer(1, 24))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#cccccc"), spaceAfter=8))
+    story.append(Paragraph("Recommended Next Steps", sty["h2"]))
+
+    next_steps = _build_next_steps(findings, summary, score_data)
+    for i, step in enumerate(next_steps, 1):
+        story.append(Paragraph(f"<b>{i}.</b> {_esc(step)}", sty["body"]))
+        story.append(Spacer(1, 3))
+
+    story.append(Spacer(1, 24))
+    story.append(HRFlowable(width="40%", thickness=0.5, color=colors.HexColor("#cccccc"), spaceAfter=6))
+    story.append(Paragraph(
+        f"Report generated by {_esc(company)} on {_esc(_short_date(completed_at))}. "
+        f"Scan ID: {_esc(str(scan_id))}.",
+        sty["muted"],
+    ))
+    story.append(Paragraph(
+        "This report is confidential and intended solely for the authorized recipient. "
+        "Do not distribute without prior written consent.",
+        sty["muted"],
+    ))
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+def _build_next_steps(findings: list[dict], summary: dict, score: dict) -> list[str]:
+    steps: list[str] = []
+    sev = summary.get("severity_counts", {})
+
+    if sev.get("critical", 0) > 0:
+        steps.append("Address all critical-severity findings immediately — these represent active or imminent risk to the application.")
+
+    if sev.get("high", 0) > 0:
+        steps.append("Prioritize high-severity findings for remediation within the next sprint cycle.")
+
+    if score["categories"]["headers"]["score"] < 80:
+        steps.append("Implement missing HTTP security headers (CSP, HSTS, X-Content-Type-Options) to harden the application against common web attacks.")
+
+    if score["categories"]["tls"]["score"] < 90:
+        steps.append("Review and strengthen TLS configuration — ensure HTTPS enforcement, valid certificates, and modern cipher suites.")
+
+    if sev.get("medium", 0) > 0:
+        steps.append("Review medium-severity findings and schedule remediation based on business impact assessment.")
+
+    if not steps:
+        steps.append("Continue regular security assessments to maintain this strong security posture.")
+        steps.append("Consider expanding scan coverage to include additional application endpoints and authenticated paths.")
+
+    steps.append("Schedule a follow-up assessment after remediation to verify fixes and track security posture improvement.")
+
+    return steps[:5]

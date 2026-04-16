@@ -93,6 +93,21 @@ Signal-driven, real-output scanner. No fake or generic results.
 - Finding cards: "N pages" chip on findings that span multiple crawled URLs
 - Filtered tool outputs: coverage/limitations/scan-log/raw-data artifacts are extracted by type and rendered in dedicated sections, not in the generic Tool Output accordion
 
+## Attack Surface Mapping (COMPLETE)
+
+**Backend**: `db.get_attack_surface(asset_id?)` — aggregates pages, coverage artifact endpoints, and fingerprinting findings from completed passive scans; classifies risky endpoints; extracts domains, open ports, external services; route: `GET /api/attack-surface[?asset_id=N]`
+
+**Frontend JS** (all in app.js):
+- `_classifyEndpoint(url)` — flags unencrypted, non-standard port, sensitive path, query params
+- `_parseAttackSurfaceFromScan(scan)` — derives full attack surface from already-loaded scan detail object (pages + coverage artifact endpoints + fingerprinting findings); no extra API call
+- `renderAttackSurfaceSection(scan)` — renders inline attack surface block inside the scan report (shows in both client and technical mode); placed after coverage block, before findings
+- `renderAttackSurfaceDashboardCard(data)` — renders dashboard summary card from API response
+- `loadAndRenderAttackSurfaceCard()` — async; calls `/api/attack-surface`, renders dashboard card; called from `renderDashboard()`
+
+**HTML**: `<div id="attack-surface-card">` in index.html (after activity-timeline)
+
+**CSS**: `.as-*` classes — section layout, stat chips, domain/port chips, endpoint rows with risk flag badges, service rows, collapsible details; `.as-dashboard-card` — dashboard summary card with headline stats and footer chips
+
 ## Notes
 
 - The `nuclei` scanner is marked unavailable (binary not installed); `testssl.sh` is available at `tools/testssl.sh/testssl.sh`

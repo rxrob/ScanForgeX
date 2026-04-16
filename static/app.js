@@ -1118,6 +1118,7 @@ function renderDashboard(summary) {
   renderLiveQueue();
   renderAttentionPanel();
   renderActivityTimeline();
+  loadAndRenderAttackSurfaceCard();
 }
 
 function renderLiveQueue() {
@@ -2788,6 +2789,299 @@ function renderRawDataToggle(rawDataArtifact, scanLogArtifact) {
   `;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Attack Surface
+// Derives entirely from already-collected passive scan data.
+// No new network requests or scanning.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const _RISKY_PATHS = [
+  "/admin", "/login", "/signin", "/api", "/backup", "/config",
+  "/wp-admin", "/.env", "/debug", "/test", "/dev", "/staging",
+  "/phpmyadmin", "/console", "/shell", "/db", "/manage",
+  "/management", "/setup", "/install", "/upload", "/uploads",
+];
+
+function _classifyEndpoint(url) {
+  try {
+    const parsed = new URL(url);
+    const flags = [];
+    if (parsed.protocol === "http:") flags.push("unencrypted");
+    if (parsed.port && !["", "80", "443"].includes(parsed.port)) flags.push(`port ${parsed.port}`);
+    const path = parsed.pathname.toLowerCase().replace(/\/$/, "") || "/";
+    if (_RISKY_PATHS.some((r) => path === r || path.startsWith(r + "/"))) flags.push("sensitive path");
+    if (parsed.search) flags.push("query params");
+    return { url, flags, isRisky: flags.length > 0 };
+  } catch {
+    return { url, flags: [], isRisky: false };
+  }
+}
+
+function _parseAttackSurfaceFromScan(scan) {
+  const pages = scan.pages || [];
+  const allFindings = [...(scan.findings || []), ...(scan.report?.informational_results || [])];
+  const artifacts = scan.report?.tool_outputs || [];
+  const coverageArt = artifacts.find((a) => a.artifact_type === "coverage");
+  const rawDataArt = artifacts.find((a) => a.artifact_type === "raw-data");
+
+  // Collect all URLs
+  const urlMap = new Map();
+  for (const page of pages) {
+    if (page.url) {
+      urlMap.set(page.url, {
+        statusCode: page.status_code,
+        contentType: page.content_type,
+        title: page.title,
+      });
+    }
+  }
+  // Add endpoints from coverage artifact
+  const coverageMeta = coverageArt?.metadata || {};
+  for (const ep of coverageMeta.endpoints || []) {
+    if (ep && !urlMap.has(ep)) urlMap.set(ep, { statusCode: null, contentType: null, title: null });
+  }
+  // Add endpoints from raw-data artifact
+  const rawMeta = rawDataArt?.metadata || {};
+  for (const ep of rawMeta.endpoints || []) {
+    if (ep && !urlMap.has(ep)) urlMap.set(ep, { statusCode: null, contentType: null, title: null });
+  }
+
+  // Build endpoint list with risk classification
+  const endpoints = [];
+  for (const [url, meta] of [...urlMap.entries()].sort()) {
+    endpoints.push({ ...meta, ..._classifyEndpoint(url) });
+  }
+
+  // Unique domains
+  const domains = new Set();
+  for (const ep of endpoints) {
+    try { domains.add(new URL(ep.url).hostname); } catch {}
+  }
+
+  // Open ports
+  const openPorts = new Map();
+  for (const ep of endpoints) {
+    try {
+      const p = new URL(ep.url);
+      if (p.port && !["", "80", "443"].includes(p.port) && !openPorts.has(p.port)) {
+        openPorts.set(p.port, { port: p.port, service: p.protocol.replace(":", "").toUpperCase(), exampleUrl: ep.url });
+      }
+    } catch {}
+  }
+
+  // External services from fingerprinting findings
+  const servicesSeen = new Set();
+  const externalServices = [];
+  for (const f of allFindings) {
+    if (f.category !== "fingerprinting") continue;
+    const name = (f.evidence || f.title || "").trim();
+    const key = `${f.rule_id}:${name}`;
+    if (!name || servicesSeen.has(key)) continue;
+    servicesSeen.add(key);
+    externalServices.push({
+      rule_id: f.rule_id,
+      name,
+      title: f.title || "",
+      category: _serviceCategory(f.rule_id || ""),
+    });
+  }
+
+  const riskyCount = endpoints.filter((e) => e.isRisky).length;
+  return {
+    summary: {
+      total_endpoints: endpoints.length,
+      total_domains: domains.size,
+      external_services_count: externalServices.length,
+      open_ports_count: openPorts.size,
+      risky_count: riskyCount,
+      has_data: endpoints.length > 0 || externalServices.length > 0,
+    },
+    endpoints,
+    domains: [...domains].sort(),
+    external_services: externalServices,
+    open_ports: [...openPorts.values()],
+  };
+}
+
+function _serviceCategory(ruleId) {
+  const r = (ruleId || "").toLowerCase();
+  if (["cdn", "cloudflare", "cloudfront", "fastly", "akamai"].some((x) => r.includes(x))) return "CDN / WAF";
+  if (["hosting", "vercel", "netlify", "fly", "heroku"].some((x) => r.includes(x))) return "Hosting";
+  if (["server", "banner"].some((x) => r.includes(x))) return "Web Server";
+  if (["powered_by", "framework", "php", "express", "next"].some((x) => r.includes(x))) return "Framework";
+  return "Technology";
+}
+
+function _attackSurfaceStatChip(value, label, variant) {
+  return `<div class="as-stat-chip as-stat-${escapeHtml(variant)}">
+    <span class="as-stat-value">${escapeHtml(String(value))}</span>
+    <span class="as-stat-label">${escapeHtml(label)}</span>
+  </div>`;
+}
+
+function _attackSurfaceServiceIcon(category) {
+  return { "CDN / WAF": "&#9636;", "Hosting": "&#9737;", "Web Server": "&#9670;", "Framework": "&#9670;", "Technology": "&#9670;" }[category] || "&#9670;";
+}
+
+function renderAttackSurfaceSection(scan) {
+  if (!scan || scan.status !== "completed") return "";
+
+  const surface = _parseAttackSurfaceFromScan(scan);
+  if (!surface.summary.has_data) return "";
+
+  const { summary, endpoints, domains, external_services, open_ports } = surface;
+
+  const colId = `as-endpoints-${scan.id}`;
+  const svcId = `as-services-${scan.id}`;
+
+  const riskChip = summary.risky_count > 0
+    ? `<span class="as-risk-chip as-risk-chip-warn">&#9888; ${summary.risky_count} risky</span>`
+    : `<span class="as-risk-chip as-risk-chip-clear">&#10003; No risky endpoints</span>`;
+
+  const endpointRows = endpoints.slice(0, 100).map((ep) => {
+    const statusClass = ep.statusCode >= 400 ? "as-ep-status-err" : "as-ep-status-ok";
+    const statusBadge = ep.statusCode ? `<span class="as-ep-status ${statusClass}">${ep.statusCode}</span>` : "";
+    const riskBadges = ep.flags.map((f) => `<span class="as-ep-flag">${escapeHtml(f)}</span>`).join("");
+    return `<div class="as-ep-row ${ep.isRisky ? "as-ep-risky" : ""}">
+      <span class="as-ep-url" title="${escapeHtml(ep.url)}">${escapeHtml(ep.url)}</span>
+      ${statusBadge}
+      ${riskBadges}
+    </div>`;
+  }).join("");
+
+  const serviceRows = external_services.map((svc) => `
+    <div class="as-service-row">
+      <span class="as-service-icon">${_attackSurfaceServiceIcon(svc.category)}</span>
+      <span class="as-service-name">${escapeHtml(svc.name)}</span>
+      <span class="as-service-cat">${escapeHtml(svc.category)}</span>
+    </div>
+  `).join("") || `<p class="as-empty">No external services detected.</p>`;
+
+  const domainRows = domains.map((d) => `<span class="as-domain-chip">${escapeHtml(d)}</span>`).join("");
+
+  const portRows = open_ports.length ? `
+    <div class="as-ports">
+      ${open_ports.map((p) => `<span class="as-port-chip" title="${escapeHtml(p.exampleUrl || "")}">${escapeHtml(String(p.port))} <span class="as-port-svc">${escapeHtml(p.service)}</span></span>`).join("")}
+    </div>
+  ` : "";
+
+  return `
+    <div class="as-section">
+      <div class="as-section-header">
+        <div class="as-section-title-col">
+          <div class="as-section-eyebrow">Attack Surface</div>
+          <p class="as-section-sub">Everything publicly reachable from this assessment</p>
+        </div>
+        ${riskChip}
+      </div>
+
+      <div class="as-stats-row">
+        ${_attackSurfaceStatChip(summary.total_endpoints, "endpoints", "neutral")}
+        ${_attackSurfaceStatChip(summary.total_domains, "domains", "neutral")}
+        ${_attackSurfaceStatChip(summary.external_services_count, "ext. services", "neutral")}
+        ${summary.open_ports_count > 0 ? _attackSurfaceStatChip(summary.open_ports_count, "open ports", "warn") : ""}
+        ${summary.risky_count > 0 ? _attackSurfaceStatChip(summary.risky_count, "risky", "warn") : ""}
+      </div>
+
+      ${domains.length > 0 ? `
+        <div class="as-domains-row">
+          <span class="as-row-label">Domains</span>
+          ${domainRows}
+        </div>
+      ` : ""}
+
+      ${portRows}
+
+      ${external_services.length > 0 ? `
+        <details class="as-details">
+          <summary class="as-details-summary">External services detected <span class="as-detail-count">${external_services.length}</span></summary>
+          <div class="as-details-body">${serviceRows}</div>
+        </details>
+      ` : ""}
+
+      ${endpoints.length > 0 ? `
+        <details class="as-details">
+          <summary class="as-details-summary">Discovered endpoints <span class="as-detail-count">${endpoints.length}</span></summary>
+          <div class="as-details-body as-ep-list">${endpointRows}${endpoints.length > 100 ? `<p class="as-truncate-note">Showing first 100 of ${endpoints.length}</p>` : ""}</div>
+        </details>
+      ` : ""}
+    </div>
+  `;
+}
+
+function renderAttackSurfaceDashboardCard(data) {
+  const el = document.getElementById("attack-surface-card");
+  if (!el) return;
+
+  if (!data || !data.summary.has_data) {
+    el.style.display = "none";
+    return;
+  }
+
+  const { summary, domains, external_services, open_ports } = data;
+
+  const riskyNote = summary.risky_count > 0
+    ? `<span class="as-dash-risk as-dash-risk-warn">&#9888; ${summary.risky_count} risky endpoint${summary.risky_count !== 1 ? "s" : ""}</span>`
+    : `<span class="as-dash-risk as-dash-risk-clear">&#10003; No risky endpoints flagged</span>`;
+
+  const topServices = (external_services || []).slice(0, 4);
+  const svcChips = topServices.map((s) =>
+    `<span class="as-dash-svc-chip">${escapeHtml(s.name)}</span>`
+  ).join("");
+
+  const portNote = open_ports && open_ports.length > 0
+    ? `<span class="as-dash-port-note">&#9670; ${open_ports.map((p) => `port ${p.port}`).join(", ")} detected</span>`
+    : "";
+
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="as-dashboard-card">
+      <div class="as-dash-header">
+        <div>
+          <div class="as-dash-eyebrow">Attack Surface</div>
+          <div class="as-dash-headline">Everything publicly reachable from your systems</div>
+        </div>
+        <div class="as-dash-source">passive scan data only</div>
+      </div>
+
+      <div class="as-dash-stats">
+        <div class="as-dash-stat">
+          <span class="as-dash-stat-val">${summary.total_endpoints}</span>
+          <span class="as-dash-stat-key">exposed endpoints</span>
+        </div>
+        <div class="as-dash-stat">
+          <span class="as-dash-stat-val">${summary.total_domains}</span>
+          <span class="as-dash-stat-key">domain${summary.total_domains !== 1 ? "s" : ""}</span>
+        </div>
+        <div class="as-dash-stat">
+          <span class="as-dash-stat-val">${summary.external_services_count}</span>
+          <span class="as-dash-stat-key">ext. services</span>
+        </div>
+      </div>
+
+      <div class="as-dash-footer">
+        ${riskyNote}
+        ${portNote}
+        ${svcChips}
+      </div>
+    </div>
+  `;
+}
+
+let _attackSurfaceLoaded = false;
+
+async function loadAndRenderAttackSurfaceCard() {
+  const el = document.getElementById("attack-surface-card");
+  if (!el) return;
+  try {
+    const resp = await api("/api/attack-surface");
+    _attackSurfaceLoaded = true;
+    renderAttackSurfaceDashboardCard(resp.data);
+  } catch {
+    el.style.display = "none";
+  }
+}
+
 function renderScanDetail() {
   const detailEl = document.getElementById("scan-detail");
   const scan = state.scanDetail;
@@ -3080,6 +3374,8 @@ function renderScanDetail() {
     </article>
 
     ${internal(renderCoverageBlock(coverageArtifact))}
+
+    ${renderAttackSurfaceSection(scan)}
 
     ${internal(`
       <article class="artifact">

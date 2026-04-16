@@ -180,6 +180,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_response({"findings": findings})
             return
 
+        if parsed_url.path == "/api/attack-surface":
+            params = parse_qs(parsed_url.query)
+            asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            data = self.server.state.database.get_attack_surface(asset_id)
+            self._json_response({"ok": True, "data": data})
+            return
+
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
 
     def _create_asset(self) -> None:

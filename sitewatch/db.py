@@ -1875,6 +1875,187 @@ class Database:
             "created_at": artifact.get("created_at"),
         }
 
+    # ── Attack surface aggregation ─────────────────────────────────────────
+
+    def get_attack_surface(self, asset_id: int | None = None) -> dict[str, Any]:
+        """
+        Aggregate attack surface data from passive scan pages, coverage artifacts,
+        and fingerprinting findings. Only uses already-collected passive scan data —
+        no new network requests are made.
+        """
+        from urllib.parse import urlparse
+
+        asset_clause = "AND s.asset_id = ?" if asset_id is not None else ""
+        params: list[Any] = [asset_id] if asset_id is not None else []
+
+        RISKY_PATHS = {
+            "/admin", "/login", "/signin", "/api", "/backup", "/config",
+            "/wp-admin", "/.env", "/debug", "/test", "/dev", "/staging",
+            "/phpmyadmin", "/console", "/shell", "/db", "/manage",
+            "/management", "/setup", "/install", "/upload", "/uploads",
+        }
+
+        with self._connect() as conn:
+            pages = conn.execute(
+                f"""
+                SELECT p.url, p.status_code, p.content_type, p.title,
+                       s.id AS scan_id, s.asset_id, s.completed_at
+                FROM pages p
+                JOIN scans s ON s.id = p.scan_id
+                WHERE s.status = 'completed'
+                AND s.scanner IN ('builtin-passive', 'passive')
+                {asset_clause}
+                ORDER BY s.completed_at DESC, p.id ASC
+                """,
+                params,
+            ).fetchall()
+
+            coverage_arts = conn.execute(
+                f"""
+                SELECT sa.metadata_json
+                FROM scan_artifacts sa
+                JOIN scans s ON s.id = sa.scan_id
+                WHERE sa.artifact_type = 'coverage'
+                AND s.scanner IN ('builtin-passive', 'passive')
+                AND s.status = 'completed'
+                {asset_clause}
+                ORDER BY sa.id DESC
+                """,
+                params,
+            ).fetchall()
+
+            fp_findings = conn.execute(
+                f"""
+                SELECT DISTINCT f.rule_id, f.title, f.evidence, f.description
+                FROM findings f
+                JOIN scans s ON s.id = f.scan_id
+                WHERE f.category = 'fingerprinting'
+                AND s.status = 'completed'
+                {asset_clause}
+                ORDER BY f.id DESC
+                """,
+                params,
+            ).fetchall()
+
+        all_urls: dict[str, dict[str, Any]] = {}
+        for page in pages:
+            url = page["url"]
+            if url and url not in all_urls:
+                all_urls[url] = {
+                    "status_code": page["status_code"],
+                    "content_type": page["content_type"],
+                    "title": page["title"],
+                }
+
+        for art in coverage_arts:
+            try:
+                meta = json.loads(art["metadata_json"] or "{}")
+                for ep in meta.get("endpoints", []):
+                    if ep and ep not in all_urls:
+                        all_urls[ep] = {"status_code": None, "content_type": None, "title": None}
+            except Exception:
+                pass
+
+        domains: set[str] = set()
+        for url in all_urls:
+            try:
+                host = urlparse(url).netloc.split(":")[0]
+                if host:
+                    domains.add(host)
+            except Exception:
+                pass
+
+        endpoints: list[dict[str, Any]] = []
+        for url, meta in sorted(all_urls.items()):
+            try:
+                parsed = urlparse(url)
+            except Exception:
+                continue
+            risk_flags: list[str] = []
+            if parsed.scheme == "http":
+                risk_flags.append("unencrypted")
+            port = parsed.port
+            if port and port not in (80, 443):
+                risk_flags.append(f"non-standard port {port}")
+            path_lower = (parsed.path or "/").rstrip("/").lower() or "/"
+            for rp in RISKY_PATHS:
+                if path_lower == rp or path_lower.startswith(rp + "/"):
+                    risk_flags.append("sensitive path")
+                    break
+            if parsed.query:
+                risk_flags.append("query params exposed")
+            endpoints.append({
+                "url": url,
+                "status_code": meta["status_code"],
+                "content_type": meta["content_type"],
+                "title": meta["title"],
+                "risk_flags": risk_flags,
+                "is_risky": len(risk_flags) > 0,
+            })
+
+        open_ports: list[dict[str, Any]] = []
+        seen_ports: set[int] = set()
+        for ep in endpoints:
+            try:
+                parsed = urlparse(ep["url"])
+                port = parsed.port
+                if port and port not in (80, 443) and port not in seen_ports:
+                    seen_ports.add(port)
+                    open_ports.append({
+                        "port": port,
+                        "service": parsed.scheme.upper(),
+                        "example_url": ep["url"],
+                    })
+            except Exception:
+                pass
+
+        services_seen: set[str] = set()
+        external_services: list[dict[str, Any]] = []
+        for f in fp_findings:
+            rule_id = f["rule_id"] or ""
+            evidence = (f["evidence"] or f["title"] or "").strip()
+            key = f"{rule_id}:{evidence}"
+            if key in services_seen or not evidence:
+                continue
+            services_seen.add(key)
+            external_services.append({
+                "rule_id": rule_id,
+                "name": evidence,
+                "title": f["title"] or "",
+                "category": self._service_category(rule_id),
+                "description": f["description"] or "",
+            })
+
+        risky_count = sum(1 for ep in endpoints if ep["is_risky"])
+
+        return {
+            "summary": {
+                "total_endpoints": len(endpoints),
+                "total_domains": len(domains),
+                "external_services_count": len(external_services),
+                "open_ports_count": len(open_ports),
+                "risky_count": risky_count,
+                "has_data": len(endpoints) > 0 or len(external_services) > 0,
+            },
+            "endpoints": endpoints[:200],
+            "domains": sorted(domains),
+            "external_services": external_services,
+            "open_ports": open_ports,
+        }
+
+    @staticmethod
+    def _service_category(rule_id: str) -> str:
+        rule = (rule_id or "").lower()
+        if any(x in rule for x in ("cdn", "cloudflare", "cloudfront", "fastly", "akamai")):
+            return "CDN / WAF"
+        if any(x in rule for x in ("hosting", "vercel", "netlify", "fly", "heroku")):
+            return "Hosting"
+        if any(x in rule for x in ("server", "banner")):
+            return "Web Server"
+        if any(x in rule for x in ("powered_by", "framework", "php", "express", "next")):
+            return "Framework"
+        return "Technology"
+
     @staticmethod
     def _policy_name_for_scan(scanner_id: str, mode: str) -> str:
         if scanner_id == "builtin-passive":

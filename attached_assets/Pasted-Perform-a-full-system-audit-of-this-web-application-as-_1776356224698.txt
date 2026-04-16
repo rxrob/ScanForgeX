@@ -1,0 +1,106 @@
+Perform a full system audit of this web application as if you are:
+
+1) a security team evaluating tools
+2) a CTO deciding whether to buy it
+3) a founder pricing the product
+
+-----------------------------------
+ANALYZE THE ENTIRE SYSTEM:
+-----------------------------------
+
+1. CORE CAPABILITIES
+
+List everything the system can do, including:
+- scanning capabilities (passive, JS rendering, active)
+- findings and evidence collection
+- AI remediation
+- workflow (status, assignment, history)
+- alerts and integrations
+- reporting (technical + client)
+- RBAC and audit logs
+- scheduling and monitoring
+
+-----------------------------------
+2. TECHNICAL DEPTH
+
+Evaluate:
+- how advanced the scanning engine is
+- how complete the data pipeline is (scan → findings → report)
+- quality of evidence collection
+- reliability indicators (error handling, validation, audit logs)
+
+-----------------------------------
+3. DIFFERENTIATION
+
+Explain what makes this product different from:
+- basic scanners
+- enterprise tools
+
+Highlight:
+- features that are rare or unusually well integrated
+- areas where this product is stronger than expected
+
+-----------------------------------
+4. WEAKNESSES / GAPS
+
+Be brutally honest:
+- what is missing
+- what would block enterprise adoption
+- what feels incomplete
+- what could break at scale
+
+-----------------------------------
+5. PRODUCT MATURITY LEVEL
+
+Classify:
+- prototype
+- MVP
+- early production
+- enterprise-ready
+
+Explain WHY.
+
+-----------------------------------
+6. REAL-WORLD USE CASES
+
+Describe how this would be used by:
+- small business
+- security consultant
+- internal dev team
+
+-----------------------------------
+7. PRICING ESTIMATE
+
+Based on capabilities:
+
+Estimate realistic pricing tiers:
+- starter
+- pro
+- enterprise
+
+Explain:
+- what justifies each tier
+- what features drive value
+
+-----------------------------------
+8. SALES POSITIONING
+
+Write:
+- a one-sentence pitch
+- a 30-second pitch
+- 3 key selling points
+
+-----------------------------------
+9. FINAL VERDICT
+
+Answer clearly:
+
+Is this product:
+- sellable today?
+- what type of customer would buy first?
+- what ONE thing would increase its value the most?
+
+-----------------------------------
+
+Be direct, critical, and realistic.
+Do NOT sugarcoat anything.

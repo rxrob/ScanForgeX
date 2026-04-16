@@ -93,6 +93,46 @@ Signal-driven, real-output scanner. No fake or generic results.
 - Finding cards: "N pages" chip on findings that span multiple crawled URLs
 - Filtered tool outputs: coverage/limitations/scan-log/raw-data artifacts are extracted by type and rendered in dedicated sections, not in the generic Tool Output accordion
 
+## Client Report — Presentation-Ready Upgrade (COMPLETE)
+
+### Cover Page (`rc-*` CSS classes)
+The `report-header-card-clean` is redesigned as a proper cover page in client mode:
+- **Branding bar** (`rc-branding-bar`): company/firm name input (left), "CONFIDENTIAL" tag (right), separated by a 2px brand-color rule
+- **Hero section** (`rc-cover-hero`): "SECURITY ASSESSMENT REPORT" eyebrow → large editable report title input (`rc-title-input`, 1.75rem 800-weight) → asset name → target URL
+- **Risk overview row** (`rc-cover-risk-row`): colored risk pill (critical/high/moderate/low/clear variants) + large security score number (`rc-score-num`, 2rem) with label
+- **Prepared for row** (`rc-prepared-row`): inline "Prepared for" label + editable client name input
+- **Meta strip** (`rc-cover-meta-strip`): horizontal assessment #, date, asset type, environment, verification status, optional comparison scan
+- Trust indicators (verified badges)
+- Divider line → Executive summary → Recommended actions → meta grid → risk breakdown chart
+
+**Print layout**: `report-header-card-clean` has `break-after: page` so the cover fills exactly one printed page; key findings start on page 2; full findings on page 3.
+
+### Risk Breakdown Chart (`rbc-*`)
+`renderRiskBreakdownChart(summary)` — rendered inside the cover card below the meta grid (client mode only):
+- **Header row**: "Risk Breakdown" label + total findings count
+- **Stacked bar** (`rbc-bar-track` + `rbc-bar` + `rbc-seg`): proportional colored segments with `print-color-adjust: exact` for PDF printing
+- **Tile grid** (`rbc-tiles`): 4-column grid of severity tiles (Critical/High/Medium/Low), each with count + label in severity-matched colors and borders
+- **Info note**: if informational findings exist, a small note below saying they're excluded from scored breakdown
+
+### Key Findings Section (`kf-*`)
+`renderKeyFindings(findings)` — rendered client-mode only, between the cover/exec card and the full findings list:
+- Filters findings to `severity === "critical" || "high"`, takes top 6
+- Returns empty string (no section rendered) if no priority findings exist
+- **Section header**: "Key Findings" h3 + count badge pill
+- **Card grid** (`kf-list`): 2-column grid of compact `kf-card` articles, each with:
+  - Severity badge pill in red/amber
+  - Finding title
+  - One-line description
+  - Business impact sentence
+  - Fix hint (one sentence from `FINDING_HOW_TO_FIX[rule_id].summary` or `f.recommendation`)
+- **Print**: `kf-section` has `break-before: page` + `break-after: page` (occupies its own spread before full findings); `kf-card` has `break-inside: avoid`
+
+### Full Findings Section
+Retitled "All Security Findings" in client mode (was "Security Findings"). Has class `rc-findings-section` in client mode which triggers `break-before: page` in print.
+
+### Share link compatibility
+No changes to the share link system — `#report:scanId` still works unchanged.
+
 ## "How to Fix" Per-Finding Guidance (COMPLETE)
 
 **`FINDING_HOW_TO_FIX`** — lookup table in `static/app.js` (after `FINDING_INSIGHTS`) keyed by `rule_id`. Each entry has:

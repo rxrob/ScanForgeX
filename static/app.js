@@ -2985,6 +2985,90 @@ function findingBusinessInsight(finding) {
   };
 }
 
+function renderRiskBreakdownChart(summary) {
+  const sev = summary.severity_counts || {};
+  const counts = {
+    critical: sev.critical || 0,
+    high:     sev.high     || 0,
+    medium:   sev.medium   || 0,
+    low:      sev.low      || 0,
+    info:     sev.info     || 0,
+  };
+  const grandTotal = Object.values(counts).reduce((a, b) => a + b, 0);
+  if (grandTotal === 0) {
+    return `<div class="rbc-empty">No findings recorded — target passed all checks.</div>`;
+  }
+  const palette = {
+    critical: { bg: "#dc2626", light: "rgba(220,38,38,0.10)", text: "#991b1b" },
+    high:     { bg: "#d97706", light: "rgba(217,119,6,0.10)",  text: "#92400e" },
+    medium:   { bg: "#ca8a04", light: "rgba(202,138,4,0.10)",  text: "#713f12" },
+    low:      { bg: "#3b82f6", light: "rgba(59,130,246,0.10)", text: "#1e3a8a" },
+    info:     { bg: "#9ca3af", light: "rgba(156,163,175,0.10)", text: "#4b5563" },
+  };
+  const tiers = ["critical","high","medium","low","info"];
+  const barSegs = tiers.filter(k => counts[k] > 0).map(k => {
+    const pct = (counts[k] / grandTotal * 100).toFixed(1);
+    const lbl = k.charAt(0).toUpperCase() + k.slice(1);
+    return `<div class="rbc-seg" style="width:${pct}%;background:${palette[k].bg}" title="${lbl}: ${counts[k]} (${pct}%)"></div>`;
+  }).join("");
+  const scoredTiers = ["critical","high","medium","low"];
+  const tiles = scoredTiers.map(k => {
+    const n = counts[k];
+    const lbl = k.charAt(0).toUpperCase() + k.slice(1);
+    const p = palette[k];
+    return `<div class="rbc-tile" style="border-color:${p.bg};background:${p.light}">
+      <span class="rbc-tile-count" style="color:${p.text}">${n}</span>
+      <span class="rbc-tile-label" style="color:${p.text}">${lbl}</span>
+    </div>`;
+  }).join("");
+  const infoNote = counts.info > 0
+    ? `<p class="rbc-info-note">${counts.info} informational finding${counts.info === 1 ? "" : "s"} excluded from scored breakdown</p>`
+    : "";
+  return `
+    <div class="rbc-chart">
+      <div class="rbc-chart-header">
+        <span class="rbc-chart-title">Risk Breakdown</span>
+        <span class="rbc-chart-total">${grandTotal} finding${grandTotal === 1 ? "" : "s"} total</span>
+      </div>
+      <div class="rbc-bar-track"><div class="rbc-bar">${barSegs}</div></div>
+      <div class="rbc-tiles">${tiles}</div>
+      ${infoNote}
+    </div>`;
+}
+
+function renderKeyFindings(findings) {
+  const priority = findings.filter(f => f.severity === "critical" || f.severity === "high").slice(0, 6);
+  if (priority.length === 0) return "";
+  const palette = {
+    critical: { bg: "#dc2626", text: "#fff" },
+    high:     { bg: "#d97706", text: "#fff" },
+  };
+  const cards = priority.map(f => {
+    const insight = findingBusinessInsight(f);
+    const fix = FINDING_HOW_TO_FIX[f.rule_id];
+    const p = palette[f.severity] || palette.high;
+    const fixHint = fix ? fix.summary : (f.recommendation || "");
+    return `
+      <article class="kf-card">
+        <div class="kf-head">
+          <span class="kf-sev" style="background:${p.bg};color:${p.text}">${f.severity.toUpperCase()}</span>
+          <h4 class="kf-title">${escapeHtml(f.title)}</h4>
+        </div>
+        <p class="kf-desc">${escapeHtml(f.description)}</p>
+        <p class="kf-impact">${escapeHtml(insight.businessImpact)}</p>
+        ${fixHint ? `<p class="kf-fix-hint"><strong>Fix:</strong> ${escapeHtml(fixHint)}</p>` : ""}
+      </article>`;
+  }).join("");
+  return `
+    <section class="kf-section">
+      <div class="kf-section-header">
+        <h3 class="kf-section-title">Key Findings</h3>
+        <span class="kf-count-badge">${priority.length} priority issue${priority.length === 1 ? "" : "s"}</span>
+      </div>
+      <div class="kf-list">${cards}</div>
+    </section>`;
+}
+
 function renderHowToFix(finding) {
   const fix = FINDING_HOW_TO_FIX[finding.rule_id];
   if (!fix) return "";
@@ -4190,43 +4274,82 @@ function renderScanDetail() {
     </div>
 
     <article class="artifact report-header-card${_reportCleanMode ? " report-header-card-clean" : ""}">
-      ${clientOnly(`
-        <div class="report-branding-bar">
-          <input class="report-branding-input" id="rm-company" type="text" placeholder="Your company name" value="${escapeHtml(_reportMeta.companyName || "")}" />
-        </div>
-      `)}
 
-      <div class="report-header-top">
-        <div>
-          ${_reportCleanMode ? `
-            <input class="report-title-input" id="rm-title" type="text" placeholder="Report Title" value="${escapeHtml(_reportMeta.reportTitle || "Website Security Assessment")}" />
-            <h3 class="report-header-title">${escapeHtml(scan.asset_name)}</h3>
-            <p class="report-client-for">Prepared for: <input class="report-client-input" id="rm-client" type="text" placeholder="Client name" value="${escapeHtml(_reportMeta.clientName || "")}" /></p>
-            ${target ? `<p class="report-header-target"><a href="${escapeHtml(target)}" target="_blank" rel="noreferrer">${escapeHtml(target)}</a></p>` : ""}
-            <p class="report-generated-info">Generated ${generatedDate} · Assessment #${scan.id}${comparisonStatus === "comparable" && comparison.previous_scan ? ` · Compared to #${comparison.previous_scan.id}` : ""}</p>
-            ${trustHtml}
-          ` : `
+      ${_reportCleanMode ? `
+        <div class="rc-branding-bar">
+          <div class="rc-branding-left">
+            <input class="report-branding-input rc-company-input" id="rm-company" type="text" placeholder="Your company / firm name" value="${escapeHtml(_reportMeta.companyName || "")}" />
+          </div>
+          <span class="rc-branding-tag">CONFIDENTIAL</span>
+        </div>
+
+        <div class="rc-cover-hero">
+          <div class="rc-cover-eyebrow">SECURITY ASSESSMENT REPORT</div>
+          <input class="report-title-input rc-title-input" id="rm-title" type="text" placeholder="Report Title" value="${escapeHtml(_reportMeta.reportTitle || "Website Security Assessment")}" />
+          <p class="rc-cover-asset">${escapeHtml(scan.asset_name)}</p>
+          ${target ? `<p class="rc-cover-target"><a href="${escapeHtml(target)}" target="_blank" rel="noreferrer">${escapeHtml(target)}</a></p>` : ""}
+        </div>
+
+        <div class="rc-cover-risk-row">
+          <div class="rc-risk-pill rc-risk-pill-${overallRisk.colorClass}">${overallRisk.level}&nbsp;Risk</div>
+          <div class="rc-score-block">
+            <span class="rc-score-num">${secScore.overall.score}</span>
+            <span class="rc-score-label">/ 100&nbsp;·&nbsp;${secScore.overall.label}</span>
+          </div>
+        </div>
+
+        <div class="rc-prepared-row">
+          <span class="rc-prepared-label">Prepared for</span>
+          <input class="report-client-input rc-client-input" id="rm-client" type="text" placeholder="Client / organization name" value="${escapeHtml(_reportMeta.clientName || "")}" />
+        </div>
+
+        <div class="rc-cover-meta-strip">
+          <span>Assessment #${scan.id}</span>
+          <span class="rc-sep">·</span>
+          <span>${generatedDate}</span>
+          <span class="rc-sep">·</span>
+          <span>${escapeHtml(assetType)} · ${escapeHtml(environment)}</span>
+          <span class="rc-sep">·</span>
+          <span>${escapeHtml(verificationStatusLabel(verificationStatus))}</span>
+          ${comparisonStatus === "comparable" && comparison.previous_scan ? `<span class="rc-sep">·</span><span>Compared to scan #${comparison.previous_scan.id}</span>` : ""}
+        </div>
+
+        ${trustHtml}
+
+        <div class="rc-divider"></div>
+
+        ${execSummaryHtml}
+        ${recommendedActionsHtml}
+
+        <div class="report-meta-grid rc-meta-grid">
+          <div class="report-meta-cell"><span class="report-meta-label">Assessment date</span><span>${formatDate(metadata.completed_at || scan.completed_at)}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Asset type</span><span>${escapeHtml(assetType)} · ${escapeHtml(environment)}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Scope</span><span>${escapeHtml(scopeSummary(asset))}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Ownership verification</span><span>${escapeHtml(verificationStatusLabel(verificationStatus))}</span></div>
+        </div>
+
+        ${renderRiskBreakdownChart(summary)}
+
+        ${note ? `<p class="report-assessment-note"><strong>Context:</strong> ${escapeHtml(note)}</p>` : ""}
+      ` : `
+        <div class="report-header-top">
+          <div>
             <div class="report-header-eyebrow">Security Assessment #${scan.id}</div>
             <h3 class="report-header-title">${escapeHtml(scan.asset_name)}</h3>
             ${target ? `<p class="report-header-target"><a href="${escapeHtml(target)}" target="_blank" rel="noreferrer">${escapeHtml(target)}</a></p>` : ""}
             ${riskSummaryLine}
             ${trustHtml}
-          `}
+          </div>
+          <div class="report-header-badges">
+            <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
+            ${verificationBadge(verificationStatus)}
+          </div>
         </div>
-        <div class="report-header-badges">
-          <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
-          ${verificationBadge(verificationStatus)}
-        </div>
-      </div>
 
+        ${comparisonSummaryHtml}
+        ${renderPriorityBlock(findings, summary, comparisonStatus)}
+        ${renderSeveritySummary(summary)}
 
-      ${clientOnly(execSummaryHtml)}
-      ${clientOnly(recommendedActionsHtml)}
-      ${internal(comparisonSummaryHtml)}
-      ${internal(renderPriorityBlock(findings, summary, comparisonStatus))}
-      ${internal(renderSeveritySummary(summary))}
-
-      ${internal(`
         <div class="report-meta-grid">
           <div class="report-meta-cell"><span class="report-meta-label">Scanner</span><span>${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))}</span></div>
           <div class="report-meta-cell"><span class="report-meta-label">Policy</span><span>${escapeHtml(policyName)} · cap ${maxRuntime}s</span></div>
@@ -4239,18 +4362,9 @@ function renderScanDetail() {
           <div class="report-meta-cell"><span class="report-meta-label">Ownership verified</span><span>${escapeHtml(verificationStatusLabel(verificationStatus))}${verifiedAt ? ` · ${formatDate(verifiedAt)}` : ""}</span></div>
           <div class="report-meta-cell"><span class="report-meta-label">Operator</span><span>${escapeHtml(operator)}</span></div>
         </div>
-      `)}
 
-      ${clientOnly(`
-        <div class="report-meta-grid">
-          <div class="report-meta-cell"><span class="report-meta-label">Assessment date</span><span>${formatDate(metadata.completed_at || scan.completed_at)}</span></div>
-          <div class="report-meta-cell"><span class="report-meta-label">Asset type</span><span>${escapeHtml(assetType)} · ${escapeHtml(environment)}</span></div>
-          <div class="report-meta-cell"><span class="report-meta-label">Scope</span><span>${escapeHtml(scopeSummary(asset))}</span></div>
-          <div class="report-meta-cell"><span class="report-meta-label">Ownership verification</span><span>${escapeHtml(verificationStatusLabel(verificationStatus))}</span></div>
-        </div>
-      `)}
-
-      ${note ? `<p class="report-assessment-note"><strong>${_reportCleanMode ? "Context" : "Assessment note"}:</strong> ${escapeHtml(note)}</p>` : ""}
+        ${note ? `<p class="report-assessment-note"><strong>Assessment note:</strong> ${escapeHtml(note)}</p>` : ""}
+      `}
 
       <div class="export-panel no-print">
         <div class="export-panel-title">${_reportCleanMode ? "Export this report" : "Export this assessment"}</div>
@@ -4301,8 +4415,10 @@ function renderScanDetail() {
       </article>
     `)}
 
-    <section class="stack">
-      <h3>${_reportCleanMode ? "Security Findings" : "Confirmed Findings"}</h3>
+    ${clientOnly(renderKeyFindings(findings))}
+
+    <section class="stack${_reportCleanMode ? " rc-findings-section" : ""}">
+      <h3>${_reportCleanMode ? "All Security Findings" : "Confirmed Findings"}</h3>
       ${renderFindingsByGroup(findings, noFindingsEmpty)}
     </section>
 

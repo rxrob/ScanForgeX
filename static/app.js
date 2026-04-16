@@ -7669,13 +7669,51 @@ function pollOnbScan(scanId, statusEl) {
   }, 2000);
 }
 
+// Compute aggregate risk profile from findings — used across results,
+// report preview, and share screens to give a consistent business framing.
+function computeRiskProfile(findings) {
+  const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  (findings || []).forEach((f) => {
+    const s = (f.severity || "info").toLowerCase();
+    if (counts[s] != null) counts[s] += 1;
+  });
+  let level = "Low", tone = "low", headline = "Low risk";
+  if (counts.critical > 0) { level = "Critical"; tone = "critical"; headline = "Critical exposure"; }
+  else if (counts.high > 0) { level = "High"; tone = "high"; headline = "High risk"; }
+  else if (counts.medium > 0) { level = "Medium"; tone = "medium"; headline = "Moderate risk"; }
+  else if (counts.low > 0) { level = "Low"; tone = "low"; headline = "Low risk"; }
+  else { level = "Clean"; tone = "clean"; headline = "Clean baseline"; }
+  const total = counts.critical + counts.high + counts.medium + counts.low + counts.info;
+  const actionable = counts.critical + counts.high + counts.medium + counts.low;
+  return { counts, level, tone, headline, total, actionable };
+}
+
+// Executive-summary copy: short, business-focused, varies by risk tone.
+function executiveSummary(profile, hostname) {
+  const site = hostname || "your site";
+  if (profile.tone === "critical") {
+    return `${site} has critical exposures that put data, customers, and uptime at immediate risk. Prioritize the items below before any release.`;
+  }
+  if (profile.tone === "high") {
+    return `${site} shows high-impact weaknesses that an attacker could realistically exploit. Address these in the next sprint to reduce business risk.`;
+  }
+  if (profile.tone === "medium") {
+    return `${site} has moderate gaps that weaken your security posture. Closing them improves customer trust and reduces compliance friction.`;
+  }
+  if (profile.tone === "low") {
+    return `${site} looks healthy with only low-impact hardening opportunities. Quick wins below will tighten an already solid baseline.`;
+  }
+  return `${site} passed all checks in this scan. Maintain monitoring and re-scan after each release to keep this clean baseline.`;
+}
+
 function renderOnbFindings(body) {
-  // "Results Reveal" — short headline, top 2-3 issues with plain-English
-  // explanations, single CTA to view the full report.
+  // "Results Reveal" — impact-based headline, business framing,
+  // top 2-3 issues with risk explanations, single CTA.
   const findings = (_onboardingState.findings || []).slice().sort((a, b) => {
     const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
     return (order[(a.severity || "").toLowerCase()] ?? 9) - (order[(b.severity || "").toLowerCase()] ?? 9);
   });
+  const profile = computeRiskProfile(findings);
   const top = findings.slice(0, 3);
   const rows = top.length
     ? top.map((f) => `
@@ -7683,51 +7721,107 @@ function renderOnbFindings(body) {
           <span class="onb-sev">${escapeHtml((f.severity || "info").toUpperCase())}</span>
           <div class="onb-finding-body">
             <div class="onb-finding-title">${escapeHtml(f.title || f.rule_id || "Untitled finding")}</div>
-            <div class="onb-finding-why">${escapeHtml(plainExplanation(f))}</div>
+            <div class="onb-finding-label">Why it matters</div>
+            <div class="onb-finding-why">${escapeHtml(impactExplanation(f))}</div>
           </div>
         </li>`).join("")
-    : `<li class="onb-finding sev-info"><span class="onb-sev">CLEAN</span><div class="onb-finding-body"><div class="onb-finding-title">No issues found</div><div class="onb-finding-why">Solid baseline — keep monitoring.</div></div></li>`;
-  const headline = findings.length
-    ? `Here's what we found`
-    : `Here's the good news`;
+    : `<li class="onb-finding sev-info"><span class="onb-sev">CLEAN</span><div class="onb-finding-body"><div class="onb-finding-title">No exposures detected</div><div class="onb-finding-label">Why it matters</div><div class="onb-finding-why">Your site passed every check in this scan — a strong baseline to defend.</div></div></li>`;
+  // Impact-based headline, not generic counts.
+  const headline = profile.tone === "clean"
+    ? "Your site looks clean"
+    : profile.tone === "critical"
+      ? "Critical exposures found"
+      : profile.tone === "high"
+        ? "Significant risks identified"
+        : profile.tone === "medium"
+          ? "Moderate risks identified"
+          : "Hardening opportunities found";
+  const subline = profile.actionable
+    ? `${profile.actionable} actionable ${profile.actionable === 1 ? "finding" : "findings"} ranked by business impact.`
+    : `Re-scan after every release to keep this baseline.`;
   body.innerHTML = `
     <div class="onb-step onb-fade-in">
+      <div class="onb-eyebrow">Risk Level · <span class="onb-risk-pill onb-risk-${escapeHtml(profile.tone)}">${escapeHtml(profile.level)}</span></div>
       <h2 id="onb-title">${escapeHtml(headline)}</h2>
-      <p class="onb-lead">Top ${Math.min(top.length, 3) || 0} of ${findings.length} — ranked by impact.</p>
+      <p class="onb-lead">${escapeHtml(subline)}</p>
       <ul class="onb-findings-list">${rows}</ul>
       <div class="onb-actions">
-        <button type="button" class="primary-cta" id="onb-findings-next">View full report</button>
+        <button type="button" class="primary-cta" id="onb-findings-next">See client-ready report</button>
       </div>
     </div>`;
   document.getElementById("onb-findings-next").addEventListener("click", () => advanceOnboarding(4));
 }
 
-// Short, human-readable one-liner per finding for the results-reveal screen.
-function plainExplanation(f) {
-  const s = (f.severity || "info").toLowerCase();
+// Business-impact one-liner per finding — emphasizes risk, exposure,
+// and consequence rather than the technical defect.
+function impactExplanation(f) {
+  if (f.business_impact) return String(f.business_impact);
   if (f.short_description) return String(f.short_description);
-  if (f.description) return String(f.description).slice(0, 140);
+  const s = (f.severity || "info").toLowerCase();
   const map = {
-    critical: "Needs immediate attention — exposes the site to real risk.",
-    high: "Important to fix soon — meaningful security weakness.",
-    medium: "Worth addressing — moderate risk to your site.",
-    low: "Minor improvement — easy hardening win.",
-    info: "Informational — no action required.",
+    critical: "Direct path to data loss, account takeover, or downtime — attackers can exploit this with little effort.",
+    high: "Meaningfully expands your attack surface; commonly chained into account or data compromise.",
+    medium: "Weakens defenses and erodes customer trust; often flagged in audits and security reviews.",
+    low: "Minor gap with limited blast radius — quick win to tighten posture and pass compliance checks.",
+    info: "No immediate risk, but worth knowing for future hardening.",
   };
-  return map[s] || "Issue detected on your site.";
+  if (f.description) return String(f.description).slice(0, 160);
+  return map[s] || "Detected weakness that warrants review.";
 }
 
 function renderOnbRemediation(body) {
   const scan = _onboardingState.scan || {};
+  const findings = _onboardingState.findings || [];
+  const profile = computeRiskProfile(findings);
+  const hostname = _onboardingState.asset?.root_hostname || _onboardingState.asset?.name || "your site";
   const pdfHref = scan.id ? `/api/scans/${scan.id}/report.pdf` : null;
+  // Find a representative top finding for the "Recommended Fix" preview.
+  const sorted = findings.slice().sort((a, b) => {
+    const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+    return (order[(a.severity || "").toLowerCase()] ?? 9) - (order[(b.severity || "").toLowerCase()] ?? 9);
+  });
+  const lead = sorted[0];
+  const recTitle = lead ? (lead.title || lead.rule_id || "Top finding") : "All clear";
+  const recFix = lead
+    ? (lead.recommendation || lead.remediation || "AI-generated remediation steps included in the full report.")
+    : "No remediation needed for this scan. Maintain monitoring and re-scan after each release.";
+  const dateStr = new Date().toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   body.innerHTML = `
     <div class="onb-step onb-fade-in">
+      <div class="onb-eyebrow">Client-Ready Report Preview</div>
       <h2 id="onb-title">Your report is ready</h2>
-      <p class="onb-lead">Each finding has AI remediation steps. Download a branded PDF or keep going.</p>
+      <p class="onb-lead">This is what consultants deliver in paid engagements — generated for you in one click.</p>
+      <div class="onb-report-card">
+        <div class="onb-report-head">
+          <div>
+            <div class="onb-report-title">Security Assessment</div>
+            <div class="onb-report-sub">${escapeHtml(hostname)} · ${escapeHtml(dateStr)}</div>
+          </div>
+          <div class="onb-risk-badge onb-risk-${escapeHtml(profile.tone)}">
+            <div class="onb-risk-badge-label">Risk Level</div>
+            <div class="onb-risk-badge-value">${escapeHtml(profile.level)}</div>
+          </div>
+        </div>
+        <div class="onb-report-stats">
+          <div class="onb-stat sev-critical"><div class="onb-stat-num">${profile.counts.critical}</div><div class="onb-stat-lab">Critical</div></div>
+          <div class="onb-stat sev-high"><div class="onb-stat-num">${profile.counts.high}</div><div class="onb-stat-lab">High</div></div>
+          <div class="onb-stat sev-medium"><div class="onb-stat-num">${profile.counts.medium}</div><div class="onb-stat-lab">Medium</div></div>
+          <div class="onb-stat sev-low"><div class="onb-stat-num">${profile.counts.low}</div><div class="onb-stat-lab">Low</div></div>
+        </div>
+        <div class="onb-report-section">
+          <div class="onb-section-label">Executive Summary</div>
+          <p class="onb-section-body">${escapeHtml(executiveSummary(profile, hostname))}</p>
+        </div>
+        <div class="onb-report-section">
+          <div class="onb-section-label">Recommended Fix · ${escapeHtml(recTitle)}</div>
+          <p class="onb-section-body">${escapeHtml(String(recFix).slice(0, 220))}</p>
+        </div>
+        <div class="onb-report-foot">Branded PDF · AI remediation per finding · Evidence included</div>
+      </div>
       <div class="onb-actions">
         <button type="button" class="primary-cta" id="onb-rem-next">Continue</button>
       </div>
-      ${pdfHref ? `<p class="onb-hint"><a href="${pdfHref}" target="_blank" rel="noreferrer">Download PDF report</a></p>` : ""}
+      ${pdfHref ? `<p class="onb-hint"><a href="${pdfHref}" target="_blank" rel="noreferrer">Download branded PDF</a></p>` : ""}
     </div>`;
   document.getElementById("onb-rem-next").addEventListener("click", () => advanceOnboarding(5));
 }
@@ -7738,21 +7832,29 @@ function renderOnbShare(body) {
   // then transitions to 'shared' so the same button advances onboarding.
   // If we have no scan id, we're already in the 'shared' state.
   let shareState = scan.id ? "init" : "shared";
-  const primaryLabel = scan.id ? "Create share link" : "Continue";
+  const primaryLabel = scan.id ? "Create client share link" : "Continue";
   body.innerHTML = `
     <div class="onb-step onb-fade-in">
-      <h2 id="onb-title">Share securely</h2>
-      <p class="onb-lead">Send a scope-limited link — no login, expires on your terms.</p>
+      <div class="onb-eyebrow">Deliver to your client</div>
+      <h2 id="onb-title">Share like a consultant</h2>
+      <p class="onb-lead" id="onb-share-lead">Send a scope-limited link — no login, expires on your terms.</p>
       <div class="onb-actions">
         <button type="button" class="primary-cta" id="onb-share-primary">${primaryLabel}</button>
       </div>
+      <div class="onb-value-card" id="onb-share-value" hidden>
+        <div class="onb-value-title">You can now send this report to a client or team member.</div>
+        <div class="onb-value-sub">This is what consultants deliver in paid engagements — branded, scoped, and ready to hand off.</div>
+      </div>
     </div>`;
   const btn = document.getElementById("onb-share-primary");
+  const valueCard = document.getElementById("onb-share-value");
   btn.addEventListener("click", async () => {
     if (shareState === "init") {
       shareState = "shared";
       btn.textContent = "Continue";
       try { await openShareModal(scan.id); } catch (_) {}
+      // Reveal business-value messaging after the share link exists.
+      if (valueCard) valueCard.hidden = false;
       return;
     }
     advanceOnboarding(6);
@@ -7763,8 +7865,8 @@ function renderOnbDone(body) {
   body.innerHTML = `
     <div class="onb-step onb-done onb-fade-in">
       <div class="onb-done-icon">✓</div>
-      <h2 id="onb-title">You're all set</h2>
-      <p class="onb-lead">Your dashboard is ready.</p>
+      <h2 id="onb-title">You're set up like a pro</h2>
+      <p class="onb-lead">You just produced a client-ready security report — the same deliverable consultants charge for.</p>
       <div class="onb-actions"><button type="button" class="primary-cta" id="onb-done-finish">Open dashboard</button></div>
     </div>`;
   document.getElementById("onb-done-finish").addEventListener("click", async () => {

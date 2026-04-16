@@ -54,6 +54,45 @@ Key settings in `config.json`:
 - **Comparison**: 2×2 grid (New/Recurring/Resolved/Not Rechecked), handles legacy_scan, baseline_required, comparable.
 - **Findings**: Grouped by severity (critical→info) with observation_state badges; low/info groups auto-collapse.
 
+## Passive Scanner Engine (sitewatch/scanners/passive.py)
+
+Signal-driven, real-output scanner. No fake or generic results.
+
+**Cross-page deduplication**: Findings are grouped by `rule_id` across all crawled pages. Each rule fires once; `metadata.page_count_affected` and `metadata.pages_affected` track how many pages triggered it. Evidence is accumulated across pages. Finding cards show an "N pages" chip when count > 1.
+
+**Transport checks**:
+- HTTP vs HTTPS scheme → `transport.insecure_http` (critical)
+- HTTP → HTTPS redirect probe: fetches http:// version, checks 301/302 Location or final URL scheme → `transport.no_https_redirect` (high)
+- TLS certificate inspection via `ssl.SSLContext.wrap_socket()`: expiry, days remaining, issuer → `tls.certificate_expired` (critical), `tls.certificate_expiring_soon` (medium), `tls.certificate_invalid` (critical)
+
+**Header checks** (upgraded severities):
+- Missing HSTS → high (was medium)
+- Missing CSP → high (was medium)
+- Missing XFO, XCTO → medium; Missing Referrer-Policy → low
+- Server banner, X-Powered-By → info
+
+**Cookie checks**: Secure flag, HttpOnly, SameSite — grouped across pages
+
+**Content checks**: Active mixed content (scripts over HTTP) → high; Passive mixed content (images/CSS over HTTP) → medium; Directory listing, password-over-HTTP form, GET password form, inline http:// refs
+
+**Tech fingerprinting**: CDN/hosting from response headers (Cloudflare, Vercel, Netlify, CloudFront, Fastly, Fly.io, Akamai); server software from Server header; framework from X-Powered-By
+
+**Scan log**: Every check timed and logged with status (ok/finding/error/skip)
+
+**Five structured artifacts** per scan:
+1. `summary` — page count, finding count, URLs
+2. `coverage` — pages_scanned, pages_discovered, pages_skipped, coverage_percent, endpoints_found, depth_limit
+3. `limitations` — plain-English list of what was NOT tested (no auth, no form submission, no brute force, no exploitation, no JS execution, etc.)
+4. `scan-log` — per-check log with timing
+5. `raw-data` — all response headers by page + endpoint list
+
+**Frontend rendering** (app.js):
+- `renderCoverageBlock()`: Coverage stats bar (pages scanned/skipped/endpoints/coverage%/depth) shown at top of scan report
+- `renderLimitationsSection()`: Collapsible `<details>` listing what wasn't tested
+- `renderRawDataToggle()`: Collapsible "Show technical details" with scan log + raw headers/endpoints
+- Finding cards: "N pages" chip on findings that span multiple crawled URLs
+- Filtered tool outputs: coverage/limitations/scan-log/raw-data artifacts are extracted by type and rendered in dedicated sections, not in the generic Tool Output accordion
+
 ## Notes
 
 - The `nuclei` scanner is marked unavailable (binary not installed); `testssl.sh` is available at `tools/testssl.sh/testssl.sh`

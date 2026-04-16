@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import ssl
+import time
 from collections import deque
-from html import unescape
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from html.parser import HTMLParser
-from typing import Any, Iterable
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urldefrag, urljoin, urlparse, urlunparse
 from urllib.request import Request, urlopen
@@ -27,26 +30,38 @@ from sitewatch.scanners.models import (
 
 MAX_READ_BYTES = 512_000
 TEXTUAL_TYPES = ("text/html", "text/plain", "application/xhtml+xml")
+CERT_EXPIRY_WARNING_DAYS = 30
 
+
+# ---------------------------------------------------------------------------
+# HTML parser
+# ---------------------------------------------------------------------------
 
 class HtmlInventoryParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.links: set[str] = set()
-        self.resources: set[str] = set()
+        self.scripts: set[str] = set()
+        self.passive_resources: set[str] = set()
         self.title_parts: list[str] = []
         self._capturing_title = False
         self.forms: list[dict[str, object]] = []
         self._current_form: dict[str, object] | None = None
+        self.generator: str = ""
+        self.framework_hints: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = dict(attrs)
         if tag == "a" and attr_map.get("href"):
             self.links.add(attr_map["href"])
-        if tag in {"script", "img"} and attr_map.get("src"):
-            self.resources.add(attr_map["src"])
+        if tag == "script":
+            src = attr_map.get("src")
+            if src:
+                self.scripts.add(src)
+        if tag in {"img", "link", "source"} and attr_map.get("src"):
+            self.passive_resources.add(attr_map["src"])
         if tag == "link" and attr_map.get("href"):
-            self.resources.add(attr_map["href"])
+            self.passive_resources.add(attr_map["href"])
         if tag == "title":
             self._capturing_title = True
         if tag == "form":
@@ -62,6 +77,17 @@ class HtmlInventoryParser(HTMLParser):
             self._current_form["inputs"].append({"type": input_type, "name": name})
             if input_type == "password":
                 self._current_form["has_password"] = True
+        if tag == "meta":
+            name = (attr_map.get("name") or "").lower()
+            content = attr_map.get("content") or ""
+            if name == "generator" and content:
+                self.generator = content
+        if tag in {"div", "main", "section", "app"}:
+            for attr_name, attr_val in attrs:
+                if attr_name.startswith("ng-version"):
+                    self.framework_hints.append("Angular")
+                elif attr_name.startswith("data-react") or attr_name == "data-reactroot":
+                    self.framework_hints.append("React")
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
@@ -78,11 +104,38 @@ class HtmlInventoryParser(HTMLParser):
     def title(self) -> str:
         return " ".join(part.strip() for part in self.title_parts if part.strip())
 
+    @property
+    def all_resources(self) -> set[str]:
+        return self.scripts | self.passive_resources
+
+
+# ---------------------------------------------------------------------------
+# Finding group tracker (cross-page deduplication)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _FindingGroup:
+    finding: FindingRecord
+    urls: list[str] = field(default_factory=list)
+    evidence_parts: list[str] = field(default_factory=list)
+    evidence_set: set[str] = field(default_factory=set)
+
+    def absorb(self, url: str, evidence: str) -> None:
+        if url not in self.urls:
+            self.urls.append(url)
+        if evidence and evidence not in self.evidence_set:
+            self.evidence_parts.append(evidence)
+            self.evidence_set.add(evidence)
+
+
+# ---------------------------------------------------------------------------
+# Passive scanner
+# ---------------------------------------------------------------------------
 
 class PassiveScanner(Scanner):
     scanner_id = "builtin-passive"
     display_name = "Built-in Passive"
-    description = "Passive crawler checks transport, headers, cookies, forms, and a few exposure patterns."
+    description = "Passive crawler checks transport, headers, cookies, TLS, tech stack, mixed content, and coverage."
     safe_by_default = True
 
     def __init__(self, config: AppConfig) -> None:
@@ -100,7 +153,7 @@ class PassiveScanner(Scanner):
 
     def mode_descriptions(self) -> dict[str, str]:
         return {
-            "quick": "Passive crawl of the target with built-in header, form, and content checks.",
+            "quick": "Passive crawl with header, transport, TLS, cookie, tech fingerprint, and content checks.",
         }
 
     def max_runtime_seconds(self, mode: str = "quick") -> int:
@@ -139,35 +192,67 @@ class PassiveScanner(Scanner):
         origin = (base_parts.scheme, base_parts.netloc)
 
         pages: list[PageRecord] = []
-        findings: list[FindingRecord] = []
-        seen_fingerprints: set[str] = set()
+        finding_groups: dict[str, _FindingGroup] = {}
+        scan_log: list[dict[str, Any]] = []
+        all_headers: dict[str, dict[str, str]] = {}
+        all_endpoints: list[str] = []
+
         to_visit: deque[str] = deque([normalized_base])
         visited: set[str] = set()
+        discovered: set[str] = {normalized_base}
 
+        # ── Phase 1: Transport checks ──────────────────────────────────────
         if base_parts.scheme != "https":
-            self._add_finding(
-                findings,
-                seen_fingerprints,
+            self._log_check(scan_log, "transport.insecure_http", "finding", 0)
+            self._group(
+                finding_groups,
                 FindingRecord(
                     rule_id="transport.insecure_http",
-                    title="Asset uses HTTP",
-                    severity="high",
+                    title="Asset uses cleartext HTTP",
+                    severity="critical",
                     url=normalized_base,
-                    description="The target is being assessed over cleartext HTTP, which exposes credentials and session data to interception.",
+                    description=(
+                        "The target is being assessed over cleartext HTTP. All data exchanged — "
+                        "including session tokens, form submissions, and authentication — is "
+                        "transmitted without encryption and is visible to any on-path observer."
+                    ),
                     evidence=normalized_base,
-                    recommendation="Serve the application over HTTPS and redirect all cleartext requests to the secure origin.",
+                    recommendation=(
+                        "Serve the application exclusively over HTTPS. Obtain a trusted TLS "
+                        "certificate and redirect all HTTP requests to the HTTPS origin."
+                    ),
                     scanner=self.scanner_id,
                     category="transport",
+                    confidence="high",
                 ),
+                normalized_base,
+                normalized_base,
             )
+        else:
+            # Check HTTP → HTTPS redirect
+            t0 = time.monotonic()
+            self._check_http_redirect(normalized_base, finding_groups, scan_log)
+            # Check TLS certificate
+            self._check_certificate(base_parts.hostname or "", finding_groups, scan_log)
 
+        # ── Phase 2: Crawl ──────────────────────────────────────────────────
         while to_visit and len(visited) < self.config.scan.max_pages:
             current_url = to_visit.popleft()
             if current_url in visited:
                 continue
             visited.add(current_url)
+            all_endpoints.append(current_url)
 
-            response = self._fetch(current_url)
+            t0 = time.monotonic()
+            try:
+                response = self._fetch(current_url)
+            except RuntimeError as exc:
+                elapsed = int((time.monotonic() - t0) * 1000)
+                self._log_check(scan_log, f"fetch:{current_url}", "error", elapsed, str(exc))
+                continue
+            elapsed = int((time.monotonic() - t0) * 1000)
+            self._log_check(scan_log, f"fetch:{current_url}", "ok", elapsed)
+
             pages.append(
                 PageRecord(
                     url=response["url"],
@@ -177,23 +262,60 @@ class PassiveScanner(Scanner):
                     headers=response["headers"],
                 )
             )
+            all_headers[str(response["url"])] = dict(response["headers"])
 
-            self._analyze_headers(response, findings, seen_fingerprints)
-            self._analyze_html(response, findings, seen_fingerprints)
+            t1 = time.monotonic()
+            self._analyze_headers(response, finding_groups, scan_log)
+            self._analyze_html(response, finding_groups, scan_log)
+            self._log_check(
+                scan_log, f"analyze:{current_url}", "ok",
+                int((time.monotonic() - t1) * 1000),
+            )
 
             for link in response["links"]:
-                candidate = self._normalize_url(urljoin(response["url"], link))
+                candidate = self._normalize_url(urljoin(str(response["url"]), link))
                 parsed = urlparse(candidate)
-                if (parsed.scheme, parsed.netloc) == origin and candidate not in visited:
+                if (
+                    (parsed.scheme, parsed.netloc) == origin
+                    and candidate not in visited
+                    and candidate not in discovered
+                ):
                     to_visit.append(candidate)
+                    discovered.add(candidate)
 
-        self._check_security_txt(normalized_base, findings, seen_fingerprints)
+        # ── Phase 3: Post-crawl checks ─────────────────────────────────────
+        t0 = time.monotonic()
+        self._check_security_txt(normalized_base, finding_groups, scan_log)
+        self._check_tech_fingerprinting(pages, all_headers, finding_groups, scan_log)
+
+        # ── Phase 4: Finalize findings ─────────────────────────────────────
+        findings = self._finalize_findings(finding_groups)
+
+        # ── Phase 5: Build artifacts ───────────────────────────────────────
+        skipped_count = len(discovered) - len(visited)
+        coverage_artifact = self._build_coverage_artifact(
+            normalized_base, pages, visited, discovered, all_endpoints
+        )
+        limitations_artifact = self._build_limitations_artifact()
+        scan_log_artifact = self._build_scan_log_artifact(scan_log)
+        raw_data_artifact = self._build_raw_data_artifact(all_headers, all_endpoints)
         summary = {
             "seed_url": normalized_base,
             "page_count": len(pages),
             "finding_count": len(findings),
+            "pages_discovered": len(discovered),
+            "pages_skipped": skipped_count,
             "urls": [page.url for page in pages],
         }
+        summary_artifact = ScanArtifact(
+            scanner=self.scanner_id,
+            artifact_type="summary",
+            label="passive-summary",
+            content_type="application/json",
+            body=json.dumps(summary, indent=2, sort_keys=True),
+            metadata=summary,
+        )
+
         return normalize_scan_result(
             ScanResult(
                 scanner=self.scanner_id,
@@ -201,23 +323,942 @@ class PassiveScanner(Scanner):
                 pages=pages,
                 findings=findings,
                 artifacts=[
-                    ScanArtifact(
-                        scanner=self.scanner_id,
-                        artifact_type="summary",
-                        label="passive-summary",
-                        content_type="application/json",
-                        body=json.dumps(summary, indent=2, sort_keys=True),
-                        metadata=summary,
-                    )
+                    summary_artifact,
+                    coverage_artifact,
+                    limitations_artifact,
+                    scan_log_artifact,
+                    raw_data_artifact,
                 ],
             ),
             scanner=self.scanner_id,
             mode=mode,
         )
 
-    def _fetch(self, url: str) -> dict[str, object]:
-        request = Request(url, headers={"User-Agent": self.config.scan.user_agent})
+    # ── Transport helpers ─────────────────────────────────────────────────
 
+    def _check_http_redirect(
+        self,
+        https_url: str,
+        finding_groups: dict[str, _FindingGroup],
+        scan_log: list[dict[str, Any]],
+    ) -> None:
+        parts = urlparse(https_url)
+        http_url = urlunparse(("http", parts.netloc, parts.path or "/", "", "", ""))
+        t0 = time.monotonic()
+        try:
+            req = Request(
+                http_url,
+                headers={"User-Agent": self.config.scan.user_agent},
+            )
+            with urlopen(req, timeout=6, context=None) as resp:  # type: ignore[arg-type]
+                final_url = resp.geturl()
+                redirected_to_https = final_url.startswith("https://")
+                elapsed = int((time.monotonic() - t0) * 1000)
+                if redirected_to_https:
+                    self._log_check(scan_log, "transport.http_redirect", "ok", elapsed)
+                else:
+                    self._log_check(scan_log, "transport.http_redirect", "finding", elapsed)
+                    self._group(
+                        finding_groups,
+                        FindingRecord(
+                            rule_id="transport.no_https_redirect",
+                            title="HTTP does not redirect to HTTPS",
+                            severity="high",
+                            url=http_url,
+                            description=(
+                                f"An HTTP request to {http_url} was served without redirecting "
+                                "to HTTPS. Users who navigate to the HTTP origin will receive "
+                                "an unencrypted response rather than being sent to the secure site."
+                            ),
+                            evidence=f"HTTP 200 at {final_url} (no upgrade redirect)",
+                            recommendation=(
+                                "Configure the server to return a permanent 301 redirect from "
+                                "http:// to https:// for all requests."
+                            ),
+                            scanner=self.scanner_id,
+                            category="transport",
+                            confidence="high",
+                        ),
+                        http_url,
+                        final_url,
+                    )
+        except HTTPError as exc:
+            elapsed = int((time.monotonic() - t0) * 1000)
+            if exc.code in {301, 302, 307, 308}:
+                location = exc.headers.get("Location", "")
+                if location.startswith("https://"):
+                    self._log_check(scan_log, "transport.http_redirect", "ok", elapsed)
+                    return
+            self._log_check(scan_log, "transport.http_redirect", "finding", elapsed)
+            self._group(
+                finding_groups,
+                FindingRecord(
+                    rule_id="transport.no_https_redirect",
+                    title="HTTP does not redirect to HTTPS",
+                    severity="high",
+                    url=http_url,
+                    description=(
+                        f"HTTP request to {http_url} did not result in a redirect to HTTPS "
+                        f"(received HTTP {exc.code})."
+                    ),
+                    evidence=f"HTTP {exc.code} — no upgrade",
+                    recommendation=(
+                        "Configure the server to issue a permanent 301 redirect from HTTP to HTTPS."
+                    ),
+                    scanner=self.scanner_id,
+                    category="transport",
+                    confidence="high",
+                ),
+                http_url,
+                f"HTTP {exc.code}",
+            )
+        except Exception as exc:
+            elapsed = int((time.monotonic() - t0) * 1000)
+            self._log_check(scan_log, "transport.http_redirect", "skip", elapsed, str(exc))
+
+    def _check_certificate(
+        self,
+        hostname: str,
+        finding_groups: dict[str, _FindingGroup],
+        scan_log: list[dict[str, Any]],
+    ) -> None:
+        if not hostname:
+            return
+        t0 = time.monotonic()
+        try:
+            ctx = ssl.create_default_context()
+            with socket.create_connection((hostname, 443), timeout=6) as sock:
+                with ctx.wrap_socket(sock, server_hostname=hostname) as ssock:
+                    cert = ssock.getpeercert()
+            elapsed = int((time.monotonic() - t0) * 1000)
+            if not cert:
+                self._log_check(scan_log, "tls.certificate", "finding", elapsed)
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id="tls.no_certificate",
+                        title="TLS certificate not presented",
+                        severity="critical",
+                        url=f"https://{hostname}",
+                        description="The server did not present a TLS certificate during the handshake.",
+                        evidence="No certificate returned",
+                        recommendation="Install a valid TLS certificate from a trusted CA.",
+                        scanner=self.scanner_id,
+                        category="tls",
+                        confidence="high",
+                    ),
+                    f"https://{hostname}",
+                    "no certificate",
+                )
+                return
+            # Check expiry
+            not_after_str = cert.get("notAfter", "")
+            not_before_str = cert.get("notBefore", "")
+            issuer_pairs = cert.get("issuer", ())
+            issuer = next(
+                (v for pairs in issuer_pairs for k, v in [pairs] if k == "organizationName"),
+                "",
+            )
+            subject_pairs = cert.get("subject", ())
+            cn = next(
+                (v for pairs in subject_pairs for k, v in [pairs] if k == "commonName"),
+                hostname,
+            )
+            not_after: datetime | None = None
+            if not_after_str:
+                try:
+                    not_after = datetime.strptime(not_after_str, "%b %d %H:%M:%S %Y %Z").replace(
+                        tzinfo=timezone.utc
+                    )
+                except ValueError:
+                    pass
+            days_remaining: int | None = None
+            if not_after:
+                now = datetime.now(timezone.utc)
+                days_remaining = (not_after - now).days
+                if days_remaining < 0:
+                    self._log_check(scan_log, "tls.certificate", "finding", elapsed)
+                    self._group(
+                        finding_groups,
+                        FindingRecord(
+                            rule_id="tls.certificate_expired",
+                            title="TLS certificate has expired",
+                            severity="critical",
+                            url=f"https://{hostname}",
+                            description=(
+                                f"The TLS certificate for {cn} expired {abs(days_remaining)} days ago "
+                                f"({not_after_str}). Browsers will display security warnings and may "
+                                "refuse to connect."
+                            ),
+                            evidence=f"notAfter: {not_after_str} · issuer: {issuer or 'unknown'}",
+                            recommendation="Renew the TLS certificate immediately.",
+                            scanner=self.scanner_id,
+                            category="tls",
+                            confidence="high",
+                            metadata={"days_remaining": days_remaining, "not_after": not_after_str},
+                        ),
+                        f"https://{hostname}",
+                        f"Expired {not_after_str}",
+                    )
+                elif days_remaining <= CERT_EXPIRY_WARNING_DAYS:
+                    self._log_check(scan_log, "tls.certificate", "finding", elapsed)
+                    self._group(
+                        finding_groups,
+                        FindingRecord(
+                            rule_id="tls.certificate_expiring_soon",
+                            title="TLS certificate expiring soon",
+                            severity="medium",
+                            url=f"https://{hostname}",
+                            description=(
+                                f"The TLS certificate for {cn} expires in {days_remaining} days "
+                                f"({not_after_str}). Failure to renew before expiry will cause "
+                                "browser trust errors."
+                            ),
+                            evidence=f"notAfter: {not_after_str} · {days_remaining} days remaining · issuer: {issuer or 'unknown'}",
+                            recommendation=f"Renew the TLS certificate before {not_after_str}.",
+                            scanner=self.scanner_id,
+                            category="tls",
+                            confidence="high",
+                            metadata={"days_remaining": days_remaining, "not_after": not_after_str},
+                        ),
+                        f"https://{hostname}",
+                        f"{days_remaining} days remaining",
+                    )
+                else:
+                    self._log_check(scan_log, "tls.certificate", "ok", elapsed)
+            else:
+                self._log_check(scan_log, "tls.certificate", "ok", elapsed)
+        except ssl.SSLCertVerificationError as exc:
+            elapsed = int((time.monotonic() - t0) * 1000)
+            self._log_check(scan_log, "tls.certificate", "finding", elapsed, str(exc))
+            self._group(
+                finding_groups,
+                FindingRecord(
+                    rule_id="tls.certificate_invalid",
+                    title="TLS certificate verification failed",
+                    severity="critical",
+                    url=f"https://{hostname}",
+                    description=(
+                        "The TLS certificate presented by the server could not be verified. "
+                        "This may indicate a self-signed certificate, expired certificate, "
+                        "or name mismatch."
+                    ),
+                    evidence=str(exc),
+                    recommendation="Replace with a certificate from a publicly trusted CA.",
+                    scanner=self.scanner_id,
+                    category="tls",
+                    confidence="high",
+                ),
+                f"https://{hostname}",
+                str(exc),
+            )
+        except Exception as exc:
+            elapsed = int((time.monotonic() - t0) * 1000)
+            self._log_check(scan_log, "tls.certificate", "skip", elapsed, str(exc))
+
+    # ── Header analysis ───────────────────────────────────────────────────
+
+    def _analyze_headers(
+        self,
+        response: dict[str, Any],
+        finding_groups: dict[str, _FindingGroup],
+        scan_log: list[dict[str, Any]],
+    ) -> None:
+        url = str(response["url"])
+        headers = {key.lower(): str(value) for key, value in dict(response["headers"]).items()}
+        is_https = urlparse(url).scheme == "https"
+
+        # HSTS — upgraded to high since it guards against downgrade attacks
+        if is_https and "strict-transport-security" not in headers:
+            self._group(
+                finding_groups,
+                FindingRecord(
+                    rule_id="header.missing_hsts",
+                    title="Missing HTTP Strict Transport Security (HSTS)",
+                    severity="high",
+                    url=url,
+                    description=(
+                        "HTTPS responses should include a Strict-Transport-Security header. "
+                        "Without it, browsers cannot be instructed to refuse future HTTP "
+                        "connections, leaving users vulnerable to SSL-stripping attacks."
+                    ),
+                    evidence="Strict-Transport-Security header absent",
+                    recommendation=(
+                        "Add Strict-Transport-Security: max-age=31536000; includeSubDomains "
+                        "once all subdomains are served over HTTPS."
+                    ),
+                    scanner=self.scanner_id,
+                    category="headers",
+                    confidence="high",
+                ),
+                url,
+                "header absent",
+            )
+
+        missing_headers = [
+            (
+                "content-security-policy",
+                "header.missing_csp",
+                "Missing Content-Security-Policy",
+                "high",
+                "high",
+                "Define a Content-Security-Policy restricting script, style, frame, and connect sources.",
+                "header absent",
+            ),
+            (
+                "x-frame-options",
+                "header.missing_xfo",
+                "Missing X-Frame-Options",
+                "medium",
+                "medium",
+                "Return X-Frame-Options: DENY or SAMEORIGIN, or use CSP frame-ancestors instead.",
+                "header absent",
+            ),
+            (
+                "x-content-type-options",
+                "header.missing_xcto",
+                "Missing X-Content-Type-Options",
+                "medium",
+                "medium",
+                "Return X-Content-Type-Options: nosniff for all responses serving executable content types.",
+                "header absent",
+            ),
+            (
+                "referrer-policy",
+                "header.missing_referrer_policy",
+                "Missing Referrer-Policy",
+                "low",
+                "medium",
+                "Set Referrer-Policy: strict-origin-when-cross-origin to reduce cross-site disclosure.",
+                "header absent",
+            ),
+        ]
+        for header_name, rule_id, title, severity, confidence, recommendation, evidence in missing_headers:
+            if header_name not in headers:
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id=rule_id,
+                        title=title,
+                        severity=severity,
+                        url=url,
+                        description=f"{title} on responses from this origin.",
+                        evidence=evidence,
+                        recommendation=recommendation,
+                        scanner=self.scanner_id,
+                        category="headers",
+                        confidence=confidence,
+                    ),
+                    url,
+                    evidence,
+                )
+
+        # Server / stack disclosure
+        if "server" in headers:
+            server_val = headers["server"]
+            self._group(
+                finding_groups,
+                FindingRecord(
+                    rule_id="info.server_banner",
+                    title="Server header discloses platform",
+                    severity="info",
+                    url=url,
+                    description=(
+                        "The Server response header reveals the web server software and "
+                        "potentially its version. Attackers use this to identify CVEs "
+                        "that may apply to the target."
+                    ),
+                    evidence=server_val,
+                    recommendation="Suppress or generalize the Server header in your web server configuration.",
+                    scanner=self.scanner_id,
+                    category="fingerprinting",
+                    confidence="high",
+                ),
+                url,
+                server_val,
+            )
+
+        if "x-powered-by" in headers:
+            self._group(
+                finding_groups,
+                FindingRecord(
+                    rule_id="info.powered_by_banner",
+                    title="X-Powered-By header discloses technology stack",
+                    severity="info",
+                    url=url,
+                    description=(
+                        "The X-Powered-By header leaks backend framework details. "
+                        "This header is not needed by clients and adds unnecessary attack surface."
+                    ),
+                    evidence=headers["x-powered-by"],
+                    recommendation="Remove the X-Powered-By header from all responses.",
+                    scanner=self.scanner_id,
+                    category="fingerprinting",
+                    confidence="high",
+                ),
+                url,
+                headers["x-powered-by"],
+            )
+
+        # Cookie security
+        raw_set_cookie = headers.get("set-cookie", "")
+        for cookie_line in raw_set_cookie.splitlines():
+            normalized_cookie = cookie_line.lower()
+            cookie_name = cookie_line.split("=", 1)[0].strip()
+            if not cookie_name:
+                continue
+
+            if is_https and "secure" not in normalized_cookie:
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id="cookie.missing_secure",
+                        title="Cookie missing Secure flag",
+                        severity="medium",
+                        url=url,
+                        description=(
+                            "Cookies set without the Secure flag may be transmitted over "
+                            "cleartext HTTP. Even on HTTPS pages, future requests to HTTP "
+                            "endpoints could expose the cookie."
+                        ),
+                        evidence=cookie_name,
+                        recommendation="Set the Secure attribute on all cookies that should only travel over HTTPS.",
+                        scanner=self.scanner_id,
+                        category="cookies",
+                        confidence="high",
+                    ),
+                    url,
+                    cookie_name,
+                )
+            if "httponly" not in normalized_cookie:
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id="cookie.missing_httponly",
+                        title="Cookie missing HttpOnly flag",
+                        severity="medium",
+                        url=url,
+                        description=(
+                            "Cookies without the HttpOnly flag are accessible to JavaScript. "
+                            "An XSS vulnerability could allow an attacker to steal these cookies."
+                        ),
+                        evidence=cookie_name,
+                        recommendation="Set the HttpOnly flag on session and authentication cookies.",
+                        scanner=self.scanner_id,
+                        category="cookies",
+                        confidence="high",
+                    ),
+                    url,
+                    cookie_name,
+                )
+            if "samesite" not in normalized_cookie:
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id="cookie.missing_samesite",
+                        title="Cookie missing SameSite attribute",
+                        severity="low",
+                        url=url,
+                        description=(
+                            "Cookies without a SameSite attribute may be sent with "
+                            "cross-site requests, increasing CSRF exposure."
+                        ),
+                        evidence=cookie_name,
+                        recommendation="Set SameSite=Lax or SameSite=Strict for cookies that do not require third-party use.",
+                        scanner=self.scanner_id,
+                        category="cookies",
+                        confidence="medium",
+                    ),
+                    url,
+                    cookie_name,
+                )
+
+    # ── HTML analysis ─────────────────────────────────────────────────────
+
+    def _analyze_html(
+        self,
+        response: dict[str, Any],
+        finding_groups: dict[str, _FindingGroup],
+        scan_log: list[dict[str, Any]],
+    ) -> None:
+        url = str(response["url"])
+        body = str(response["body"])
+        title = str(response["title"])
+        forms = list(response["forms"])
+        scripts: set[str] = {str(item) for item in response.get("scripts", set())}
+        passive_resources: set[str] = {str(item) for item in response.get("passive_resources", set())}
+
+        if title.lower().startswith("index of /"):
+            self._group(
+                finding_groups,
+                FindingRecord(
+                    rule_id="content.directory_listing",
+                    title="Directory listing exposed",
+                    severity="medium",
+                    url=url,
+                    description=(
+                        "A page title beginning with 'Index of /' is a common signature of "
+                        "web server directory indexing. Exposed directory listings reveal the "
+                        "file structure and can expose sensitive files."
+                    ),
+                    evidence=title,
+                    recommendation="Disable directory auto-indexing in the web server configuration.",
+                    scanner=self.scanner_id,
+                    category="content-exposure",
+                    confidence="high",
+                ),
+                url,
+                title,
+            )
+
+        is_https = urlparse(url).scheme == "https"
+        if is_https:
+            # Active mixed content — scripts and iframes served over HTTP (high risk)
+            active_insecure = [s for s in scripts if s.strip().startswith("http://")]
+            if active_insecure:
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id="content.mixed_content_active",
+                        title="Active mixed content — script loaded over HTTP",
+                        severity="high",
+                        url=url,
+                        description=(
+                            "This HTTPS page loads scripts over cleartext HTTP. An on-path "
+                            "attacker can intercept and modify these scripts, compromising the "
+                            "entire page — this is the most severe form of mixed content."
+                        ),
+                        evidence=", ".join(sorted(active_insecure)[:5]),
+                        recommendation="Serve all scripts and active resources over HTTPS.",
+                        scanner=self.scanner_id,
+                        category="content-exposure",
+                        confidence="high",
+                    ),
+                    url,
+                    ", ".join(sorted(active_insecure)[:3]),
+                )
+
+            # Passive mixed content — images, stylesheets (medium risk)
+            passive_insecure = [r for r in passive_resources if r.strip().startswith("http://")]
+            if passive_insecure:
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id="content.mixed_content_passive",
+                        title="Passive mixed content — resource loaded over HTTP",
+                        severity="medium",
+                        url=url,
+                        description=(
+                            "This HTTPS page loads passive resources (images, stylesheets, or "
+                            "media) over cleartext HTTP. While less severe than active mixed "
+                            "content, these resources can still be modified by an on-path attacker."
+                        ),
+                        evidence=", ".join(sorted(passive_insecure)[:5]),
+                        recommendation="Serve all page resources over HTTPS.",
+                        scanner=self.scanner_id,
+                        category="content-exposure",
+                        confidence="medium",
+                    ),
+                    url,
+                    ", ".join(sorted(passive_insecure)[:3]),
+                )
+
+        # Form analysis
+        for form in forms:
+            action = str(form["action"] or "")
+            method = str(form["method"] or "get").lower()
+            has_password = bool(form["has_password"])
+            if not has_password:
+                continue
+
+            resolved_action = self._normalize_url(urljoin(url, action)) if action else url
+            if urlparse(url).scheme != "https" or urlparse(resolved_action).scheme != "https":
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id="form.password_over_http",
+                        title="Password form delivered or submitted over HTTP",
+                        severity="high",
+                        url=url,
+                        description=(
+                            "A form containing a password field is either delivered over HTTP "
+                            "or submits credentials to an HTTP endpoint."
+                        ),
+                        evidence=resolved_action,
+                        recommendation="Serve login forms over HTTPS and ensure action targets also use HTTPS.",
+                        scanner=self.scanner_id,
+                        category="forms",
+                        confidence="high",
+                    ),
+                    url,
+                    resolved_action,
+                )
+
+            if method == "get":
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id="form.password_get_method",
+                        title="Password form uses GET method",
+                        severity="high",
+                        url=url,
+                        description=(
+                            "Submitting credentials via GET appends them to the URL, "
+                            "exposing passwords in server logs, browser history, and referrer headers."
+                        ),
+                        evidence=resolved_action,
+                        recommendation="Change password-bearing forms to use POST.",
+                        scanner=self.scanner_id,
+                        category="forms",
+                        confidence="high",
+                    ),
+                    url,
+                    resolved_action,
+                )
+
+        # Inline HTTP refs
+        if re.search(r'(?:src|href|action|url)\s*[=:]\s*["\']http://', body, re.IGNORECASE):
+            if is_https:
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id="content.http_reference",
+                        title="Cleartext HTTP reference in page source",
+                        severity="low",
+                        url=url,
+                        description=(
+                            "The page source contains inline HTTP references in src, href, "
+                            "or action attributes. These may load insecure resources or "
+                            "reveal HTTP-only endpoints."
+                        ),
+                        evidence="Literal http:// in src/href/action attribute",
+                        recommendation="Replace all cleartext HTTP references with HTTPS equivalents.",
+                        scanner=self.scanner_id,
+                        category="content-exposure",
+                        confidence="medium",
+                    ),
+                    url,
+                    "inline http:// attribute reference",
+                )
+
+    # ── security.txt ─────────────────────────────────────────────────────
+
+    def _check_security_txt(
+        self,
+        base_url: str,
+        finding_groups: dict[str, _FindingGroup],
+        scan_log: list[dict[str, Any]],
+    ) -> None:
+        base_parts = urlparse(base_url)
+        target = urlunparse((base_parts.scheme, base_parts.netloc, "/.well-known/security.txt", "", "", ""))
+        t0 = time.monotonic()
+        try:
+            response = self._fetch(target)
+            elapsed = int((time.monotonic() - t0) * 1000)
+            if int(response["status_code"] or 0) >= 400:
+                self._log_check(scan_log, "metadata.security_txt", "finding", elapsed)
+                self._group(
+                    finding_groups,
+                    FindingRecord(
+                        rule_id="metadata.missing_security_txt",
+                        title="security.txt not found",
+                        severity="low",
+                        url=target,
+                        description=(
+                            "The /.well-known/security.txt endpoint is not present. "
+                            "This file signals responsible-disclosure preferences and contact channels."
+                        ),
+                        evidence=f"HTTP {response['status_code']}",
+                        recommendation="Publish /.well-known/security.txt with a contact address and policy URL.",
+                        scanner=self.scanner_id,
+                        category="metadata",
+                        confidence="high",
+                    ),
+                    target,
+                    f"HTTP {response['status_code']}",
+                )
+            else:
+                self._log_check(scan_log, "metadata.security_txt", "ok", elapsed)
+        except RuntimeError as exc:
+            elapsed = int((time.monotonic() - t0) * 1000)
+            self._log_check(scan_log, "metadata.security_txt", "skip", elapsed, str(exc))
+
+    # ── Tech fingerprinting ───────────────────────────────────────────────
+
+    def _check_tech_fingerprinting(
+        self,
+        pages: list[PageRecord],
+        all_headers: dict[str, dict[str, str]],
+        finding_groups: dict[str, _FindingGroup],
+        scan_log: list[dict[str, Any]],
+    ) -> None:
+        if not pages:
+            return
+        t0 = time.monotonic()
+
+        detected: dict[str, list[str]] = {}
+
+        # Aggregate headers from all pages
+        flat_headers: dict[str, str] = {}
+        for page_headers in all_headers.values():
+            for k, v in page_headers.items():
+                flat_headers.setdefault(k.lower(), v)
+
+        # Hosting / CDN from headers
+        if "cf-ray" in flat_headers or flat_headers.get("server", "").lower() == "cloudflare":
+            detected.setdefault("Cloudflare", []).append("CF-Ray header or Server: cloudflare")
+        if any("cloudfront" in str(v).lower() for k, v in flat_headers.items() if "via" in k or "x-amz-cf" in k):
+            detected.setdefault("AWS CloudFront", []).append("Via/x-amz-cf-id header")
+        if any(k.startswith("x-vercel") for k in flat_headers):
+            detected.setdefault("Vercel", []).append("x-vercel-* header")
+        if any(k.startswith("x-netlify") for k in flat_headers) or flat_headers.get("server", "").lower() == "netlify":
+            detected.setdefault("Netlify", []).append("x-netlify-* / Server: Netlify header")
+        if any(k.startswith("x-fastly") for k in flat_headers):
+            detected.setdefault("Fastly", []).append("x-fastly-* header")
+        if any("akamai" in str(v).lower() for v in flat_headers.values()):
+            detected.setdefault("Akamai", []).append("Akamai reference in headers")
+        if "fly-request-id" in flat_headers:
+            detected.setdefault("Fly.io", []).append("fly-request-id header")
+
+        # Server software
+        server_val = flat_headers.get("server", "")
+        for sname in ("nginx", "apache", "IIS", "Caddy", "LiteSpeed", "gunicorn", "waitress"):
+            if sname.lower() in server_val.lower():
+                detected.setdefault(sname, []).append(f"Server: {server_val}")
+
+        # X-Powered-By tech
+        powered_by = flat_headers.get("x-powered-by", "")
+        for tech in ("PHP", "Express", "Next.js", "ASP.NET", "Rails"):
+            if tech.lower() in powered_by.lower():
+                detected.setdefault(tech, []).append(f"X-Powered-By: {powered_by}")
+
+        # Report each detected technology as an info finding
+        for tech_name, clues in detected.items():
+            self._group(
+                finding_groups,
+                FindingRecord(
+                    rule_id=f"info.tech_{tech_name.lower().replace(' ', '_').replace('.', '_')}",
+                    title=f"Technology identified: {tech_name}",
+                    severity="info",
+                    url=pages[0].url,
+                    description=(
+                        f"The scan identified {tech_name} in use based on observable signals. "
+                        "This is informational and does not indicate a vulnerability, but "
+                        "helps scope the attack surface."
+                    ),
+                    evidence="; ".join(clues[:3]),
+                    recommendation="Keep all identified platforms and dependencies patched and up to date.",
+                    scanner=self.scanner_id,
+                    category="fingerprinting",
+                    confidence="medium",
+                ),
+                pages[0].url,
+                "; ".join(clues[:2]),
+            )
+
+        elapsed = int((time.monotonic() - t0) * 1000)
+        self._log_check(scan_log, "fingerprinting", "ok", elapsed)
+
+    # ── Finding group helpers ─────────────────────────────────────────────
+
+    def _group(
+        self,
+        groups: dict[str, _FindingGroup],
+        finding: FindingRecord,
+        url: str,
+        evidence: str,
+    ) -> None:
+        if not finding.confidence:
+            finding.confidence = "high" if finding.severity in {"critical", "high"} else "medium"
+        if not finding.remediation:
+            finding.remediation = finding.recommendation
+
+        rule_id = finding.rule_id
+        if rule_id in groups:
+            groups[rule_id].absorb(url, evidence)
+        else:
+            fingerprint = finding_fingerprint(
+                scanner=finding.scanner or self.scanner_id,
+                rule_id=rule_id,
+                url=url,
+                title=finding.title,
+                category=finding.category,
+                metadata=finding.metadata,
+            )
+            finding.fingerprint = fingerprint
+            groups[rule_id] = _FindingGroup(
+                finding=finding,
+                urls=[url],
+                evidence_parts=[evidence] if evidence else [],
+                evidence_set={evidence} if evidence else set(),
+            )
+
+    def _finalize_findings(self, groups: dict[str, _FindingGroup]) -> list[FindingRecord]:
+        results: list[FindingRecord] = []
+        for _rule_id, entry in groups.items():
+            f = entry.finding
+            count = len(entry.urls)
+            urls = entry.urls
+            parts = entry.evidence_parts
+
+            if count > 1:
+                evidence = (
+                    ", ".join(parts[:3])
+                    + (f" … (+{len(parts) - 3} more)" if len(parts) > 3 else "")
+                ) if parts else ""
+                description = f"{f.description} (observed across {count} pages)"
+            else:
+                evidence = parts[0] if parts else ""
+                description = f.description
+
+            results.append(
+                FindingRecord(
+                    rule_id=f.rule_id,
+                    title=f.title,
+                    severity=f.severity,
+                    url=urls[0],
+                    description=description,
+                    evidence=evidence,
+                    recommendation=f.recommendation,
+                    source=f.source,
+                    status=f.status,
+                    scanner=f.scanner,
+                    category=f.category,
+                    metadata={
+                        **f.metadata,
+                        "page_count_affected": count,
+                        "pages_affected": urls[:10],
+                    },
+                    confidence=f.confidence,
+                    fingerprint=f.fingerprint,
+                    remediation=f.remediation,
+                )
+            )
+        return results
+
+    # ── Artifact builders ─────────────────────────────────────────────────
+
+    def _build_coverage_artifact(
+        self,
+        seed_url: str,
+        pages: list[PageRecord],
+        visited: set[str],
+        discovered: set[str],
+        endpoints: list[str],
+    ) -> ScanArtifact:
+        total_discovered = len(discovered)
+        total_visited = len(visited)
+        skipped = max(0, total_discovered - total_visited)
+        coverage_pct = round(100 * total_visited / total_discovered) if total_discovered else 100
+        data: dict[str, Any] = {
+            "seed_url": seed_url,
+            "pages_scanned": total_visited,
+            "pages_discovered": total_discovered,
+            "pages_skipped": skipped,
+            "coverage_percent": coverage_pct,
+            "endpoints_found": len(endpoints),
+            "scan_depth": self.config.scan.max_pages,
+            "endpoints": endpoints[:50],
+        }
+        return ScanArtifact(
+            scanner=self.scanner_id,
+            artifact_type="coverage",
+            label="scan-coverage",
+            content_type="application/json",
+            body=json.dumps(data, indent=2, sort_keys=True),
+            metadata=data,
+        )
+
+    def _build_limitations_artifact(self) -> ScanArtifact:
+        limitations = [
+            "No authentication or session-based testing — only publicly accessible pages are scanned.",
+            "No form submission — forms are detected and analysed structurally, but never submitted.",
+            "No brute-force or credential stuffing — no login attempts are made.",
+            "No active exploitation — findings are based on observed headers, structure, and content only.",
+            "No JavaScript execution — client-side rendering is not evaluated (static HTML only).",
+            "No port scanning — only the standard HTTP/HTTPS ports are probed.",
+            "No DNS analysis — domain records, MX, or SPF are not evaluated.",
+            "No WAF bypass testing — requests are standard HTTP GET requests from a single IP.",
+            "Crawl depth is capped — pages beyond the configured depth limit are not visited.",
+        ]
+        body_lines = ["SCAN LIMITATIONS", "=" * 40, ""]
+        body_lines += [f"• {item}" for item in limitations]
+        body_lines += [
+            "",
+            "These limitations are intentional. This scanner is designed for safe,",
+            "non-destructive passive assessment of authorized targets only.",
+        ]
+        data = {"limitations": limitations}
+        return ScanArtifact(
+            scanner=self.scanner_id,
+            artifact_type="limitations",
+            label="scan-limitations",
+            content_type="text/plain",
+            body="\n".join(body_lines),
+            metadata=data,
+        )
+
+    def _build_scan_log_artifact(self, scan_log: list[dict[str, Any]]) -> ScanArtifact:
+        total_checks = len(scan_log)
+        passed = sum(1 for e in scan_log if e["status"] == "ok")
+        findings = sum(1 for e in scan_log if e["status"] == "finding")
+        errors = sum(1 for e in scan_log if e["status"] == "error")
+        skipped = sum(1 for e in scan_log if e["status"] == "skip")
+        total_ms = sum(e.get("duration_ms", 0) for e in scan_log)
+        data: dict[str, Any] = {
+            "total_checks": total_checks,
+            "passed": passed,
+            "findings": findings,
+            "errors": errors,
+            "skipped": skipped,
+            "total_duration_ms": total_ms,
+            "entries": scan_log,
+        }
+        lines = [f"SCAN LOG — {total_checks} checks · {total_ms}ms total", ""]
+        for entry in scan_log:
+            status = entry["status"].upper().ljust(8)
+            duration = f"{entry.get('duration_ms', 0)}ms".rjust(6)
+            note = f"  # {entry['note']}" if entry.get("note") else ""
+            lines.append(f"[{status}] {duration}  {entry['check']}{note}")
+        return ScanArtifact(
+            scanner=self.scanner_id,
+            artifact_type="scan-log",
+            label="scan-log",
+            content_type="text/plain",
+            body="\n".join(lines),
+            metadata=data,
+        )
+
+    def _build_raw_data_artifact(
+        self,
+        all_headers: dict[str, dict[str, str]],
+        endpoints: list[str],
+    ) -> ScanArtifact:
+        data: dict[str, Any] = {
+            "endpoints": endpoints,
+            "headers_by_page": all_headers,
+        }
+        body_parts = ["RAW SCAN DATA", "=" * 40, "", "ENDPOINTS", "-" * 20]
+        for ep in endpoints:
+            body_parts.append(f"  {ep}")
+        body_parts += ["", "RESPONSE HEADERS BY PAGE", "-" * 20]
+        for url, headers in all_headers.items():
+            body_parts.append(f"\n[{url}]")
+            for k, v in sorted(headers.items()):
+                body_parts.append(f"  {k}: {v}")
+        return ScanArtifact(
+            scanner=self.scanner_id,
+            artifact_type="raw-data",
+            label="raw-headers-and-endpoints",
+            content_type="text/plain",
+            body="\n".join(body_parts),
+            metadata=data,
+        )
+
+    # ── Fetch helper ──────────────────────────────────────────────────────
+
+    def _fetch(self, url: str) -> dict[str, Any]:
+        request = Request(url, headers={"User-Agent": self.config.scan.user_agent})
         try:
             with urlopen(
                 request,
@@ -242,368 +1283,62 @@ class PassiveScanner(Scanner):
                     "headers": headers,
                     "body": body,
                     "links": parser.links,
-                    "resources": parser.resources,
+                    "scripts": parser.scripts,
+                    "passive_resources": parser.passive_resources,
+                    "resources": parser.all_resources,
                     "forms": parser.forms,
                     "title": parser.title,
+                    "generator": parser.generator,
+                    "framework_hints": parser.framework_hints,
                 }
         except HTTPError as exc:
             body = exc.read(MAX_READ_BYTES).decode("utf-8", errors="replace")
             return {
-                "url": self._normalize_url(exc.geturl()),
+                "url": self._normalize_url(exc.geturl() or url),
                 "status_code": exc.code,
                 "content_type": exc.headers.get_content_type(),
                 "headers": {key: value for key, value in exc.headers.items()},
                 "body": body,
                 "links": set(),
+                "scripts": set(),
+                "passive_resources": set(),
                 "resources": set(),
                 "forms": [],
                 "title": "",
+                "generator": "",
+                "framework_hints": [],
             }
         except URLError as exc:
             raise RuntimeError(f"Unable to fetch {url}: {exc.reason}") from exc
 
-    def _analyze_headers(
-        self,
-        response: dict[str, object],
-        findings: list[FindingRecord],
-        seen: set[str],
-    ) -> None:
-        url = str(response["url"])
-        headers = {key.lower(): value for key, value in dict(response["headers"]).items()}
-        is_https = urlparse(url).scheme == "https"
-
-        if is_https and "strict-transport-security" not in headers:
-            self._add_finding(
-                findings,
-                seen,
-                FindingRecord(
-                    rule_id="header.missing_hsts",
-                    title="Missing HSTS header",
-                    severity="medium",
-                    url=url,
-                    description="HTTPS responses should advertise HTTP Strict Transport Security to reduce downgrade and cookie-stripping risk.",
-                    evidence="Strict-Transport-Security header was not present.",
-                    recommendation="Add a Strict-Transport-Security header with a long max-age and includeSubDomains once the site is fully HTTPS.",
-                    scanner=self.scanner_id,
-                    category="headers",
-                ),
-            )
-
-        missing_headers = [
-            (
-                "content-security-policy",
-                "header.missing_csp",
-                "Missing Content-Security-Policy",
-                "medium",
-                "Define a Content-Security-Policy that restricts script, style, frame, and connect sources.",
-            ),
-            (
-                "x-frame-options",
-                "header.missing_xfo",
-                "Missing X-Frame-Options",
-                "low",
-                "Return X-Frame-Options or use a CSP frame-ancestors directive to defend against clickjacking.",
-            ),
-            (
-                "x-content-type-options",
-                "header.missing_xcto",
-                "Missing X-Content-Type-Options",
-                "low",
-                "Return X-Content-Type-Options: nosniff for responses that contain executable content types.",
-            ),
-            (
-                "referrer-policy",
-                "header.missing_referrer_policy",
-                "Missing Referrer-Policy",
-                "low",
-                "Set a Referrer-Policy such as strict-origin-when-cross-origin to reduce cross-site disclosure.",
-            ),
-        ]
-        for header_name, rule_id, title, severity, recommendation in missing_headers:
-            if header_name not in headers:
-                self._add_finding(
-                    findings,
-                    seen,
-                    FindingRecord(
-                        rule_id=rule_id,
-                        title=title,
-                        severity=severity,
-                        url=url,
-                        description=f"{title} was identified on a crawled response.",
-                        evidence=f"{header_name} header was not present.",
-                        recommendation=recommendation,
-                        scanner=self.scanner_id,
-                        category="headers",
-                    ),
-                )
-
-        if "server" in headers:
-            self._add_finding(
-                findings,
-                seen,
-                FindingRecord(
-                    rule_id="info.server_banner",
-                    title="Server banner disclosed",
-                    severity="info",
-                    url=url,
-                    description="Server version banners can help attackers fingerprint the platform and narrow exploit choices.",
-                    evidence=headers["server"],
-                    recommendation="Suppress or generalize the Server header where practical.",
-                    scanner=self.scanner_id,
-                    category="fingerprinting",
-                ),
-            )
-
-        if "x-powered-by" in headers:
-            self._add_finding(
-                findings,
-                seen,
-                FindingRecord(
-                    rule_id="info.powered_by_banner",
-                    title="Technology stack banner disclosed",
-                    severity="info",
-                    url=url,
-                    description="The X-Powered-By header leaks implementation details that are rarely needed by clients.",
-                    evidence=headers["x-powered-by"],
-                    recommendation="Remove the X-Powered-By header or replace it with a neutral value.",
-                    scanner=self.scanner_id,
-                    category="fingerprinting",
-                ),
-            )
-
-        raw_set_cookie = headers.get("set-cookie", "")
-        for cookie_line in raw_set_cookie.splitlines():
-            normalized = cookie_line.lower()
-            cookie_name = cookie_line.split("=", 1)[0].strip()
-            if is_https and "secure" not in normalized:
-                self._add_finding(
-                    findings,
-                    seen,
-                    FindingRecord(
-                        rule_id="cookie.missing_secure",
-                        title="Cookie missing Secure flag",
-                        severity="medium",
-                        url=url,
-                        description="Cookies sent over HTTPS should use the Secure flag to prevent accidental cleartext transmission.",
-                        evidence=cookie_name,
-                        recommendation="Set the Secure attribute on sensitive cookies and avoid issuing them over HTTP.",
-                        scanner=self.scanner_id,
-                        category="cookies",
-                    ),
-                )
-            if "httponly" not in normalized:
-                self._add_finding(
-                    findings,
-                    seen,
-                    FindingRecord(
-                        rule_id="cookie.missing_httponly",
-                        title="Cookie missing HttpOnly flag",
-                        severity="medium",
-                        url=url,
-                        description="HttpOnly reduces the risk of session theft via client-side script access.",
-                        evidence=cookie_name,
-                        recommendation="Set the HttpOnly flag on session and authentication cookies.",
-                        scanner=self.scanner_id,
-                        category="cookies",
-                    ),
-                )
-            if "samesite" not in normalized:
-                self._add_finding(
-                    findings,
-                    seen,
-                    FindingRecord(
-                        rule_id="cookie.missing_samesite",
-                        title="Cookie missing SameSite attribute",
-                        severity="low",
-                        url=url,
-                        description="SameSite helps constrain cookies during cross-site requests and can reduce CSRF exposure.",
-                        evidence=cookie_name,
-                        recommendation="Set SameSite=Lax or SameSite=Strict for cookies that do not require third-party use.",
-                        scanner=self.scanner_id,
-                        category="cookies",
-                    ),
-                )
-
-    def _analyze_html(
-        self,
-        response: dict[str, object],
-        findings: list[FindingRecord],
-        seen: set[str],
-    ) -> None:
-        url = str(response["url"])
-        body = str(response["body"])
-        title = str(response["title"])
-        forms = list(response["forms"])
-        resources = {str(item) for item in response["resources"]}
-
-        if title.lower().startswith("index of /"):
-            self._add_finding(
-                findings,
-                seen,
-                FindingRecord(
-                    rule_id="content.directory_listing",
-                    title="Potential directory listing",
-                    severity="medium",
-                    url=url,
-                    description="A page title that begins with 'Index of /' is a common directory listing signature.",
-                    evidence=title,
-                    recommendation="Disable auto-indexing and provide an explicit application response for directory paths.",
-                    scanner=self.scanner_id,
-                    category="content-exposure",
-                ),
-            )
-
-        if urlparse(url).scheme == "https":
-            insecure_references = [
-                resource for resource in resources if resource.strip().startswith("http://")
-            ]
-            if insecure_references:
-                self._add_finding(
-                    findings,
-                    seen,
-                    FindingRecord(
-                        rule_id="content.mixed_content",
-                        title="Mixed content reference detected",
-                        severity="medium",
-                        url=url,
-                        description="The HTML references insecure HTTP resources while the page itself is served over HTTPS.",
-                        evidence=", ".join(sorted(insecure_references)[:5]),
-                        recommendation="Serve referenced assets over HTTPS or remove them from the page.",
-                        scanner=self.scanner_id,
-                        category="content-exposure",
-                    ),
-                )
-
-        for form in forms:
-            action = str(form["action"] or "")
-            method = str(form["method"] or "get").lower()
-            has_password = bool(form["has_password"])
-            if not has_password:
-                continue
-
-            resolved_action = self._normalize_url(urljoin(url, action)) if action else url
-            if urlparse(url).scheme != "https" or urlparse(resolved_action).scheme != "https":
-                self._add_finding(
-                    findings,
-                    seen,
-                    FindingRecord(
-                        rule_id="form.password_over_http",
-                        title="Password form submits over HTTP",
-                        severity="high",
-                        url=url,
-                        description="A form containing a password field appears to be delivered or submitted over HTTP.",
-                        evidence=resolved_action,
-                        recommendation="Serve login forms over HTTPS and ensure their action targets also use HTTPS.",
-                        scanner=self.scanner_id,
-                        category="forms",
-                    ),
-                )
-
-            if method == "get":
-                self._add_finding(
-                    findings,
-                    seen,
-                    FindingRecord(
-                        rule_id="form.password_get_method",
-                        title="Password form uses GET",
-                        severity="high",
-                        url=url,
-                        description="Submitting passwords with GET can expose credentials in logs, browser history, and intermediary devices.",
-                        evidence=resolved_action,
-                        recommendation="Change password-bearing forms to POST and ensure credentials are handled only over HTTPS.",
-                        scanner=self.scanner_id,
-                        category="forms",
-                    ),
-                )
-
-        if re.search(r"http://[^\"'\s>]+", body, re.IGNORECASE) and urlparse(url).scheme == "https":
-            self._add_finding(
-                findings,
-                seen,
-                FindingRecord(
-                    rule_id="content.http_reference",
-                    title="HTTP reference found in HTML body",
-                    severity="low",
-                    url=url,
-                    description="The response body contains at least one cleartext HTTP reference.",
-                    evidence="Literal http:// reference present in HTML.",
-                    recommendation="Review embedded content and replace cleartext references with HTTPS equivalents.",
-                    scanner=self.scanner_id,
-                    category="content-exposure",
-                ),
-            )
-
-    def _check_security_txt(
-        self,
-        base_url: str,
-        findings: list[FindingRecord],
-        seen: set[str],
-    ) -> None:
-        base_parts = urlparse(base_url)
-        target = urlunparse((base_parts.scheme, base_parts.netloc, "/.well-known/security.txt", "", "", ""))
-
-        try:
-            response = self._fetch(target)
-        except RuntimeError:
-            return
-
-        if int(response["status_code"] or 0) >= 400:
-            self._add_finding(
-                findings,
-                seen,
-                FindingRecord(
-                    rule_id="metadata.missing_security_txt",
-                    title="security.txt not found",
-                    severity="low",
-                    url=target,
-                    description="Publishing a security.txt file makes it easier for external researchers to disclose issues responsibly.",
-                    evidence=f"HTTP {response['status_code']}",
-                    recommendation="Publish /.well-known/security.txt with a monitored contact channel and disclosure preferences.",
-                    scanner=self.scanner_id,
-                    category="metadata",
-                ),
-            )
+    # ── Utilities ─────────────────────────────────────────────────────────
 
     @staticmethod
-    def _add_finding(
-        findings: list[FindingRecord],
-        seen: set[str],
-        finding: FindingRecord,
+    def _log_check(
+        scan_log: list[dict[str, Any]],
+        check: str,
+        status: str,
+        duration_ms: int,
+        note: str = "",
     ) -> None:
-        if not finding.confidence:
-            finding.confidence = "high" if finding.severity in {"critical", "high"} else "medium"
-        if not finding.remediation:
-            finding.remediation = finding.recommendation
-        fingerprint = finding_fingerprint(
-            scanner=finding.scanner or "builtin-passive",
-            rule_id=finding.rule_id,
-            url=finding.url,
-            title=finding.title,
-            category=finding.category,
-            metadata=finding.metadata,
+        entry: dict[str, Any] = {"check": check, "status": status, "duration_ms": duration_ms}
+        if note:
+            entry["note"] = note[:200]
+        scan_log.append(entry)
+
+    @staticmethod
+    def _normalize_url(raw: str) -> str:
+        url, _ = urldefrag(raw.strip())
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        netloc = host
+        if parsed.port:
+            netloc = f"{host}:{parsed.port}"
+        path = parsed.path or "/"
+        return parsed.scheme + "://" + netloc + path + (
+            ("?" + parsed.query) if parsed.query else ""
         )
-        finding.fingerprint = fingerprint
-        if fingerprint in seen:
-            return
-        seen.add(fingerprint)
-        findings.append(finding)
 
     @staticmethod
     def _is_textual(content_type: str) -> bool:
-        return any(content_type.startswith(prefix) for prefix in TEXTUAL_TYPES)
-
-    @staticmethod
-    def _normalize_url(url: str) -> str:
-        stripped, _fragment = urldefrag(url.strip())
-        parts = urlparse(stripped)
-        path = parts.path or "/"
-        return urlunparse(
-            (
-                parts.scheme.lower(),
-                parts.netloc.lower(),
-                path,
-                "",
-                parts.query,
-                "",
-            )
-        )
+        return any(content_type.startswith(t) for t in TEXTUAL_TYPES)

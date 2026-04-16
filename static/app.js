@@ -1653,12 +1653,17 @@ function renderFindingCards(findings, emptyText) {
       `;
       }
       const evidenceText = finding.evidence || "No evidence supplied.";
+      const meta = finding.metadata || {};
+      const pageCount = meta.page_count_affected || 1;
+      const pagesChip = pageCount > 1
+        ? `<span class="finding-pages-chip">${pageCount} pages</span>`
+        : "";
       return `
       <article class="artifact ${stateClass}">
         <div class="finding-head">
           <div>
             <h3>${escapeHtml(finding.title)}</h3>
-            <p class="muted finding-url">${escapeHtml(finding.url)}</p>
+            <p class="muted finding-url">${escapeHtml(finding.url)}${pagesChip}</p>
           </div>
           <div class="badge-stack">
             ${finding.observation_state ? observationStateBadge(finding.observation_state) : ""}
@@ -2368,6 +2373,78 @@ function buildRecommendedActions(scan, findings, summary, comparison) {
   return actions.slice(0, 5);
 }
 
+function renderCoverageBlock(artifact) {
+  if (!artifact) return "";
+  const m = artifact.metadata || {};
+  const scanned = m.pages_scanned ?? "?";
+  const discovered = m.pages_discovered ?? "?";
+  const skipped = m.pages_skipped ?? 0;
+  const endpoints = m.endpoints_found ?? 0;
+  const pct = m.coverage_percent ?? "?";
+  const depth = m.scan_depth ?? "?";
+  return `
+    <div class="coverage-block">
+      <div class="coverage-label">SCAN COVERAGE</div>
+      <div class="coverage-stats">
+        <div class="coverage-stat">
+          <span class="coverage-stat-value">${escapeHtml(String(scanned))}</span>
+          <span class="coverage-stat-key">pages scanned</span>
+        </div>
+        <div class="coverage-stat">
+          <span class="coverage-stat-value">${escapeHtml(String(skipped))}</span>
+          <span class="coverage-stat-key">pages skipped</span>
+        </div>
+        <div class="coverage-stat">
+          <span class="coverage-stat-value">${escapeHtml(String(endpoints))}</span>
+          <span class="coverage-stat-key">endpoints found</span>
+        </div>
+        <div class="coverage-stat">
+          <span class="coverage-stat-value">${escapeHtml(String(pct))}%</span>
+          <span class="coverage-stat-key">coverage</span>
+        </div>
+        <div class="coverage-stat">
+          <span class="coverage-stat-value">${escapeHtml(String(depth))}</span>
+          <span class="coverage-stat-key">depth limit</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderLimitationsSection(artifact) {
+  if (!artifact) return "";
+  const items = (artifact.metadata || {}).limitations || [];
+  if (!items.length) return "";
+  return `
+    <details class="limitations-block no-print">
+      <summary class="limitations-summary">What this scan did not test</summary>
+      <ul class="limitations-list">
+        ${items.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}
+      </ul>
+    </details>
+  `;
+}
+
+function renderRawDataToggle(rawDataArtifact, scanLogArtifact) {
+  const hasData = rawDataArtifact || scanLogArtifact;
+  if (!hasData) return "";
+  return `
+    <details class="raw-data-block no-print">
+      <summary class="raw-data-summary">Show technical details</summary>
+      <div class="raw-data-inner">
+        ${scanLogArtifact ? `
+          <div class="raw-data-section-label">Scan Log</div>
+          <pre class="raw-data-pre">${escapeHtml(scanLogArtifact.body || "")}</pre>
+        ` : ""}
+        ${rawDataArtifact ? `
+          <div class="raw-data-section-label">Raw Headers &amp; Endpoints</div>
+          <pre class="raw-data-pre">${escapeHtml((rawDataArtifact.body || "").substring(0, 12000))}${(rawDataArtifact.body || "").length > 12000 ? "\n\n… [truncated]" : ""}</pre>
+        ` : ""}
+      </div>
+    </details>
+  `;
+}
+
 function renderScanDetail() {
   const detailEl = document.getElementById("scan-detail");
   const scan = state.scanDetail;
@@ -2422,6 +2499,13 @@ function renderScanDetail() {
   const toolOutputs = report.tool_outputs || [];
   const toolErrors = report.tool_errors || [];
   const rawArtifacts = report.raw_artifacts || [];
+  const coverageArtifact = toolOutputs.find((a) => a.artifact_type === "coverage") || null;
+  const limitationsArtifact = toolOutputs.find((a) => a.artifact_type === "limitations") || null;
+  const scanLogArtifact = toolOutputs.find((a) => a.artifact_type === "scan-log") || null;
+  const rawDataArtifact = toolOutputs.find((a) => a.artifact_type === "raw-data") || null;
+  const filteredToolOutputs = toolOutputs.filter(
+    (a) => !["coverage", "limitations", "scan-log", "raw-data", "summary"].includes(a.artifact_type)
+  );
   const remediation = report.remediation || { text: "No remediation guidance generated yet.", items: [] };
   const events = report.events || scan.events || [];
 
@@ -2663,6 +2747,8 @@ function renderScanDetail() {
       </div>
     </article>
 
+    ${internal(renderCoverageBlock(coverageArtifact))}
+
     ${internal(`
       <article class="artifact">
         <div class="finding-head">
@@ -2694,11 +2780,14 @@ function renderScanDetail() {
       </section>
     `)}
 
-    ${internal((toolErrors.length > 0 || toolOutputs.length > 0) ? `
+    ${internal(renderLimitationsSection(limitationsArtifact))}
+    ${internal(renderRawDataToggle(rawDataArtifact, scanLogArtifact))}
+
+    ${internal((toolErrors.length > 0 || filteredToolOutputs.length > 0) ? `
       <section class="stack">
         <h3>Tool Diagnostics</h3>
         ${toolErrors.length > 0 ? `<div class="section-subheading">Tool Errors <span class="badge badge-failed">${toolErrors.length}</span></div>${renderToolErrors(toolErrors)}` : ""}
-        ${toolOutputs.length > 0 ? `<div class="section-subheading">Tool Output</div>${renderArtifacts(toolOutputs, "")}` : ""}
+        ${filteredToolOutputs.length > 0 ? `<div class="section-subheading">Tool Output</div>${renderArtifacts(filteredToolOutputs, "")}` : ""}
       </section>
     ` : "")}
 

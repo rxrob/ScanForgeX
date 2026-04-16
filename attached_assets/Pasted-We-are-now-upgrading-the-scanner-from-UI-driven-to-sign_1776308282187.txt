@@ -1,0 +1,154 @@
+We are now upgrading the scanner from UI-driven to signal-driven using a real owned website as the test target.
+
+Do NOT add UI fluff.
+Do NOT redesign components.
+
+Focus ONLY on making scan results more real, accurate, and trustworthy.
+
+---
+
+1. Add Real HTTP Inspection Layer
+
+- Fetch and analyze response headers for each scanned page:
+  - content-security-policy
+  - strict-transport-security
+  - x-frame-options
+  - x-content-type-options
+  - referrer-policy
+
+- Store raw header data internally
+- Normalize findings into structured output
+
+---
+
+2. Add TLS / HTTPS Checks
+
+- Verify:
+  - HTTPS enforced
+  - HTTP → HTTPS redirect exists
+  - certificate presence
+
+- Output:
+  - secure / partially secure / not secure
+
+---
+
+3. Add Cookie Security Analysis
+
+- Detect cookies from response headers
+- Check for:
+  - Secure flag
+  - HttpOnly flag
+  - SameSite attribute
+
+- Report missing protections clearly
+
+---
+
+4. Add Basic Page Crawl (Safe)
+
+- Crawl:
+  - homepage
+  - 3–5 internal links max
+
+- Build:
+  - page count
+  - endpoint list
+  - scan coverage %
+
+---
+
+5. Add Mixed Content Detection
+
+- Identify HTTP resources on HTTPS pages
+- Flag as:
+  - passive risk (images)
+  - active risk (scripts)
+
+---
+
+6. Add Tech Fingerprinting (Lightweight)
+
+- Detect:
+  - frontend framework hints
+  - server headers
+  - hosting clues
+
+- Keep this informational only
+
+---
+
+7. Improve Finding Deduplication
+
+- Group repeated issues across pages
+- Show:
+  - “appears on 4 pages” instead of duplicates
+
+---
+
+8. Add Severity Logic (Real)
+
+- Critical:
+  - no HTTPS
+  - exposed sensitive headers
+- High:
+  - missing security headers
+- Medium:
+  - partial protections
+- Low:
+  - informational
+
+---
+
+9. Add Scan Coverage Block
+
+At top of report show:
+
+- pages scanned
+- pages skipped
+- endpoints found
+- scan depth
+
+---
+
+10. Add “Limitations” Section (CRITICAL for trust)
+
+Explicitly state:
+
+- no login/auth testing
+- no form submission testing
+- no brute force
+- no active exploitation
+
+---
+
+11. Add Raw Data Toggle (Advanced)
+
+- Allow toggle:
+  “Show technical details”
+- Reveals:
+  - headers
+  - endpoints
+  - raw checks
+
+---
+
+12. Add Scan Log (Internal Only)
+
+Track:
+
+- which checks executed
+- which failed
+- time per check
+
+---
+
+Final Goal:
+
+The scanner should now:
+- produce real findings from real signals
+- reduce fake or generic output
+- clearly communicate what it actually tested
+
+This is NOT about perfection.
+This is about credibility.

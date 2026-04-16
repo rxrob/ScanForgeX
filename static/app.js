@@ -321,7 +321,8 @@ function refreshAssetSelects() {
     document.getElementById("filter-asset"),
     document.getElementById("zap-asset-id"),
     document.getElementById("scan-asset-id"),
-  ];
+    document.getElementById("schedule-asset-id"),
+  ].filter(Boolean);
 
   for (const select of selects) {
     const current = select.value;
@@ -1076,6 +1077,8 @@ function setupNavObserver() {
     "section-findings",
     "section-auth",
     "section-detail",
+    "section-schedules",
+    "section-alerts",
   ];
 
   const observer = new IntersectionObserver(
@@ -4594,10 +4597,30 @@ function renderScanDetail() {
     window.print();
   });
 
+  let _brandingSaveTimer = null;
+  const saveBrandingToServer = () => {
+    clearTimeout(_brandingSaveTimer);
+    _brandingSaveTimer = setTimeout(async () => {
+      const scanId = state.scanDetail?.id;
+      if (!scanId) return;
+      try {
+        await api(`/api/scans/${scanId}/branding`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            company_name: _reportMeta.companyName || "",
+            report_title: _reportMeta.reportTitle || "",
+            client_name: _reportMeta.clientName || "",
+          }),
+        });
+      } catch {}
+    }, 800);
+  };
   const bindMetaInput = (id, key) => {
     document.getElementById(id)?.addEventListener("input", (e) => {
       _reportMeta[key] = e.target.value;
       saveReportMeta();
+      saveBrandingToServer();
     });
   };
   bindMetaInput("rm-company", "companyName");
@@ -4671,6 +4694,13 @@ async function loadScanDetail(scanId) {
   try {
     state.scanDetail = await api(`/api/scans/${scanId}`);
     state.selectedScanId = scanId;
+    const branding = state.scanDetail.branding;
+    if (branding) {
+      _reportMeta.companyName = branding.company_name ?? "";
+      _reportMeta.reportTitle = branding.report_title ?? "";
+      _reportMeta.clientName = branding.client_name ?? "";
+      saveReportMeta();
+    }
     renderScanDetail();
     renderNavDots();
     if (state.scanDetail.status === "queued" || state.scanDetail.status === "running") {
@@ -5108,12 +5138,158 @@ async function handleShareLink() {
   await loadScanDetail(scanId);
 }
 
+async function loadSchedules() {
+  try {
+    const data = await api("/api/schedules");
+    state.schedules = data.schedules || [];
+    renderSchedules();
+  } catch {}
+}
+
+function renderSchedules() {
+  const container = document.getElementById("schedules-list");
+  if (!container) return;
+  const schedules = state.schedules || [];
+  if (schedules.length === 0) {
+    container.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128197;</span><p>No schedules configured yet. Create one above to automate recurring scans.</p></div>`;
+    return;
+  }
+  container.innerHTML = schedules.map((s) => {
+    const asset = state.assets.find((a) => Number(a.id) === Number(s.asset_id));
+    const assetName = asset ? escapeHtml(asset.name) : `Asset #${s.asset_id}`;
+    const freqLabel = {daily:"Daily",weekly:"Weekly",biweekly:"Every 2 weeks",monthly:"Monthly"}[s.frequency] || s.frequency;
+    const statusBadge = s.enabled ? `<span class="badge badge-completed">Active</span>` : `<span class="badge badge-failed">Paused</span>`;
+    const nextRun = s.next_run_at ? formatDate(s.next_run_at) : "—";
+    return `<article class="artifact">
+      <div class="finding-head">
+        <div>
+          <h3>${assetName}</h3>
+          <p class="muted">${escapeHtml(s.scanner)} · ${escapeHtml(s.mode)} · ${freqLabel} · Next: ${nextRun}</p>
+        </div>
+        <div class="badge-stack">
+          ${statusBadge}
+          <button class="btn-sm" data-schedule-toggle="${s.id}">${s.enabled ? "Pause" : "Resume"}</button>
+          <button class="btn-sm btn-danger" data-schedule-delete="${s.id}">Delete</button>
+        </div>
+      </div>
+    </article>`;
+  }).join("");
+
+  container.querySelectorAll("[data-schedule-toggle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await api(`/api/schedules/${btn.dataset.scheduleToggle}/toggle`, {method:"POST"});
+        await loadSchedules();
+      } catch (e) { flash(e.message, true); }
+    });
+  });
+  container.querySelectorAll("[data-schedule-delete]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await api(`/api/schedules/${btn.dataset.scheduleDelete}/delete`, {method:"POST"});
+        flash("Schedule deleted.");
+        await loadSchedules();
+      } catch (e) { flash(e.message, true); }
+    });
+  });
+}
+
+function setupScheduleForm() {
+  const form = document.getElementById("schedule-form");
+  if (!form) return;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const assetId = document.getElementById("schedule-asset-id").value;
+    const scanner = document.getElementById("schedule-scanner").value;
+    const mode = document.getElementById("schedule-mode").value;
+    const frequency = document.getElementById("schedule-frequency").value;
+    if (!assetId) { flash("Please select an asset.", true); return; }
+    try {
+      await api("/api/schedules", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({asset_id: Number(assetId), scanner, mode, frequency}),
+      });
+      flash("Schedule created.");
+      form.reset();
+      await loadSchedules();
+    } catch (e) { flash(e.message, true); }
+  });
+}
+
+async function loadAlerts() {
+  try {
+    const data = await api("/api/alerts");
+    state.alerts = data.alerts || [];
+    renderAlerts();
+    renderAlertBadge();
+  } catch {}
+}
+
+function renderAlerts() {
+  const container = document.getElementById("alerts-list");
+  if (!container) return;
+  const alerts = state.alerts || [];
+  if (alerts.length === 0) {
+    container.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128276;</span><p>No alerts yet. Alerts are generated automatically when scans detect new or resolved findings.</p></div>`;
+    return;
+  }
+  container.innerHTML = alerts.map((a) => {
+    const icon = a.alert_type === "new_findings" ? "&#128680;" : "&#9989;";
+    const typeBadge = a.alert_type === "new_findings"
+      ? `<span class="badge badge-failed">New Findings</span>`
+      : `<span class="badge badge-completed">Resolved</span>`;
+    const readClass = a.read ? "" : "alert-unread";
+    return `<article class="artifact ${readClass}">
+      <div class="finding-head">
+        <div>
+          <h3>${icon} ${escapeHtml(a.title)}</h3>
+          <p class="muted">${escapeHtml(a.message)} · ${formatDate(a.created_at)}</p>
+        </div>
+        <div class="badge-stack">
+          ${typeBadge}
+          ${!a.read ? `<button class="btn-sm" data-alert-read="${a.id}">Mark Read</button>` : ""}
+          <button class="btn-sm btn-danger" data-alert-dismiss="${a.id}">Dismiss</button>
+        </div>
+      </div>
+    </article>`;
+  }).join("");
+
+  container.querySelectorAll("[data-alert-read]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await api(`/api/alerts/${btn.dataset.alertRead}/read`, {method:"POST"});
+        await loadAlerts();
+      } catch (e) { flash(e.message, true); }
+    });
+  });
+  container.querySelectorAll("[data-alert-dismiss]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await api(`/api/alerts/${btn.dataset.alertDismiss}/dismiss`, {method:"POST"});
+        flash("Alert dismissed.");
+        await loadAlerts();
+      } catch (e) { flash(e.message, true); }
+    });
+  });
+}
+
+function renderAlertBadge() {
+  const badge = document.getElementById("alert-badge");
+  if (!badge) return;
+  const unread = (state.alerts || []).filter((a) => !a.read && !a.dismissed).length;
+  badge.textContent = unread > 0 ? unread : "";
+  badge.style.display = unread > 0 ? "inline-flex" : "none";
+}
+
 setupNavObserver();
+setupScheduleForm();
 
 loadData()
-  .then(() => handleShareLink())
+  .then(() => Promise.all([handleShareLink(), loadSchedules(), loadAlerts()]))
   .catch((error) => flash(error.message, true));
 
 window.setInterval(() => {
   loadData().catch(() => {});
+  loadAlerts().catch(() => {});
 }, 5000);

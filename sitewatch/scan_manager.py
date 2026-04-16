@@ -333,6 +333,10 @@ class ScanManager:
             self.database.add_findings(scan_id, asset_id, self._normalize_items(findings))
             self.database.add_scan_artifacts(scan_id, self._normalize_items(artifacts or []))
             self.database.mark_scan_completed(scan_id)
+            try:
+                self.database.generate_scan_alerts(scan_id)
+            except Exception:
+                self.logger.warning("alert generation failed for imported scan id=%s", scan_id, exc_info=True)
         except Exception as exc:  # pragma: no cover - defensive guard
             self.database.mark_scan_failed(scan_id, str(exc))
             raise
@@ -467,6 +471,12 @@ class ScanManager:
                 result = self._execute_scan_job(scanner, asset, mode, max_runtime_seconds)
                 self._persist_result(scan_id, int(asset["id"]), result)
                 self.database.mark_scan_completed(scan_id)
+                try:
+                    alert_ids = self.database.generate_scan_alerts(scan_id)
+                    if alert_ids:
+                        self.logger.info("scan alerts generated id=%s alerts=%s", scan_id, alert_ids)
+                except Exception as alert_exc:
+                    self.logger.warning("alert generation failed id=%s error=%s", scan_id, alert_exc)
                 self.logger.info(
                     "scan completed id=%s scanner=%s mode=%s findings=%s artifacts=%s",
                     scan_id,

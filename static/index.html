@@ -13,6 +13,8 @@
       <a class="workspace-tab" href="#section-findings" data-nav-target="section-findings">Findings &amp; Scans</a>
       <a class="workspace-tab" href="#section-auth" data-nav-target="section-auth">Auth Profiles</a>
       <a class="workspace-tab" href="#section-detail" data-nav-target="section-detail">Report</a>
+      <a class="workspace-tab" href="#section-schedules" data-nav-target="section-schedules">Schedules</a>
+      <a class="workspace-tab" href="#section-alerts" data-nav-target="section-alerts">Alerts <span id="alert-badge" class="nav-alert-badge" style="display:none"></span></a>
     </nav>
 
     <div id="onboarding-strip"></div>
@@ -370,6 +372,67 @@
             <p class="muted">Use "Generate Client Report" to transform any scan into a shareable, professional deliverable.</p>
           </div>
         </div>
+      </section>
+
+      <section class="grid" id="section-schedules">
+        <article class="card">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">Scan Schedules</p>
+              <h2>Recurring assessments</h2>
+              <p class="section-why">Set up automatic scan scheduling for continuous security monitoring of your assets.</p>
+            </div>
+          </header>
+          <form id="schedule-form" class="stack">
+            <label>
+              <span>Asset</span>
+              <select id="schedule-asset-id" required></select>
+            </label>
+            <label>
+              <span>Scanner</span>
+              <select id="schedule-scanner" required>
+                <option value="builtin-passive">Passive Scanner</option>
+              </select>
+            </label>
+            <label>
+              <span>Mode</span>
+              <select id="schedule-mode" required>
+                <option value="quick">Quick</option>
+                <option value="full">Full</option>
+              </select>
+            </label>
+            <label>
+              <span>Frequency</span>
+              <select id="schedule-frequency" required>
+                <option value="weekly">Weekly</option>
+                <option value="daily">Daily</option>
+                <option value="biweekly">Every 2 weeks</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </label>
+            <button type="submit">Create Schedule</button>
+          </form>
+        </article>
+        <article class="card">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">Active Schedules</p>
+              <h2>Manage recurring scans</h2>
+            </div>
+          </header>
+          <div id="schedules-list" class="stack"></div>
+        </article>
+      </section>
+
+      <section class="card" id="section-alerts">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Security Alerts</p>
+            <h2>Finding changes and notifications</h2>
+            <p class="section-why">Tracks new findings detected and previously reported findings that are now resolved.</p>
+          </div>
+        </header>
+        <div id="alerts-list" class="stack"></div>
       </section>
 
       <p id="flash" class="flash" aria-live="polite"></p>

@@ -139,6 +139,47 @@ CREATE TABLE IF NOT EXISTS scan_events (
     created_at TEXT NOT NULL,
     FOREIGN KEY (scan_id) REFERENCES scans(id)
 );
+
+CREATE TABLE IF NOT EXISTS report_branding (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id INTEGER NOT NULL UNIQUE,
+    company_name TEXT NOT NULL DEFAULT '',
+    report_title TEXT NOT NULL DEFAULT '',
+    client_name TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (scan_id) REFERENCES scans(id)
+);
+
+CREATE TABLE IF NOT EXISTS scan_schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL,
+    scanner TEXT NOT NULL DEFAULT 'builtin-passive',
+    mode TEXT NOT NULL DEFAULT 'quick',
+    frequency TEXT NOT NULL DEFAULT 'weekly',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at TEXT,
+    last_run_at TEXT,
+    last_scan_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (asset_id) REFERENCES assets(id)
+);
+
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id INTEGER NOT NULL,
+    asset_id INTEGER NOT NULL,
+    alert_type TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'info',
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    read INTEGER NOT NULL DEFAULT 0,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (scan_id) REFERENCES scans(id),
+    FOREIGN KEY (asset_id) REFERENCES assets(id)
+);
 """
 
 SEVERITY_ORDER = {
@@ -2063,3 +2104,259 @@ class Database:
         if mode == "full":
             return "full"
         return "quick"
+
+    # ── Report branding ────────────────────────────────────────────────
+
+    def get_report_branding(self, scan_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT scan_id, company_name, report_title, client_name, updated_at "
+                "FROM report_branding WHERE scan_id = ?",
+                (scan_id,),
+            ).fetchone()
+            if not row:
+                return None
+            return dict(row)
+
+    def save_report_branding(
+        self,
+        scan_id: int,
+        company_name: str,
+        report_title: str,
+        client_name: str,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO report_branding (scan_id, company_name, report_title, client_name, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(scan_id) DO UPDATE SET "
+                "company_name=excluded.company_name, report_title=excluded.report_title, "
+                "client_name=excluded.client_name, updated_at=excluded.updated_at",
+                (scan_id, company_name, report_title, client_name, now),
+            )
+            conn.commit()
+        return {
+            "scan_id": scan_id,
+            "company_name": company_name,
+            "report_title": report_title,
+            "client_name": client_name,
+            "updated_at": now,
+        }
+
+    # ── Scan schedules ─────────────────────────────────────────────────
+
+    def list_schedules(self, asset_id: int | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if asset_id is not None:
+                rows = conn.execute(
+                    "SELECT s.*, a.name AS asset_name, a.base_url AS asset_base_url "
+                    "FROM scan_schedules s JOIN assets a ON s.asset_id = a.id "
+                    "WHERE s.asset_id = ? ORDER BY s.created_at DESC",
+                    (asset_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT s.*, a.name AS asset_name, a.base_url AS asset_base_url "
+                    "FROM scan_schedules s JOIN assets a ON s.asset_id = a.id "
+                    "ORDER BY s.created_at DESC",
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_schedule(self, schedule_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT s.*, a.name AS asset_name, a.base_url AS asset_base_url "
+                "FROM scan_schedules s JOIN assets a ON s.asset_id = a.id "
+                "WHERE s.id = ?",
+                (schedule_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def create_schedule(
+        self,
+        asset_id: int,
+        scanner: str = "builtin-passive",
+        mode: str = "quick",
+        frequency: str = "weekly",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        next_run = self._compute_next_run(frequency, now)
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM scan_schedules WHERE asset_id = ? AND scanner = ? AND mode = ? AND enabled = 1",
+                (asset_id, scanner, mode),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    "UPDATE scan_schedules SET frequency = ?, next_run_at = ?, updated_at = ? WHERE id = ?",
+                    (frequency, next_run, now, existing["id"]),
+                )
+                conn.commit()
+                return self.get_schedule(existing["id"])  # type: ignore
+            cursor = conn.execute(
+                "INSERT INTO scan_schedules (asset_id, scanner, mode, frequency, enabled, next_run_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
+                (asset_id, scanner, mode, frequency, next_run, now, now),
+            )
+            conn.commit()
+            return self.get_schedule(cursor.lastrowid)  # type: ignore
+
+    def update_schedule(self, schedule_id: int, **kwargs: Any) -> dict[str, Any] | None:
+        allowed = {"frequency", "enabled", "scanner", "mode"}
+        updates = {k: v for k, v in kwargs.items() if k in allowed}
+        if not updates:
+            return self.get_schedule(schedule_id)
+        now = utc_now()
+        updates["updated_at"] = now
+        if "frequency" in updates:
+            updates["next_run_at"] = self._compute_next_run(updates["frequency"], now)
+        set_clause = ", ".join(f"{k} = ?" for k in updates)
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE scan_schedules SET {set_clause} WHERE id = ?",
+                (*updates.values(), schedule_id),
+            )
+            conn.commit()
+        return self.get_schedule(schedule_id)
+
+    def delete_schedule(self, schedule_id: int) -> bool:
+        with self._connect() as conn:
+            cursor = conn.execute("DELETE FROM scan_schedules WHERE id = ?", (schedule_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    @staticmethod
+    def _compute_next_run(frequency: str, from_time: str) -> str:
+        from datetime import timedelta
+        base = datetime.fromisoformat(from_time)
+        deltas = {
+            "daily": timedelta(days=1),
+            "weekly": timedelta(weeks=1),
+            "biweekly": timedelta(weeks=2),
+            "monthly": timedelta(days=30),
+        }
+        delta = deltas.get(frequency, timedelta(weeks=1))
+        return (base + delta).isoformat()
+
+    # ── Alerts ─────────────────────────────────────────────────────────
+
+    def list_alerts(
+        self,
+        asset_id: int | None = None,
+        include_dismissed: bool = False,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            conditions = []
+            params: list[Any] = []
+            if asset_id is not None:
+                conditions.append("al.asset_id = ?")
+                params.append(asset_id)
+            if not include_dismissed:
+                conditions.append("al.dismissed = 0")
+            where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+            rows = conn.execute(
+                f"SELECT al.*, a.name AS asset_name "
+                f"FROM alerts al JOIN assets a ON al.asset_id = a.id "
+                f"{where} ORDER BY al.created_at DESC LIMIT ?",
+                (*params, limit),
+            ).fetchall()
+            result = []
+            for row in rows:
+                d = dict(row)
+                d["metadata"] = json.loads(d.pop("metadata_json", "{}"))
+                result.append(d)
+            return result
+
+    def create_alert(
+        self,
+        scan_id: int,
+        asset_id: int,
+        alert_type: str,
+        severity: str,
+        title: str,
+        message: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> int:
+        now = utc_now()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "INSERT INTO alerts (scan_id, asset_id, alert_type, severity, title, message, metadata_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (scan_id, asset_id, alert_type, severity, title, message, json.dumps(metadata or {}), now),
+            )
+            conn.commit()
+            return cursor.lastrowid  # type: ignore
+
+    def mark_alert_read(self, alert_id: int) -> bool:
+        with self._connect() as conn:
+            cursor = conn.execute("UPDATE alerts SET read = 1 WHERE id = ?", (alert_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def dismiss_alert(self, alert_id: int) -> bool:
+        with self._connect() as conn:
+            cursor = conn.execute("UPDATE alerts SET dismissed = 1 WHERE id = ?", (alert_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def generate_scan_alerts(self, scan_id: int) -> list[int]:
+        scan = self.get_scan_detail(scan_id)
+        if not scan or scan.get("status") != "completed":
+            return []
+
+        asset_id = scan["asset_id"]
+        asset_name = scan.get("asset_name", "")
+        findings = scan.get("findings", [])
+        comparison = scan.get("comparison", {})
+        alert_ids: list[int] = []
+
+        new_findings = [f for f in findings if f.get("observation_state") == "new"]
+        if new_findings:
+            sev_counts: dict[str, int] = {}
+            for f in new_findings:
+                sev = f.get("severity", "info")
+                sev_counts[sev] = sev_counts.get(sev, 0) + 1
+            sev_text = ", ".join(f"{c} {s}" for s, c in sorted(sev_counts.items(), key=lambda x: SEVERITY_ORDER.get(x[0], 99)))
+            highest_sev = min(new_findings, key=lambda f: SEVERITY_ORDER.get(f.get("severity", "info"), 99))["severity"]
+            aid = self.create_alert(
+                scan_id=scan_id,
+                asset_id=asset_id,
+                alert_type="new_findings",
+                severity=highest_sev,
+                title=f"{len(new_findings)} new finding{'s' if len(new_findings) != 1 else ''} on {asset_name}",
+                message=f"Scan #{scan_id} detected {len(new_findings)} new finding{'s' if len(new_findings) != 1 else ''}: {sev_text}.",
+                metadata={
+                    "finding_count": len(new_findings),
+                    "severity_counts": sev_counts,
+                    "finding_titles": [f.get("title", "") for f in new_findings[:10]],
+                },
+            )
+            alert_ids.append(aid)
+
+        resolved_count = comparison.get("resolved_count", 0)
+        if resolved_count and resolved_count > 0:
+            aid = self.create_alert(
+                scan_id=scan_id,
+                asset_id=asset_id,
+                alert_type="resolved_findings",
+                severity="info",
+                title=f"{resolved_count} finding{'s' if resolved_count != 1 else ''} resolved on {asset_name}",
+                message=f"Scan #{scan_id} confirmed {resolved_count} previously detected finding{'s' if resolved_count != 1 else ''} are now resolved.",
+                metadata={"resolved_count": resolved_count},
+            )
+            alert_ids.append(aid)
+
+        return alert_ids
+
+    def alert_summary(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) as total, "
+                "SUM(CASE WHEN read = 0 THEN 1 ELSE 0 END) as unread, "
+                "SUM(CASE WHEN alert_type = 'new_findings' AND dismissed = 0 THEN 1 ELSE 0 END) as new_findings, "
+                "SUM(CASE WHEN alert_type = 'resolved_findings' AND dismissed = 0 THEN 1 ELSE 0 END) as resolved_findings "
+                "FROM alerts WHERE dismissed = 0",
+            ).fetchone()
+            return dict(row) if row else {"total": 0, "unread": 0, "new_findings": 0, "resolved_findings": 0}

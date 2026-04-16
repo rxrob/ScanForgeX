@@ -75,6 +75,24 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/zap-import":
             self._import_zap_report()
             return
+        if parsed.path.startswith("/api/scans/") and parsed.path.endswith("/branding"):
+            self._save_report_branding(parsed.path)
+            return
+        if parsed.path == "/api/schedules":
+            self._create_schedule()
+            return
+        if parsed.path.startswith("/api/schedules/") and parsed.path.endswith("/toggle"):
+            self._toggle_schedule(parsed.path)
+            return
+        if parsed.path.startswith("/api/schedules/") and parsed.path.endswith("/delete"):
+            self._delete_schedule(parsed.path)
+            return
+        if parsed.path.startswith("/api/alerts/") and parsed.path.endswith("/dismiss"):
+            self._dismiss_alert(parsed.path)
+            return
+        if parsed.path.startswith("/api/alerts/") and parsed.path.endswith("/read"):
+            self._mark_alert_read(parsed.path)
+            return
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -155,6 +173,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             if parsed_url.path.endswith("/report.txt"):
                 self._export_scan_report(parsed_url.path)
                 return
+            if parsed_url.path.endswith("/branding"):
+                try:
+                    scan_id = int(parsed_url.path.split("/")[3])
+                except (ValueError, IndexError):
+                    self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+                    return
+                branding = self.server.state.database.get_report_branding(scan_id)
+                self._json_response(branding or {"scan_id": scan_id, "company_name": "", "report_title": "", "client_name": ""})
+                return
             try:
                 scan_id = int(parsed_url.path.rsplit("/", 1)[-1])
             except ValueError:
@@ -185,6 +212,22 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
             data = self.server.state.database.get_attack_surface(asset_id)
             self._json_response({"ok": True, "data": data})
+            return
+
+        if parsed_url.path == "/api/schedules":
+            params = parse_qs(parsed_url.query)
+            asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            schedules = self.server.state.database.list_schedules(asset_id)
+            self._json_response({"schedules": schedules})
+            return
+
+        if parsed_url.path == "/api/alerts":
+            params = parse_qs(parsed_url.query)
+            asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            include_dismissed = params.get("include_dismissed", ["0"])[0] == "1"
+            alerts = self.server.state.database.list_alerts(asset_id, include_dismissed)
+            summary = self.server.state.database.alert_summary()
+            self._json_response({"alerts": alerts, "summary": summary})
             return
 
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
@@ -652,6 +695,92 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         detail = self.server.state.database.get_scan_detail(scan["id"])
         self._json_response(detail or scan, HTTPStatus.CREATED)
 
+    def _save_report_branding(self, path: str) -> None:
+        try:
+            scan_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+            return
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        company_name = str(payload.get("company_name", "")).strip()[:200]
+        report_title = str(payload.get("report_title", "")).strip()[:200]
+        client_name = str(payload.get("client_name", "")).strip()[:200]
+        result = self.server.state.database.save_report_branding(
+            scan_id, company_name, report_title, client_name
+        )
+        self._json_response(result)
+
+    def _create_schedule(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        asset_id = payload.get("asset_id")
+        if not asset_id:
+            self._json_error("missing_asset_id", "asset_id is required", category="validation", phase="request")
+            return
+        asset = self.server.state.database.get_asset(int(asset_id))
+        if not asset:
+            self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+        scanner = str(payload.get("scanner", "builtin-passive")).strip() or "builtin-passive"
+        mode = str(payload.get("mode", "quick")).strip() or "quick"
+        frequency = str(payload.get("frequency", "weekly")).strip() or "weekly"
+        if frequency not in ("daily", "weekly", "biweekly", "monthly"):
+            self._json_error("invalid_frequency", "frequency must be daily, weekly, biweekly, or monthly", category="validation", phase="request")
+            return
+        result = self.server.state.database.create_schedule(int(asset_id), scanner, mode, frequency)
+        self._json_response(result, HTTPStatus.CREATED)
+
+    def _toggle_schedule(self, path: str) -> None:
+        try:
+            schedule_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid schedule id", category="validation", phase="request")
+            return
+        schedule = self.server.state.database.get_schedule(schedule_id)
+        if not schedule:
+            self._json_error("not_found", "Schedule not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        new_enabled = 0 if schedule.get("enabled") else 1
+        result = self.server.state.database.update_schedule(schedule_id, enabled=new_enabled)
+        self._json_response(result or {})
+
+    def _delete_schedule(self, path: str) -> None:
+        try:
+            schedule_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid schedule id", category="validation", phase="request")
+            return
+        deleted = self.server.state.database.delete_schedule(schedule_id)
+        if not deleted:
+            self._json_error("not_found", "Schedule not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
+            return
+        self._json_response({"ok": True, "deleted": schedule_id})
+
+    def _dismiss_alert(self, path: str) -> None:
+        try:
+            alert_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid alert id", category="validation", phase="request")
+            return
+        self.server.state.database.dismiss_alert(alert_id)
+        self._json_response({"ok": True})
+
+    def _mark_alert_read(self, path: str) -> None:
+        try:
+            alert_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid alert id", category="validation", phase="request")
+            return
+        self.server.state.database.mark_alert_read(alert_id)
+        self._json_response({"ok": True})
+
     def _test_target_payload(self) -> dict[str, Any]:
         parsed = urlparse(self.server.state.config.test_target_url)
         host = parsed.hostname or ""
@@ -880,6 +1009,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         )
         payload["scan_policy"] = scan_policy
         payload["report"] = self._scan_report_export(payload)
+        branding = self.server.state.database.get_report_branding(int(payload["id"]))
+        payload["branding"] = branding or {"scan_id": payload["id"], "company_name": "", "report_title": "", "client_name": ""}
         return payload
 
     def _scan_report_export(self, scan: dict[str, Any]) -> dict[str, Any]:

@@ -1614,6 +1614,21 @@ function renderPriorityBlock(findings, summary, comparisonStatus) {
   </div>`;
 }
 
+function _bizChip(label, value, variant) {
+  return `<span class="biz-chip biz-chip-${escapeHtml(variant)}" title="${escapeHtml(label)}"><span class="biz-chip-label">${escapeHtml(label)}</span><span class="biz-chip-value">${escapeHtml(value)}</span></span>`;
+}
+
+function _bizInsightChips(insight) {
+  const likeVariant = { High: "high", Medium: "medium", Low: "low" }[insight.exploitLikelihood] || "low";
+  const priVariant  = { Immediate: "critical", High: "high", Normal: "medium", Low: "low" }[insight.fixPriority] || "low";
+  const effortVariant = { Quick: "quick", Moderate: "moderate", Complex: "complex" }[insight.fixEffort] || "moderate";
+  return [
+    _bizChip("Exploit Likelihood", insight.exploitLikelihood, likeVariant),
+    _bizChip("Fix Priority",       insight.fixPriority,       priVariant),
+    _bizChip("Fix Effort",         insight.fixEffort,         effortVariant),
+  ].join("");
+}
+
 function renderFindingCards(findings, emptyText) {
   if (!findings.length) {
     return `<p class="empty">${escapeHtml(emptyText)}</p>`;
@@ -1621,8 +1636,8 @@ function renderFindingCards(findings, emptyText) {
   return findings
     .map((finding) => {
       const stateClass = observationStateClass(finding.observation_state);
+      const insight = findingBusinessInsight(finding);
       if (_reportCleanMode) {
-        const impactNote = severityImpactNote(finding.severity);
         return `
         <article class="artifact ${stateClass} finding-card-clean">
           <div class="finding-head">
@@ -1635,15 +1650,17 @@ function renderFindingCards(findings, emptyText) {
             </div>
           </div>
           <div class="finding-body">
+            <div class="finding-biz-meta">
+              ${_bizInsightChips(insight)}
+            </div>
             <div class="finding-field">
               <span class="finding-field-label">What this means</span>
               <p class="finding-field-text">${escapeHtml(finding.description)}</p>
             </div>
-            ${impactNote ? `
             <div class="finding-field">
-              <span class="finding-field-label">Why it matters</span>
-              <p class="finding-field-text finding-impact-text">${escapeHtml(impactNote)}</p>
-            </div>` : ""}
+              <span class="finding-field-label">Business impact</span>
+              <p class="finding-field-text finding-biz-impact-text">${escapeHtml(insight.businessImpact)}</p>
+            </div>
             <div class="finding-field">
               <span class="finding-field-label">What to do</span>
               <p class="finding-field-text">${escapeHtml(finding.recommendation || "No recommendation recorded.")}</p>
@@ -1672,6 +1689,12 @@ function renderFindingCards(findings, emptyText) {
         </div>
         <div class="finding-body">
           <p class="finding-description">${escapeHtml(finding.description)}</p>
+          <div class="finding-biz-insight">
+            <div class="finding-biz-meta">
+              ${_bizInsightChips(insight)}
+            </div>
+            <p class="finding-biz-impact-text">${escapeHtml(insight.businessImpact)}</p>
+          </div>
           <div class="finding-field">
             <span class="finding-field-label">Evidence</span>
             <pre class="finding-field-evidence">${escapeHtml(evidenceText)}</pre>
@@ -2252,6 +2275,326 @@ function renderAssetDetail() {
   bindScanDetailClicks(detailEl);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Business insight mapping — derived from rule_id + severity + category.
+// No scan logic is touched; this is pure presentation data.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const FINDING_INSIGHTS = {
+  "transport.insecure_http": {
+    businessImpact: "All data exchanged between your visitors and this site — including passwords, session tokens, and form submissions — travels in plaintext. Anyone on the same network can intercept it.",
+    exploitLikelihood: "High",
+    fixPriority: "Immediate",
+    fixEffort: "Moderate",
+  },
+  "transport.no_https_redirect": {
+    businessImpact: "Users who visit the site over an unencrypted connection are not automatically upgraded to the secure version. Visitors using public Wi-Fi or mobile networks are exposed to interception.",
+    exploitLikelihood: "Medium",
+    fixPriority: "Immediate",
+    fixEffort: "Quick",
+  },
+  "tls.certificate_expired": {
+    businessImpact: "All major browsers will refuse to load the site and display a security warning page. The site is effectively unavailable to users until the certificate is renewed.",
+    exploitLikelihood: "High",
+    fixPriority: "Immediate",
+    fixEffort: "Quick",
+  },
+  "tls.certificate_expiring_soon": {
+    businessImpact: "The site's TLS certificate will expire soon. Without renewal, browsers will block access and show trust warnings, causing service disruption.",
+    exploitLikelihood: "Medium",
+    fixPriority: "High",
+    fixEffort: "Quick",
+  },
+  "tls.certificate_invalid": {
+    businessImpact: "The site presents a TLS certificate that browsers cannot validate. Users will see security error pages and be unable to proceed, causing immediate loss of access.",
+    exploitLikelihood: "High",
+    fixPriority: "Immediate",
+    fixEffort: "Moderate",
+  },
+  "tls.no_certificate": {
+    businessImpact: "The server does not present a TLS certificate. The site cannot be served securely and browsers will block access entirely.",
+    exploitLikelihood: "High",
+    fixPriority: "Immediate",
+    fixEffort: "Moderate",
+  },
+  "header.missing_hsts": {
+    businessImpact: "Attackers can force users onto an unencrypted version of the site and intercept their sessions — a technique called SSL stripping — even when HTTPS is available.",
+    exploitLikelihood: "Medium",
+    fixPriority: "High",
+    fixEffort: "Quick",
+  },
+  "header.missing_csp": {
+    businessImpact: "If any page is compromised or a third-party script is manipulated, there is no browser-level barrier preventing injected code from stealing user data or redirecting customers to fraudulent pages.",
+    exploitLikelihood: "Medium",
+    fixPriority: "High",
+    fixEffort: "Moderate",
+  },
+  "header.missing_xfo": {
+    businessImpact: "The site can be embedded invisibly inside another page. Attackers use this technique — called clickjacking — to trick users into performing actions they did not intend.",
+    exploitLikelihood: "Low",
+    fixPriority: "Normal",
+    fixEffort: "Quick",
+  },
+  "header.missing_xcto": {
+    businessImpact: "Browsers may misinterpret uploaded or served files, potentially allowing malicious content to execute as a script when it should not.",
+    exploitLikelihood: "Low",
+    fixPriority: "Normal",
+    fixEffort: "Quick",
+  },
+  "header.missing_referrer_policy": {
+    businessImpact: "URLs visited by users — which may contain account IDs, session parameters, or search terms — can be disclosed to third-party analytics or advertising services.",
+    exploitLikelihood: "Low",
+    fixPriority: "Low",
+    fixEffort: "Quick",
+  },
+  "cookie.missing_secure": {
+    businessImpact: "Authentication cookies could be sent over an unencrypted connection, allowing an attacker to capture them and impersonate users without needing their passwords.",
+    exploitLikelihood: "Medium",
+    fixPriority: "Normal",
+    fixEffort: "Quick",
+  },
+  "cookie.missing_httponly": {
+    businessImpact: "If any page on the site has a cross-site scripting vulnerability, an attacker's injected script can read and steal session cookies, taking over logged-in accounts.",
+    exploitLikelihood: "Medium",
+    fixPriority: "Normal",
+    fixEffort: "Quick",
+  },
+  "cookie.missing_samesite": {
+    businessImpact: "Cookies may be sent automatically when users visit a malicious third-party page, potentially enabling forged requests performed on their behalf without their knowledge.",
+    exploitLikelihood: "Low",
+    fixPriority: "Low",
+    fixEffort: "Quick",
+  },
+  "content.mixed_content_active": {
+    businessImpact: "Scripts loaded over unencrypted HTTP can be intercepted and replaced. An attacker could substitute malicious code that runs in the context of your HTTPS site, compromising every user on that page.",
+    exploitLikelihood: "High",
+    fixPriority: "High",
+    fixEffort: "Moderate",
+  },
+  "content.mixed_content_passive": {
+    businessImpact: "Images and other media loaded over unencrypted HTTP can be substituted by an attacker — enabling content defacement or misleading visual information.",
+    exploitLikelihood: "Low",
+    fixPriority: "Normal",
+    fixEffort: "Quick",
+  },
+  "content.directory_listing": {
+    businessImpact: "An attacker can browse the file structure of the web server, identifying configuration files, backups, or source code that was not intended to be publicly accessible.",
+    exploitLikelihood: "High",
+    fixPriority: "High",
+    fixEffort: "Quick",
+  },
+  "content.http_reference": {
+    businessImpact: "The site contains references to unencrypted resources. These may indicate legacy integrations or configuration issues that reduce the effectiveness of the HTTPS deployment.",
+    exploitLikelihood: "Low",
+    fixPriority: "Low",
+    fixEffort: "Moderate",
+  },
+  "form.password_over_http": {
+    businessImpact: "User passwords are transmitted without encryption. Anyone monitoring network traffic can capture them in plain text and use them to access user accounts.",
+    exploitLikelihood: "High",
+    fixPriority: "Immediate",
+    fixEffort: "Moderate",
+  },
+  "form.password_get_method": {
+    businessImpact: "Passwords submitted this way appear in web server access logs, browser history, and referrer headers. Anyone with access to those logs can retrieve user credentials.",
+    exploitLikelihood: "Medium",
+    fixPriority: "Immediate",
+    fixEffort: "Quick",
+  },
+  "metadata.missing_security_txt": {
+    businessImpact: "There is no official channel for security researchers to report vulnerabilities. Issues may go unreported or be disclosed publicly before you have a chance to fix them.",
+    exploitLikelihood: "Low",
+    fixPriority: "Low",
+    fixEffort: "Quick",
+  },
+  "info.server_banner": {
+    businessImpact: "The server's software identity is publicly disclosed, making it easier for attackers to target known vulnerabilities in that specific version.",
+    exploitLikelihood: "Low",
+    fixPriority: "Low",
+    fixEffort: "Quick",
+  },
+  "info.powered_by_banner": {
+    businessImpact: "The technology stack used to build the site is publicly visible, helping attackers identify framework-specific attack patterns to try.",
+    exploitLikelihood: "Low",
+    fixPriority: "Low",
+    fixEffort: "Quick",
+  },
+};
+
+const INSIGHT_DEFAULTS_BY_SEVERITY = {
+  critical: { exploitLikelihood: "High",   fixPriority: "Immediate", fixEffort: "Moderate" },
+  high:     { exploitLikelihood: "Medium",  fixPriority: "High",      fixEffort: "Moderate" },
+  medium:   { exploitLikelihood: "Low",     fixPriority: "Normal",    fixEffort: "Quick"    },
+  low:      { exploitLikelihood: "Low",     fixPriority: "Low",       fixEffort: "Quick"    },
+  info:     { exploitLikelihood: "Low",     fixPriority: "Low",       fixEffort: "Quick"    },
+};
+
+function findingBusinessInsight(finding) {
+  const known = FINDING_INSIGHTS[finding.rule_id];
+  const defaults = INSIGHT_DEFAULTS_BY_SEVERITY[finding.severity] || INSIGHT_DEFAULTS_BY_SEVERITY.medium;
+  const businessImpact = known?.businessImpact || _defaultBusinessImpact(finding);
+  return {
+    businessImpact,
+    exploitLikelihood: known?.exploitLikelihood || defaults.exploitLikelihood,
+    fixPriority:       known?.fixPriority       || defaults.fixPriority,
+    fixEffort:         known?.fixEffort         || defaults.fixEffort,
+  };
+}
+
+function _defaultBusinessImpact(finding) {
+  const cat = (finding.category || "").toLowerCase();
+  const sev = finding.severity || "medium";
+  if (cat === "transport" || cat === "tls") {
+    return "This issue affects how data is transmitted between users and the site, potentially exposing sensitive information.";
+  }
+  if (cat === "headers") {
+    return "A missing browser security policy leaves users with reduced protection against common web attacks.";
+  }
+  if (cat === "cookies") {
+    return "Session handling weaknesses could allow attackers to impersonate authenticated users.";
+  }
+  if (cat === "forms") {
+    return "A form handling issue could expose user credentials or sensitive data submitted through the site.";
+  }
+  if (cat === "content-exposure") {
+    return "Content exposure could reveal information about the site's structure or enable resource tampering.";
+  }
+  if (cat === "fingerprinting") {
+    return "Technology disclosure aids attacker reconnaissance, making targeted attacks easier to prepare.";
+  }
+  if (sev === "critical" || sev === "high") {
+    return "This is a high-severity security issue that could be exploited to compromise user data or site integrity.";
+  }
+  return "This issue represents a security gap that could contribute to a broader attack if combined with other vulnerabilities.";
+}
+
+function computeOverallRiskLevel(findings, summary) {
+  const sev = summary.severity_counts || {};
+  const critical = sev.critical || 0;
+  const high = sev.high || 0;
+  const medium = sev.medium || 0;
+  const low = sev.low || 0;
+  if (critical > 0) return { level: "Critical", colorClass: "risk-critical", icon: "⬛" };
+  if (high > 0)     return { level: "High",     colorClass: "risk-high",     icon: "🔴" };
+  if (medium > 0)   return { level: "Moderate", colorClass: "risk-moderate", icon: "🟠" };
+  if (low > 0)      return { level: "Low",      colorClass: "risk-low",      icon: "🟡" };
+  return               { level: "Clear",    colorClass: "risk-clear",    icon: "🟢" };
+}
+
+function buildTop3Risks(findings) {
+  const ORDER = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+  const sorted = [...findings]
+    .filter((f) => f.severity !== "info")
+    .sort((a, b) => (ORDER[a.severity] ?? 9) - (ORDER[b.severity] ?? 9));
+  const seen = new Set();
+  const result = [];
+  for (const f of sorted) {
+    if (result.length >= 3) break;
+    const insight = findingBusinessInsight(f);
+    const shortImpact = insight.businessImpact.split(".")[0] + ".";
+    if (!seen.has(shortImpact)) {
+      seen.add(shortImpact);
+      result.push({ title: f.title, severity: f.severity, shortImpact });
+    }
+  }
+  return result;
+}
+
+function computeBusinessImpactCategories(findings) {
+  const DATA_LOSS_RULES = new Set([
+    "transport.insecure_http", "transport.no_https_redirect",
+    "cookie.missing_secure", "cookie.missing_httponly",
+    "content.mixed_content_active", "form.password_over_http", "form.password_get_method",
+    "header.missing_csp",
+  ]);
+  const DOWNTIME_RULES = new Set([
+    "tls.certificate_expired", "tls.certificate_expiring_soon",
+    "tls.certificate_invalid", "tls.no_certificate",
+    "transport.insecure_http",
+  ]);
+  const REPUTATION_RULES = new Set([
+    "content.directory_listing", "content.mixed_content_active", "content.mixed_content_passive",
+    "transport.insecure_http", "form.password_over_http",
+    "tls.certificate_expired", "tls.certificate_invalid", "tls.no_certificate",
+  ]);
+  let dataLoss = false, downtime = false, reputation = false;
+  for (const f of findings) {
+    if (f.severity === "info") continue;
+    if (DATA_LOSS_RULES.has(f.rule_id)) dataLoss = true;
+    if (DOWNTIME_RULES.has(f.rule_id)) downtime = true;
+    if (REPUTATION_RULES.has(f.rule_id)) reputation = true;
+    // Also flag by severity
+    if (f.severity === "critical" || f.severity === "high") reputation = true;
+  }
+  return { dataLoss, downtime, reputation };
+}
+
+function renderExecutiveRiskBlock(scan, findings, summary, comparison, confidence, overallRisk) {
+  if (scan.status !== "completed") return "";
+  const top3 = buildTop3Risks(findings);
+  const exposure = computeBusinessImpactCategories(findings);
+  const hasFindings = findings.filter((f) => f.severity !== "info").length > 0;
+
+  const exposureChips = [
+    { key: "dataLoss",  label: "Data Loss Risk",        active: exposure.dataLoss  },
+    { key: "downtime",  label: "Service Disruption",    active: exposure.downtime  },
+    { key: "reputation",label: "Reputational Exposure", active: exposure.reputation },
+  ].map(({ label, active }) => `
+    <span class="exposure-chip ${active ? "exposure-chip-active" : "exposure-chip-inactive"}">
+      ${active ? "&#9888;" : "&#10003;"}&nbsp;${escapeHtml(label)}
+    </span>
+  `).join("");
+
+  const top3Html = top3.length ? `
+    <div class="exec-risk-top3">
+      <div class="exec-risk-section-label">Top risks identified</div>
+      <ol class="exec-risk-top3-list">
+        ${top3.map((r) => `
+          <li class="exec-risk-top3-item">
+            <span class="exec-risk-top3-sev sev-dot-${escapeHtml(r.severity)}"></span>
+            <span class="exec-risk-top3-text">${escapeHtml(r.shortImpact)}</span>
+          </li>
+        `).join("")}
+      </ol>
+    </div>
+  ` : `<p class="exec-risk-clear-note">No significant risks were identified. All security checks passed.</p>`;
+
+  const comparisonLine = (() => {
+    const comp = comparison || {};
+    if (comp.status !== "comparable") return "";
+    const newC = comp.new_count || 0;
+    if (newC > 0) return `<span class="exec-risk-delta exec-risk-delta-warn">&#9650; ${newC} new since last assessment</span>`;
+    return `<span class="exec-risk-delta exec-risk-delta-clear">&#10003; No new risks since last assessment</span>`;
+  })();
+
+  return `
+    <div class="exec-risk-block">
+      <div class="exec-risk-header">
+        <div class="exec-risk-header-left">
+          <div class="exec-risk-eyebrow">Executive Risk Assessment</div>
+          <div class="exec-risk-level-row">
+            <div class="exec-risk-level exec-risk-level-${escapeHtml(overallRisk.colorClass)}">
+              <span class="exec-risk-level-label">Overall Risk</span>
+              <span class="exec-risk-level-value">${escapeHtml(overallRisk.level)}</span>
+            </div>
+            <div class="exec-risk-confidence">
+              <span class="exec-risk-confidence-label">Assessment Confidence</span>
+              <span class="exec-risk-confidence-score">${confidence.score}%</span>
+              <span class="exec-risk-confidence-note">${escapeHtml(confidence.label)}</span>
+            </div>
+            ${comparisonLine}
+          </div>
+        </div>
+        <div class="exec-risk-exposure-col">
+          <div class="exec-risk-section-label">Business exposure</div>
+          <div class="exec-risk-exposure-chips">${exposureChips}</div>
+        </div>
+      </div>
+      ${top3Html}
+    </div>
+  `;
+}
+
 function computeConfidenceScore(findings, summary, scan) {
   const sev = summary.severity_counts || {};
   let score = 100;
@@ -2533,6 +2876,7 @@ function renderScanDetail() {
   }
 
   const confidence = computeConfidenceScore(findings, summary, scan);
+  const overallRisk = computeOverallRiskLevel(findings, summary);
   const reportStatus = getReportStatus(scan.id);
   const generatedDate = formatDate(metadata.completed_at || scan.completed_at || new Date().toISOString());
   const nextSteps = generateNextSteps(findings, summary, comparison, scan);
@@ -2627,9 +2971,13 @@ function renderScanDetail() {
     </div>
   ` : "";
 
+  const execRiskBlockHtml = renderExecutiveRiskBlock(scan, findings, summary, comparison, confidence, overallRisk);
+
   detailEl.innerHTML = `
     ${internal(progressBanner)}
     ${internal(failedBanner)}
+
+    ${execRiskBlockHtml}
 
     <div class="report-mode-toggle-row no-print">
       <button type="button" id="report-mode-btn" class="report-mode-btn">
@@ -2672,22 +3020,6 @@ function renderScanDetail() {
         </div>
       </div>
 
-      ${clientOnly(`
-        <div class="report-confidence-row">
-          <div class="confidence-score-block confidence-score-${confidence.score >= 90 ? "high" : confidence.score >= 75 ? "mid" : confidence.score >= 50 ? "low" : "critical"}">
-            <div class="confidence-score-number">${confidence.score}%</div>
-            <div class="confidence-score-label">${escapeHtml(confidence.label)}</div>
-          </div>
-          ${comparisonStatus === "comparable" ? `
-            <div class="before-after-indicator ${newCount > 0 ? "before-after-warn" : "before-after-clear"}">
-              ${newCount > 0
-                ? `&#9650; ${newCount} new issue${newCount !== 1 ? "s" : ""} since last assessment`
-                : "&#10003; No new risks since last assessment"
-              }
-            </div>
-          ` : ""}
-        </div>
-      `)}
 
       ${clientOnly(execSummaryHtml)}
       ${clientOnly(recommendedActionsHtml)}

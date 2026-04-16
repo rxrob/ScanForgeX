@@ -1,0 +1,127 @@
+The frontend has improved a lot. Keep all backend contracts, API shapes, queueing, polling, scan detail loading, auth profile flows, client report mode, and share/export behavior intact.
+
+This next pass is about turning the empty published workspace into a guided product experience without faking backend data.
+
+Do not break:
+- asset creation
+- verification
+- queue scan
+- ZAP import
+- findings filters
+- scan detail/report rendering
+- client report mode
+- share links
+- exports
+- nav scroll behavior
+
+Implement the following:
+
+1. Add a true empty-workspace first-run state near the top
+- If assets/scans/findings are all zero, show a compact “Start your first assessment” card
+- Include 3 clear actions:
+  - Register your first asset
+  - Verify ownership
+  - Run a passive scan
+- Each action should scroll to the correct section
+- This should disappear automatically once real workspace data exists
+
+2. Add a demo-mode / example-output shell WITHOUT inventing backend records
+- Do not create fake scans in the real data model
+- Instead add a clearly labeled “What a completed report looks like” preview card in the empty state only
+- It should visually demonstrate:
+  - comparison status
+  - severity summary
+  - findings grouping
+  - client report availability
+- Keep it static and obviously labeled as an example preview, not real scan data
+
+3. Improve the top summary when the workspace is empty
+- The top summary should not just show zeros
+- Add muted explanatory labels such as:
+  - No registered assets yet
+  - No completed assessments yet
+  - Run a first scan to unlock findings and reports
+- Keep the counts, but add meaning
+
+4. Strengthen the Queue Scan section
+- If no asset is selected, explain exactly why scanning is blocked
+- If scanners are unavailable, add a short inline “how to unlock” note
+- Improve tool readiness wording so it reads like an operator checklist, not raw state
+Examples:
+  - Passive ready
+  - Nuclei not installed
+  - testssl.sh ready
+  - ZAP import only
+
+5. Add a verification explainer in Asset Detail empty state
+- When no asset is selected, show a compact explanation of what verification unlocks:
+  - passive scans may be allowed early
+  - quick and full scans need verified ownership
+  - verified assets enable stronger change tracking confidence
+- Keep it short and practical
+
+6. Improve empty Auth Profiles section
+- Explain when auth profiles are useful:
+  - authenticated areas
+  - admin panels
+  - internal user paths
+  - API surfaces behind tokens/cookies
+- Add a small warning that secrets stay hidden in the UI
+- Keep it as guidance, not a lecture
+
+7. Add “report readiness” messaging
+- In the Report section empty state, explain the progression:
+  - completed scan loads technical report
+  - client mode creates a cleaner stakeholder view
+  - exports become useful after the first completed scan
+- Make this feel like a reward path
+
+8. Add a lightweight “recommended first path” ribbon
+- A short horizontal ribbon or helper line below the onboarding strip:
+  Register asset → verify ownership → run passive scan → review technical report → generate client report
+- This should be visible in empty or low-data states and fade in importance once the workspace has real activity
+
+9. Improve scan history empty state
+- Instead of generic emptiness, explain what will appear there:
+  - queued
+  - running
+  - completed
+  - failed
+  - baseline/comparison behavior after multiple scans
+- Mention that the second successful scan unlocks better change tracking
+
+10. Add a clearer distinction between technical and client reporting
+- In the Report section, before a scan is selected, show a two-column explanation:
+  - Technical report: raw findings, evidence, tool output
+  - Client report: executive summary, business framing, printable deliverable
+- Keep it compact and visual
+
+11. Add subtle trust cues in the top area
+- Add a compact “Authorized workflow” chip row or micro-panel:
+  - scoped assets
+  - ownership verification
+  - evidence-based findings
+  - exportable reports
+- This should reinforce that the app is controlled and deliberate
+
+12. Improve mobile first-run behavior
+- On small screens, the onboarding strip, summary, and first-run card should stack cleanly
+- Reduce wasted space between helper sections
+- Make sure the top area still communicates the full workflow without feeling tall and bloated
+
+13. Validation
+After changes verify:
+- empty workspace top state renders correctly
+- first-run card disappears once real data exists
+- section scroll buttons work
+- queue scan still works
+- assets still render
+- scan list still renders
+- report section still renders
+- no console errors
+- published empty state feels intentional, not unfinished
+
+Goal:
+Make the published app feel useful and credible even before the first real asset is added.
+Do not fake real backend records.
+Use guidance, preview framing, and better empty-state UX so the product explains itself.

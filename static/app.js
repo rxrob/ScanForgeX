@@ -827,6 +827,106 @@ function renderActivityTimeline() {
   });
 }
 
+function renderFirstRunCard() {
+  const el = document.getElementById("first-run-card");
+  if (!el) return;
+
+  const isEmpty = state.assets.length === 0 && state.scans.length === 0;
+  if (!isEmpty) {
+    el.style.display = "none";
+    return;
+  }
+
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="first-run-card">
+      <div class="first-run-hero">
+        <h2>Start your first assessment</h2>
+        <p>Register an asset you are authorized to assess, verify ownership, then queue a scan. SiteWatch guides you through the whole workflow — registration to client-ready report.</p>
+        <div class="first-run-actions">
+          <button type="button" data-goto="section-register">Register first asset</button>
+          <button type="button" class="secondary" data-goto="section-assets">Verify ownership</button>
+          <button type="button" class="secondary" data-goto="section-register">Run a passive scan</button>
+        </div>
+      </div>
+
+      <div class="first-run-preview">
+        <div class="preview-label">Example output — what a completed assessment looks like</div>
+        <div class="preview-card">
+          <div class="preview-card-header">
+            <span class="preview-card-title">example.com · builtin-passive · Quick</span>
+            <span class="badge badge-completed">completed</span>
+          </div>
+          <div class="preview-comparison-row">
+            <span class="preview-comp-chip prev-new">3 new</span>
+            <span class="preview-comp-chip prev-recurring">12 recurring</span>
+            <span class="preview-comp-chip prev-resolved">2 resolved</span>
+          </div>
+          <div class="preview-severity-row">
+            <span class="preview-sev ps-critical">0 critical</span>
+            <span class="preview-sev ps-high">2 high</span>
+            <span class="preview-sev ps-medium">8 medium</span>
+            <span class="preview-sev ps-low">15 low</span>
+          </div>
+          <div class="preview-findings">
+            <div class="preview-finding"><span class="badge badge-high">high</span> Missing security headers on main domain</div>
+            <div class="preview-finding"><span class="badge badge-medium">medium</span> Insecure cross-origin resource sharing policy</div>
+            <div class="preview-finding preview-finding-more">+ 13 more findings across 3 severity groups</div>
+          </div>
+          <div class="preview-footer-row">
+            <span class="preview-foot-chip">Client report available</span>
+            <span class="preview-foot-chip">PDF / share link ready</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  el.querySelectorAll("[data-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => navigateTo(btn.dataset.goto));
+  });
+}
+
+function renderFirstRunPath() {
+  const el = document.getElementById("first-run-path");
+  if (!el) return;
+
+  const completedScans = state.scans.filter((s) => s.status === "completed").length;
+  const isEarlyState = state.assets.length === 0 || completedScans === 0;
+
+  if (!isEarlyState) {
+    el.style.display = "none";
+    return;
+  }
+
+  const hasAsset = state.assets.length > 0;
+  const hasVerified = state.assets.some((a) => a.verification_status === "verified");
+  const hasScan = state.scans.length > 0;
+  const hasCompleted = completedScans > 0;
+  const hasClientReport = state.scans.some((s) => s.status === "completed" && s.finding_count > 0);
+
+  const steps = [
+    { label: "Register asset", done: hasAsset },
+    { label: "Verify ownership", done: hasVerified },
+    { label: "Run passive scan", done: hasScan },
+    { label: "Review technical report", done: hasCompleted },
+    { label: "Generate client report", done: hasClientReport },
+  ];
+
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="first-run-path">
+      <span class="frp-label">Recommended path</span>
+      <div class="frp-steps">
+        ${steps.map((step, i) => `
+          <span class="frp-step${step.done ? " frp-done" : ""}">${step.label}</span>
+          ${i < steps.length - 1 ? `<span class="frp-arrow">→</span>` : ""}
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
 function renderOnboardingStrip() {
   const el = document.getElementById("onboarding-strip");
   if (!el) return;
@@ -869,19 +969,29 @@ function renderWorkspaceSummary() {
   const el = document.getElementById("workspace-summary");
   if (!el) return;
 
-  if (!state.assets.length && !state.scans.length) {
-    el.style.display = "none";
+  const totalAssets = state.assets.length;
+  const completedScans = state.scans.filter((s) => s.status === "completed").length;
+
+  el.style.display = "";
+
+  if (totalAssets === 0) {
+    el.innerHTML = `
+      <div class="workspace-summary ws-empty-state">
+        <span class="ws-item ws-dim">No registered assets yet</span>
+        <span class="ws-sep">·</span>
+        <span class="ws-item ws-dim">No completed assessments yet</span>
+        <span class="ws-sep">·</span>
+        <span class="ws-item ws-dim">Run a first scan to unlock findings and reports</span>
+      </div>
+    `;
     return;
   }
 
-  const totalAssets = state.assets.length;
   const verified = state.assets.filter((a) => a.verification_status === "verified").length;
-  const completedScans = state.scans.filter((s) => s.status === "completed").length;
   const failedScans = state.scans.filter((s) => s.status === "failed").length;
   const needReview = state.scans.filter((s) => s.status === "completed" && s.finding_count > 0).length;
   const hasBaseline = state.assets.filter((a) => a.latest_scan_status === "completed").length;
 
-  el.style.display = "";
   el.innerHTML = `
     <div class="workspace-summary">
       <span class="ws-item" title="Total registered assets"><strong>${totalAssets}</strong> registered</span>
@@ -904,12 +1014,12 @@ function renderToolReadiness() {
     { id: "builtin-passive", label: "Passive", mode: "builtin" },
     { id: "nuclei", label: "Nuclei", mode: "external" },
     { id: "testssl", label: "testssl.sh", mode: "external" },
-    { id: "zap-import", label: "ZAP import", mode: "import" },
+    { id: "zap-import", label: "ZAP", mode: "import" },
   ];
 
   el.innerHTML = `
     <div class="tool-readiness">
-      <span class="tool-readiness-label">Scanner readiness</span>
+      <span class="tool-readiness-label">Scanner checklist</span>
       <div class="tool-readiness-chips">
         ${tools.map((tool) => {
           let status, statusLabel;
@@ -923,13 +1033,14 @@ function renderToolReadiness() {
               statusLabel = "not found";
             } else if (scanner.available) {
               status = "ready";
-              statusLabel = "installed";
+              statusLabel = "ready";
             } else {
               status = "unavailable";
               statusLabel = "not installed";
             }
           }
-          return `<span class="tool-chip tool-chip-${status}" title="${tool.label}: ${statusLabel}">${tool.label} <span class="tool-chip-status">${statusLabel}</span></span>`;
+          const icon = status === "ready" ? "✓" : status === "import" ? "◎" : "✗";
+          return `<span class="tool-chip tool-chip-${status}" title="${tool.label}: ${statusLabel}"><span class="tool-chip-icon">${icon}</span> ${tool.label} <span class="tool-chip-status">${statusLabel}</span></span>`;
         }).join("")}
       </div>
     </div>
@@ -997,7 +1108,9 @@ function renderDashboard(summary) {
     card.classList.add("metric-clickable");
   });
   renderOnboardingStrip();
+  renderFirstRunPath();
   renderWorkspaceSummary();
+  renderFirstRunCard();
   renderNavDots();
   renderToolReadiness();
   renderSystemStatus();
@@ -1216,7 +1329,19 @@ function renderScans() {
   updateScanFilterHint();
 
   if (!state.scans.length) {
-    list.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#9881;</span><p>Register an asset and run your first scan to begin tracking risk. Choose a scanner and mode from the form above.</p></div>`;
+    list.innerHTML = `
+      <div class="empty-state">
+        <span class="empty-state-icon">&#9881;</span>
+        <p>No scans yet — queue your first assessment from the <strong>Queue Scan</strong> section above.</p>
+        <div class="scan-history-guide">
+          <div class="shg-row"><span class="badge badge-queued">queued</span> Scan is waiting to start</div>
+          <div class="shg-row"><span class="badge badge-running">running</span> Scanner actively probing the target</div>
+          <div class="shg-row"><span class="badge badge-completed">completed</span> Report ready — findings normalized and grouped</div>
+          <div class="shg-row"><span class="badge badge-failed">failed</span> Tool error — check scanner configuration</div>
+          <p class="shg-tip">After two completed scans on the same asset, change tracking activates — new, recurring, and resolved findings are tracked across runs.</p>
+        </div>
+      </div>
+    `;
     if (hint) hint.textContent = "";
     return;
   }
@@ -1896,7 +2021,17 @@ function renderAssetDetail() {
   const detailEl = document.getElementById("asset-detail");
   const detail = state.assetDetail;
   if (!detail) {
-    detailEl.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128274;</span><p>Select an asset from the table to view its verification status, run scans, and attach auth profiles.</p></div>`;
+    detailEl.innerHTML = `
+      <div class="empty-state">
+        <span class="empty-state-icon">&#128274;</span>
+        <p><strong>Select an asset</strong> from the table to open its verification instructions and scan controls.</p>
+        <div class="verification-explainer">
+          <div class="ve-row"><span class="ve-dot ve-passive"></span><span>Passive scans may run before verification is complete</span></div>
+          <div class="ve-row"><span class="ve-dot ve-locked"></span><span>Quick and full scans require verified ownership</span></div>
+          <div class="ve-row"><span class="ve-dot ve-locked"></span><span>Verified assets enable stronger comparison and tracking confidence</span></div>
+        </div>
+      </div>
+    `;
     return;
   }
 
@@ -2237,7 +2372,33 @@ function renderScanDetail() {
   const detailEl = document.getElementById("scan-detail");
   const scan = state.scanDetail;
   if (!scan) {
-    detailEl.innerHTML = `<div class="empty-state"><span class="empty-state-icon">&#128203;</span><p>Select a scan from the Findings & Scans section to review its full report, comparison diff, and export options.</p></div>`;
+    detailEl.innerHTML = `
+      <div class="report-empty-state">
+        <div class="report-cols">
+          <div class="report-col">
+            <h3>Technical report</h3>
+            <ul>
+              <li>Raw findings with evidence and URLs</li>
+              <li>Tool outputs and artifacts</li>
+              <li>Comparison diff — new / recurring / resolved</li>
+              <li>Full audit event timeline</li>
+            </ul>
+            <p class="muted">Available for any completed scan.</p>
+          </div>
+          <div class="report-col">
+            <h3>Client report</h3>
+            <ul>
+              <li>Executive summary (auto-generated)</li>
+              <li>Business-framed severity labels</li>
+              <li>Confidence score + before / after indicator</li>
+              <li>Printable, shareable deliverable</li>
+            </ul>
+            <p class="muted">Activate with "Generate Client Report" after selecting a scan.</p>
+          </div>
+        </div>
+        <p class="report-empty-cta">Select a completed scan from <strong>Findings &amp; Scans</strong> to load either view — or run your first scan to get started.</p>
+      </div>
+    `;
     return;
   }
 
@@ -2846,8 +3007,16 @@ function renderAuthProfiles() {
     container.innerHTML = `
       <div class="empty-state">
         <span class="empty-state-icon">&#128273;</span>
-        <p>No auth profiles yet. Create a bearer token, cookie session, or custom header profile to scan behind authenticated surfaces.</p>
-        <p class="muted">Auth profiles can only be attached to verified assets — complete ownership verification first.</p>
+        <p>No auth profiles yet. Attach one to scan surfaces that require login.</p>
+        <div class="auth-empty-guide">
+          <p class="aeg-label">Useful for:</p>
+          <ul>
+            <li>Admin panels and internal dashboards</li>
+            <li>API surfaces behind bearer tokens or cookies</li>
+            <li>Authenticated user paths requiring session state</li>
+          </ul>
+          <p class="muted aeg-note">Secrets are stored server-side and masked in the UI. Auth profiles can only be attached to verified assets.</p>
+        </div>
       </div>
     `;
     return;

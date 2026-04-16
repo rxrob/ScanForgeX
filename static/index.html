@@ -8,10 +8,73 @@
   </head>
   <body>
     <div id="onboarding-root" hidden></div>
-    <div id="auth-screen" style="display:none">
-      <div class="auth-container">
-        <h1 class="auth-title">SiteWatch</h1>
-        <p class="auth-subtitle">Security assessment workspace</p>
+
+    <!-- Signed-out marketing shell. Replaces the bare login screen. -->
+    <div id="auth-screen" class="marketing-shell" style="display:none">
+      <header class="marketing-nav">
+        <div class="marketing-brand">SiteWatch</div>
+        <div class="marketing-nav-actions">
+          <button type="button" class="btn-ghost" id="mkt-signin-link">Sign in</button>
+          <button type="button" class="btn-primary" id="mkt-signup-link">Create account</button>
+        </div>
+      </header>
+
+      <section class="marketing-hero">
+        <div class="marketing-hero-text">
+          <h1>Find security risks on your sites — before attackers do.</h1>
+          <p class="marketing-sub">Verify ownership, run authorized scans, and ship client-ready reports in minutes.</p>
+          <div class="marketing-cta-row">
+            <button type="button" class="btn-primary marketing-cta" id="mkt-cta-signup">Create account</button>
+            <button type="button" class="btn-ghost marketing-cta" id="mkt-cta-signin">Sign in</button>
+          </div>
+        </div>
+        <div class="marketing-hero-card" aria-hidden="true">
+          <div class="sample-report">
+            <div class="sample-report-head">
+              <div>
+                <div class="sample-report-title">example.com — Quick Scan</div>
+                <div class="sample-report-meta">12 findings · 2 critical · 3 high</div>
+              </div>
+              <span class="sample-report-badge">Sample report</span>
+            </div>
+            <ul class="sample-report-findings">
+              <li><span class="sev sev-crit">CRIT</span>Exposed admin endpoint without auth</li>
+              <li><span class="sev sev-high">HIGH</span>Missing Content-Security-Policy</li>
+              <li><span class="sev sev-med">MED</span>Weak TLS cipher suite enabled</li>
+              <li><span class="sev sev-low">LOW</span>Server header reveals software version</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="marketing-how">
+        <h2>How it works</h2>
+        <ol class="marketing-steps">
+          <li>
+            <div class="marketing-step-num">1</div>
+            <h3>Connect a site</h3>
+            <p>Add the hostname you own and verify with DNS, file, or meta-tag.</p>
+          </li>
+          <li>
+            <div class="marketing-step-num">2</div>
+            <h3>Run an authorized scan</h3>
+            <p>Quick or full scan — only against assets you've proven you own.</p>
+          </li>
+          <li>
+            <div class="marketing-step-num">3</div>
+            <h3>Share the report</h3>
+            <p>Export PDF or send a scoped share link to your client or team.</p>
+          </li>
+        </ol>
+      </section>
+    </div>
+
+    <!-- Auth modal (login + register), opened from marketing CTAs. -->
+    <div id="auth-modal" class="auth-modal-backdrop" style="display:none" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+      <div class="auth-modal-card">
+        <button type="button" class="auth-modal-close" id="auth-modal-close" aria-label="Close">&times;</button>
+        <h2 class="auth-title" id="auth-modal-title">Sign in</h2>
+        <p class="auth-subtitle">Welcome back to SiteWatch</p>
         <div id="auth-error" class="auth-error" style="display:none"></div>
         <form id="login-form" class="auth-form">
           <input type="email" id="auth-email" placeholder="Email" required autocomplete="email" />
@@ -29,20 +92,31 @@
       </div>
     </div>
 
-    <nav class="workspace-nav" id="workspace-nav" style="display:none">
-      <a class="workspace-tab" href="#section-register" data-nav-target="section-register">Queue Scan</a>
-      <a class="workspace-tab" href="#section-assets" data-nav-target="section-assets">Assets</a>
-      <a class="workspace-tab" href="#section-findings" data-nav-target="section-findings">Findings &amp; Scans</a>
-      <a class="workspace-tab" href="#section-auth" data-nav-target="section-auth">Auth Profiles</a>
-      <a class="workspace-tab" href="#section-detail" data-nav-target="section-detail">Report</a>
-      <a class="workspace-tab" href="#section-schedules" data-nav-target="section-schedules">Schedules</a>
-      <a class="workspace-tab" href="#section-alerts" data-nav-target="section-alerts">Alerts <span id="alert-badge" class="nav-alert-badge" style="display:none"></span></a>
-      <a class="workspace-tab" href="#section-integrations" data-nav-target="section-integrations">Integrations</a>
-      <a class="workspace-tab" href="#section-team" data-nav-target="section-team">Team</a>
-      <a class="workspace-tab" href="#section-clients" data-nav-target="section-clients">Clients</a>
-      <a class="workspace-tab" href="#section-jobs" data-nav-target="section-jobs">Jobs <span id="jobs-badge" class="nav-alert-badge" style="display:none"></span></a>
+    <!-- Condensed signed-in nav: Dashboard | Sites | Scans | Reports | Clients | More -->
+    <nav class="workspace-nav workspace-nav-condensed" id="workspace-nav" style="display:none">
+      <a class="workspace-tab" href="#section-welcome" data-nav-target="section-welcome">Dashboard</a>
+      <a class="workspace-tab" href="#section-assets" data-nav-target="section-assets">Sites</a>
+      <a class="workspace-tab" href="#section-findings" data-nav-target="section-findings">Scans</a>
+      <a class="workspace-tab" href="#section-detail" data-nav-target="section-detail">Reports</a>
+      <a class="workspace-tab" href="#section-clients" data-nav-target="section-clients" data-lock="admin">Clients</a>
+      <details class="workspace-more" id="workspace-more">
+        <summary class="workspace-tab workspace-more-summary">More</summary>
+        <div class="workspace-more-menu">
+          <a class="workspace-more-item" href="#section-register" data-nav-target="section-register" data-lock="needs-asset">Queue Scan</a>
+          <a class="workspace-more-item" href="#section-auth" data-nav-target="section-auth" data-lock="needs-verified">Auth Profiles</a>
+          <a class="workspace-more-item" href="#section-schedules" data-nav-target="section-schedules" data-lock="needs-scan">Schedules</a>
+          <a class="workspace-more-item" href="#section-alerts" data-nav-target="section-alerts" data-lock="needs-scan">Alerts <span id="alert-badge" class="nav-alert-badge" style="display:none"></span></a>
+          <a class="workspace-more-item" href="#section-integrations" data-nav-target="section-integrations" data-lock="needs-scan">Integrations</a>
+          <a class="workspace-more-item" href="#section-team" data-nav-target="section-team" data-lock="admin">Team</a>
+          <a class="workspace-more-item" href="#section-jobs" data-nav-target="section-jobs" data-lock="admin">Jobs <span id="jobs-badge" class="nav-alert-badge" style="display:none"></span></a>
+          <a class="workspace-more-item" href="#section-zap" data-nav-target="section-zap" data-lock="admin">ZAP Import</a>
+        </div>
+      </details>
       <span id="user-nav-info" class="user-nav-info"></span>
     </nav>
+
+    <!-- First-run guided dashboard (visible only when body.is-first-run) -->
+    <div id="first-run-dashboard" style="display:none"></div>
 
     <div id="onboarding-strip"></div>
     <div id="first-run-path"></div>

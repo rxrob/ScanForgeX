@@ -1573,6 +1573,7 @@ function renderAssets() {
     .join("");
 
   bindAssetDetailClicks(tbody);
+  if (typeof applyAppMode === "function") applyAppMode();
 }
 
 function renderFindings() {
@@ -1723,6 +1724,7 @@ function renderScans() {
     .join("");
 
   bindScanDetailClicks(list);
+  if (typeof applyAppMode === "function") applyAppMode();
 }
 
 function comparisonFindingList(items, emptyLabel) {
@@ -7173,17 +7175,155 @@ function initJobsTab() {
 }
 
 function showAuthScreen() {
+  document.body.classList.add("signed-out");
+  document.body.classList.remove("is-authed", "is-first-run", "has-asset", "has-verified-asset", "has-completed-scan", "is-admin");
   document.getElementById("auth-screen").style.display = "";
   document.getElementById("workspace-nav").style.display = "none";
   document.querySelector(".shell").style.display = "none";
+  closeAuthModal();
 }
 
 function showApp() {
+  document.body.classList.remove("signed-out");
+  document.body.classList.add("is-authed");
   document.getElementById("auth-screen").style.display = "none";
   document.getElementById("workspace-nav").style.display = "";
   document.querySelector(".shell").style.display = "";
+  closeAuthModal();
   updateUserNav();
   applyRoleRestrictions();
+  applyAppMode();
+}
+
+// =====================================================================
+// Two-mode UX: app-mode classes + first-run dashboard
+// =====================================================================
+function _completedScanCount() {
+  const list = Array.isArray(state.scans) ? state.scans : [];
+  return list.filter((s) => String(s.status || "").toLowerCase() === "completed").length;
+}
+function _verifiedAssetCount() {
+  const list = Array.isArray(state.assets) ? state.assets : [];
+  return list.filter((a) => String(a.verification_status || "").toLowerCase() === "verified").length;
+}
+
+function applyAppMode() {
+  // Recomputes body classes that drive progressive-unlock CSS rules.
+  // Safe to call repeatedly from any render path.
+  if (!state.currentUser) return;
+  const body = document.body;
+  const assetCount = Array.isArray(state.assets) ? state.assets.length : 0;
+  const verifiedCount = _verifiedAssetCount();
+  const completed = _completedScanCount();
+  const isAdmin = String(state.currentUser.role || "").toLowerCase() === "admin";
+  const onbDone = !!state.currentUser.onboarding_complete;
+
+  body.classList.toggle("has-asset", assetCount > 0);
+  body.classList.toggle("has-verified-asset", verifiedCount > 0);
+  body.classList.toggle("has-completed-scan", completed > 0);
+  body.classList.toggle("is-admin", isAdmin);
+  // First-run = signed in but never completed a scan. Once onboarding is
+  // marked done by the user, we still keep first-run mode until the
+  // first completed scan exists, so the checklist stays useful.
+  body.classList.toggle("is-first-run", completed === 0);
+
+  renderFirstRunDashboard({ assetCount, verifiedCount, completed, onbDone });
+}
+
+function renderFirstRunDashboard(ctx) {
+  const root = document.getElementById("first-run-dashboard");
+  if (!root) return;
+  if (!document.body.classList.contains("is-first-run")) {
+    root.innerHTML = "";
+    return;
+  }
+  const { assetCount, verifiedCount, completed } = ctx;
+  // Step status: done if prerequisite met, active if it's the next thing,
+  // locked if a prior step isn't done.
+  const steps = [
+    { key: "add",    title: "Add a site",         desc: "Tell SiteWatch which hostname you own.", target: "section-register", done: assetCount > 0 },
+    { key: "verify", title: "Verify ownership",   desc: "Prove control via DNS, file, or meta-tag.", target: "section-assets",   done: verifiedCount > 0, requires: assetCount > 0 },
+    { key: "scan",   title: "Run your first scan", desc: "Quick or full scan against a verified asset.", target: "section-register", done: completed > 0,    requires: verifiedCount > 0 },
+    { key: "review", title: "Review findings",     desc: "See what's exposed and how to fix it.", target: "section-findings", done: completed > 0,    requires: completed > 0 },
+    { key: "share",  title: "Share the report",    desc: "Send a scoped link or export PDF.", target: "section-detail",   done: false,            requires: completed > 0 },
+  ];
+  // Find the first non-done step → that's "active". Earlier completed
+  // steps stay green; later steps without prereqs stay locked.
+  const activeIdx = steps.findIndex((s) => !s.done && (s.requires === undefined || s.requires));
+  const ctaLabels = {
+    add:    "Connect site",
+    verify: "Verify now",
+    scan:   "Run first scan",
+    review: "View findings",
+    share:  "Generate report",
+  };
+  const stepsHtml = steps.map((s, i) => {
+    const locked = !s.done && s.requires === false;
+    const active = i === activeIdx && !s.done;
+    const cls = ["fr-step"];
+    if (s.done) cls.push("fr-done");
+    else if (active) cls.push("fr-active");
+    else if (locked) cls.push("fr-locked");
+    const ctaLabel = s.done ? "Done" : ctaLabels[s.key];
+    const disabled = locked ? "disabled" : "";
+    return `
+      <div class="${cls.join(" ")}">
+        <div class="fr-step-num">${s.done ? "✓" : (i + 1)}</div>
+        <div class="fr-step-body">
+          <div class="fr-step-title">${escapeHtml(s.title)}</div>
+          <div class="fr-step-desc">${escapeHtml(s.desc)}</div>
+        </div>
+        <button class="fr-step-cta" data-fr-target="${s.target}" ${disabled}>${escapeHtml(ctaLabel)}</button>
+      </div>
+    `;
+  }).join("");
+  root.innerHTML = `
+    <article class="fr-hero">
+      <h2>Secure your first site</h2>
+      <p>Connect a site, verify ownership, run a scan, and generate your first report.</p>
+      <div class="fr-hero-actions">
+        <button class="btn-primary" data-fr-target="section-register">Connect site</button>
+      </div>
+    </article>
+    <div class="fr-checklist">${stepsHtml}</div>
+  `;
+  root.querySelectorAll("[data-fr-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.disabled) return;
+      navigateTo(btn.dataset.frTarget);
+    });
+  });
+}
+
+// ---------- Auth modal open/close ----------
+function openAuthModal(mode) {
+  const modal = document.getElementById("auth-modal");
+  if (!modal) return;
+  modal.style.display = "";
+  const loginForm = document.getElementById("login-form");
+  const registerForm = document.getElementById("register-form");
+  const showRegLink = document.getElementById("auth-show-register");
+  const showLoginWrap = document.getElementById("auth-show-login-wrap");
+  const title = document.getElementById("auth-modal-title");
+  const authError = document.getElementById("auth-error");
+  if (authError) authError.style.display = "none";
+  if (mode === "register") {
+    loginForm.style.display = "none";
+    if (showRegLink && showRegLink.parentElement) showRegLink.parentElement.style.display = "none";
+    registerForm.style.display = "";
+    showLoginWrap.style.display = "";
+    if (title) title.textContent = "Create your account";
+  } else {
+    loginForm.style.display = "";
+    if (showRegLink && showRegLink.parentElement) showRegLink.parentElement.style.display = "";
+    registerForm.style.display = "none";
+    showLoginWrap.style.display = "none";
+    if (title) title.textContent = "Sign in";
+  }
+}
+function closeAuthModal() {
+  const modal = document.getElementById("auth-modal");
+  if (modal) modal.style.display = "none";
 }
 
 function updateUserNav() {
@@ -7244,6 +7384,8 @@ let _onboardingState = null;
 
 async function routeAfterAuth() {
   // Decide whether to show the dashboard or the onboarding overlay.
+  // Always tear down the auth modal first so it can't sit on top of either.
+  closeAuthModal();
   if (!state.currentUser) { showAuthScreen(); return; }
   if (state.currentUser.onboarding_complete) {
     hideOnboardingOverlay();
@@ -7566,6 +7708,26 @@ function setupAuthForms() {
   const showLoginLink = document.getElementById("auth-show-login");
   const showLoginWrap = document.getElementById("auth-show-login-wrap");
 
+  // Marketing CTAs → open the auth modal in the right mode.
+  document.getElementById("mkt-signin-link")?.addEventListener("click", () => openAuthModal("login"));
+  document.getElementById("mkt-cta-signin")?.addEventListener("click", () => openAuthModal("login"));
+  document.getElementById("mkt-signup-link")?.addEventListener("click", () => openAuthModal("register"));
+  document.getElementById("mkt-cta-signup")?.addEventListener("click", () => openAuthModal("register"));
+  document.getElementById("auth-modal-close")?.addEventListener("click", closeAuthModal);
+  document.getElementById("auth-modal")?.addEventListener("click", (e) => {
+    if (e.target.id === "auth-modal") closeAuthModal();
+  });
+
+  // "More" dropdown items navigate via the same scroll behavior as tabs.
+  document.querySelectorAll(".workspace-more-item[data-nav-target]").forEach((item) => {
+    item.addEventListener("click", (e) => {
+      e.preventDefault();
+      navigateTo(item.dataset.navTarget);
+      const more = document.getElementById("workspace-more");
+      if (more) more.removeAttribute("open");
+    });
+  });
+
   showRegLink?.addEventListener("click", (e) => {
     e.preventDefault();
     loginForm.style.display = "none";
@@ -7573,6 +7735,7 @@ function setupAuthForms() {
     registerForm.style.display = "";
     showLoginWrap.style.display = "";
     authError.style.display = "none";
+    const t = document.getElementById("auth-modal-title"); if (t) t.textContent = "Create your account";
   });
 
   showLoginLink?.addEventListener("click", (e) => {
@@ -7582,6 +7745,7 @@ function setupAuthForms() {
     loginForm.style.display = "";
     showRegLink.parentElement.style.display = "";
     authError.style.display = "none";
+    const t = document.getElementById("auth-modal-title"); if (t) t.textContent = "Sign in";
   });
 
   loginForm?.addEventListener("submit", async (e) => {

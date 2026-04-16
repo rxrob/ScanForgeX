@@ -6890,3 +6890,256 @@ a.badge-ticket:hover {
   .onb-actions{flex-direction:column;align-items:stretch}
   .onb-actions .primary-cta{width:100%;text-align:center}
 }
+
+/* =====================================================================
+   Two-mode UX: signed-out marketing shell + signed-in app.
+   Visibility is driven by classes on <body>:
+     - body.signed-out      → marketing only, app/nav/onboarding hidden
+     - body.is-authed       → marketing hidden, app/nav visible
+     - body.is-first-run    → no completed scans yet → hide advanced sections
+     - body.has-asset, .has-verified-asset, .has-completed-scan → unlocks
+     - body.is-admin        → admin nav items visible
+   ===================================================================== */
+
+/* Default: hide app shell until JS decides which mode we're in. */
+body:not(.is-authed) #workspace-nav,
+body:not(.is-authed) .shell,
+body:not(.is-authed) #first-run-dashboard,
+body:not(.is-authed) #onboarding-strip,
+body:not(.is-authed) #first-run-path { display: none !important; }
+body.is-authed #auth-screen { display: none !important; }
+
+/* First-run hides advanced/admin sections + the dense metric cards row. */
+body.is-first-run #section-auth,
+body.is-first-run #section-zap,
+body.is-first-run #section-schedules,
+body.is-first-run #section-alerts,
+body.is-first-run #section-integrations,
+body.is-first-run #section-team,
+body.is-first-run #section-clients,
+body.is-first-run #section-jobs,
+body.is-first-run #summary-cards,
+body.is-first-run #attention-panel,
+body.is-first-run #activity-timeline,
+body.is-first-run #attack-surface-card,
+body.is-first-run #live-queue,
+body.is-first-run #workspace-summary,
+body.is-first-run #first-scan-discovery { display: none !important; }
+body.is-first-run #first-run-dashboard { display: block !important; }
+
+/* Progressive unlock — nav items hidden until prerequisites are met. */
+body:not(.has-asset) [data-lock="needs-asset"] { display: none !important; }
+body:not(.has-verified-asset) [data-lock="needs-verified"] { display: none !important; }
+body:not(.has-completed-scan) [data-lock="needs-scan"] { display: none !important; }
+body:not(.is-admin) [data-lock="admin"],
+body.is-first-run [data-lock="admin"] { display: none !important; }
+
+/* Belt-and-suspenders: hide admin sections in the page body too, even if
+   permission-based code paths try to reveal them for non-admin roles. */
+body:not(.is-admin) #section-team,
+body:not(.is-admin) #section-clients,
+body:not(.is-admin) #section-jobs { display: none !important; }
+
+/* ---------- Marketing shell ---------- */
+.marketing-shell {
+  min-height: 100vh;
+  padding: 0 0 80px;
+}
+.marketing-nav {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 22px 5vw;
+}
+.marketing-brand {
+  font-family: var(--font-display);
+  font-size: 26px; font-weight: 600; letter-spacing: 0.5px;
+  color: var(--brand-deep);
+}
+.marketing-nav-actions { display: flex; gap: 10px; }
+.btn-ghost {
+  background: transparent; color: var(--brand-deep);
+  border: 1px solid var(--border); padding: 0.6rem 1rem;
+}
+.btn-ghost:hover:not(:disabled) { background: rgba(157, 77, 36, 0.08); }
+.marketing-hero {
+  display: grid; grid-template-columns: 1.1fr 0.9fr;
+  gap: 48px; align-items: center;
+  max-width: 1180px; margin: 40px auto 0; padding: 40px 5vw;
+}
+.marketing-hero-text h1 {
+  font-family: var(--font-display);
+  font-size: clamp(34px, 5vw, 56px); line-height: 1.05;
+  margin: 0 0 18px; color: var(--text);
+}
+.marketing-sub {
+  font-size: 19px; color: var(--muted); margin: 0 0 28px; max-width: 560px;
+}
+.marketing-cta-row { display: flex; gap: 12px; flex-wrap: wrap; }
+.marketing-cta { padding: 0.95rem 1.6rem; font-size: 16px; }
+.marketing-hero-card {
+  background: var(--surface-strong); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 22px;
+  box-shadow: var(--shadow);
+}
+.sample-report-head {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+  margin-bottom: 14px;
+}
+.sample-report-title { font-weight: 600; font-size: 16px; color: var(--text); }
+.sample-report-meta { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.sample-report-badge {
+  background: rgba(101, 49, 29, 0.1); color: var(--brand-deep);
+  padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.5px;
+}
+.sample-report-findings {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.sample-report-findings li {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; background: rgba(255, 250, 243, 0.6);
+  border: 1px solid var(--border); border-radius: 12px;
+  font-size: 14px; color: var(--text);
+}
+.sev {
+  font-size: 10px; font-weight: 700; padding: 3px 7px; border-radius: 4px;
+  color: #fff; min-width: 36px; text-align: center;
+}
+.sev-crit { background: var(--critical); }
+.sev-high { background: var(--high); }
+.sev-med  { background: var(--medium); }
+.sev-low  { background: var(--low); }
+.marketing-how { max-width: 1180px; margin: 60px auto 0; padding: 0 5vw; }
+.marketing-how h2 {
+  font-family: var(--font-display); font-size: 32px;
+  margin: 0 0 24px; color: var(--text);
+}
+.marketing-steps {
+  list-style: none; padding: 0; margin: 0;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px;
+}
+.marketing-steps li {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 24px;
+}
+.marketing-step-num {
+  width: 38px; height: 38px; border-radius: 50%;
+  background: var(--brand); color: #fff; display: flex;
+  align-items: center; justify-content: center;
+  font-weight: 700; font-size: 16px; margin-bottom: 12px;
+}
+.marketing-steps h3 { margin: 0 0 8px; font-size: 18px; color: var(--text); }
+.marketing-steps p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+@media (max-width: 800px) {
+  .marketing-hero { grid-template-columns: 1fr; gap: 32px; }
+  .marketing-steps { grid-template-columns: 1fr; }
+  .marketing-nav-actions .btn-ghost { display: none; }
+}
+
+/* ---------- Auth modal ---------- */
+.auth-modal-backdrop {
+  position: fixed; inset: 0;
+  background: rgba(20, 16, 10, 0.55);
+  display: flex; align-items: center; justify-content: center;
+  z-index: 9000; padding: 20px;
+}
+.auth-modal-card {
+  background: var(--surface-strong); border-radius: var(--radius);
+  padding: 32px 28px; width: 100%; max-width: 420px;
+  position: relative; box-shadow: var(--shadow);
+}
+.auth-modal-close {
+  position: absolute; top: 12px; right: 14px;
+  background: transparent; color: var(--muted);
+  border: none; font-size: 28px; line-height: 1;
+  padding: 4px 10px; border-radius: 8px;
+}
+.auth-modal-close:hover:not(:disabled) {
+  background: rgba(0,0,0,0.05); color: var(--text); transform: none;
+}
+
+/* ---------- Condensed nav with More dropdown ---------- */
+.workspace-nav-condensed {
+  display: flex; align-items: center; gap: 6px;
+  flex-wrap: wrap;
+}
+.workspace-more { position: relative; }
+.workspace-more-summary {
+  list-style: none; cursor: pointer;
+}
+.workspace-more-summary::-webkit-details-marker { display: none; }
+.workspace-more-summary::after { content: " ▾"; font-size: 10px; opacity: 0.7; }
+.workspace-more[open] .workspace-more-summary { background: rgba(157, 77, 36, 0.15); }
+.workspace-more-menu {
+  position: absolute; top: calc(100% + 6px); left: 0;
+  background: var(--surface-strong); border: 1px solid var(--border);
+  border-radius: 14px; padding: 6px;
+  min-width: 200px; box-shadow: var(--shadow);
+  display: flex; flex-direction: column; gap: 2px; z-index: 500;
+}
+.workspace-more-item {
+  display: block; padding: 10px 14px; border-radius: 10px;
+  color: var(--text); text-decoration: none; font-size: 14px;
+}
+.workspace-more-item:hover { background: rgba(157, 77, 36, 0.1); }
+@media (max-width: 720px) {
+  .workspace-more-menu { right: 0; left: auto; }
+}
+
+/* ---------- First-run dashboard hero + 5-step checklist ---------- */
+#first-run-dashboard {
+  max-width: 1180px; margin: 24px auto 0; padding: 0 5vw;
+}
+.fr-hero {
+  background: var(--surface-strong); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 32px;
+  box-shadow: var(--shadow); margin-bottom: 22px;
+}
+.fr-hero h2 {
+  font-family: var(--font-display); font-size: 30px; margin: 0 0 8px;
+}
+.fr-hero p { color: var(--muted); margin: 0 0 16px; font-size: 16px; }
+.fr-hero-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.fr-checklist {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 22px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.fr-step {
+  display: flex; align-items: center; gap: 14px;
+  padding: 14px; border-radius: 14px;
+  background: rgba(255, 250, 243, 0.5);
+  border: 1px solid transparent;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.fr-step.fr-active {
+  background: rgba(157, 77, 36, 0.08);
+  border-color: rgba(157, 77, 36, 0.3);
+}
+.fr-step.fr-done { opacity: 0.7; }
+.fr-step-num {
+  width: 32px; height: 32px; border-radius: 50%;
+  background: var(--border); color: var(--text);
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; flex-shrink: 0;
+}
+.fr-step.fr-active .fr-step-num { background: var(--brand); color: #fff; }
+.fr-step.fr-done .fr-step-num { background: var(--success); color: #fff; }
+.fr-step-body { flex: 1; min-width: 0; }
+.fr-step-title { font-weight: 600; color: var(--text); }
+.fr-step-desc { font-size: 13px; color: var(--muted); margin-top: 2px; }
+.fr-step-cta {
+  padding: 0.55rem 0.95rem; font-size: 13px;
+  background: var(--brand); color: #fff;
+}
+.fr-step.fr-locked .fr-step-cta {
+  background: rgba(0,0,0,0.1); color: var(--muted); cursor: not-allowed;
+}
+.fr-step.fr-done .fr-step-cta {
+  background: transparent; color: var(--success);
+  border: 1px solid var(--success);
+}
+@media (max-width: 600px) {
+  .fr-step { flex-direction: column; align-items: flex-start; }
+  .fr-step-cta { width: 100%; text-align: center; }
+}

@@ -1,0 +1,98 @@
+The current frontend exposes too much of the full application at once. Reorganize the UX into a clean two-mode structure: signed-out marketing shell and signed-in guided product onboarding.
+
+Goals:
+Reduce clutter, force first-time users through the correct setup sequence, and hide advanced/admin features until the user completes their first successful scan.
+
+1. Signed-out experience
+- If no authenticated session, do NOT render the full workspace.
+- Show a lightweight public homepage only:
+  - headline
+  - short subheadline
+  - primary CTA: Create account
+  - secondary CTA: Sign in
+  - 3-step "How it works"
+  - one sample report preview card
+- Remove/hide the full nav and all operational sections for logged-out users.
+
+2. Signed-in first-run experience
+- If authenticated and the user has no completed scans, render a guided onboarding dashboard instead of the full workspace.
+- Show only:
+  - onboarding progress card
+  - Connect site step
+  - ownership verification step
+  - first scan step
+  - first results step
+  - generate/share report step
+- Hide or collapse these sections until after first completed scan:
+  - Auth Profiles
+  - ZAP Import
+  - Schedules
+  - Alerts
+  - Integrations
+  - Team
+  - Clients
+  - Jobs
+
+3. Progressive unlock rules
+- Queue Scan should remain locked until at least one asset exists.
+- Quick/full scanning should remain locked until the asset is verified.
+- Alerts/integrations unlock after first completed scan.
+- Schedules unlock after first completed scan.
+- Auth profiles unlock after first verified asset.
+- Team/Clients/Jobs only appear for admin users after onboarding is complete.
+
+4. Navigation redesign
+- Replace current top-level nav with:
+  - Dashboard
+  - Sites
+  - Scans
+  - Reports
+  - Clients
+  - More
+- Put advanced/admin items into More:
+  - Auth Profiles
+  - Schedules
+  - Alerts
+  - Integrations
+  - Team
+  - Jobs
+  - ZAP Import
+- If onboarding is incomplete, nav should emphasize only the next required step.
+
+5. New first-run dashboard
+- Add one central hero card:
+  - title: "Secure your first site"
+  - subtitle: "Connect a site, verify ownership, run a scan, and generate your first report."
+- Add a visible 5-step checklist:
+  1. Add site
+  2. Verify ownership
+  3. Run first scan
+  4. Review findings
+  5. Share report
+- Add a "Try sample data" path for brand-new users.
+
+6. Step behavior
+- Clicking each onboarding step should scroll/open the exact relevant section.
+- Do not allow the user to skip ahead if prerequisites are not complete.
+- Always show one clear primary CTA:
+  - "Connect site"
+  - "Verify now"
+  - "Run first scan"
+  - "View findings"
+  - "Generate report"
+  - "Share report"
+
+7. Information architecture cleanup
+- Move explanatory copy closer to actions.
+- Reduce visible text blocks.
+- Convert large sections into cards with clear titles and one-sentence helper text.
+- Make the product feel like a guided workflow, not an admin console.
+
+8. Validation
+- Verify logged-out homepage renders without the app shell.
+- Verify first-time signed-in user sees guided onboarding only.
+- Verify advanced sections appear only after unlock conditions are met.
+- Verify nav changes work on mobile and desktop.
+
+Do not change backend scan/verification/report contracts unless necessary.
+Prefer frontend reorganization, visibility rules, and conditional rendering over backend rewrites.

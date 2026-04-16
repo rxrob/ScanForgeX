@@ -1043,6 +1043,7 @@ th {
 .workspace-tab {
   display: inline-flex;
   align-items: center;
+  gap: 0.4rem;
   padding: 0.7rem 1.1rem;
   font-size: 0.82rem;
   font-weight: 600;
@@ -1052,11 +1053,29 @@ th {
   border-bottom: 2px solid transparent;
   transition: color 120ms ease, border-color 120ms ease;
   white-space: nowrap;
+  position: relative;
 }
 
 .workspace-tab:hover {
   color: var(--brand);
   border-bottom-color: var(--brand);
+}
+
+.workspace-tab.is-active {
+  color: var(--brand-deep);
+  border-bottom-color: var(--brand-deep);
+}
+
+.workspace-tab.has-dot::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand);
+  flex-shrink: 0;
+  margin-top: -6px;
+  align-self: flex-start;
 }
 
 .filter-bar {
@@ -2447,5 +2466,355 @@ th {
 
   section {
     page-break-before: auto;
+  }
+
+  #onboarding-strip {
+    display: none !important;
+  }
+}
+
+/* ── Onboarding strip ───────────────────────────────────────── */
+
+#onboarding-strip {
+  position: sticky;
+  top: 41px;
+  z-index: 190;
+  background: rgba(245, 239, 230, 0.96);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+  padding: 0 max(1rem, calc(50vw - 590px));
+}
+
+.onboarding-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.52rem 0;
+  flex-wrap: wrap;
+}
+
+.onboarding-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-right: 0.25rem;
+  white-space: nowrap;
+}
+
+.onboarding-all-done .onboarding-label {
+  color: var(--success);
+}
+
+.onboarding-steps {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.onboarding-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.28rem 0.72rem;
+  border-radius: 20px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+  white-space: nowrap;
+}
+
+.onboarding-step:hover {
+  border-color: var(--brand);
+  color: var(--brand-deep);
+  background: rgba(157, 77, 36, 0.05);
+  transform: none;
+  filter: none;
+}
+
+.onboarding-step.is-done {
+  border-color: rgba(39, 80, 67, 0.35);
+  background: rgba(39, 80, 67, 0.06);
+  color: var(--success);
+}
+
+.onboarding-step-num {
+  font-size: 0.72rem;
+  font-weight: 800;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.06);
+  flex-shrink: 0;
+}
+
+.onboarding-step.is-done .onboarding-step-num {
+  background: rgba(39, 80, 67, 0.15);
+  color: var(--success);
+}
+
+.onboarding-sep {
+  font-size: 0.85rem;
+  color: var(--border);
+  user-select: none;
+}
+
+/* ── Capability row (hero) ──────────────────────────────────── */
+
+.capability-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.85rem;
+}
+
+.cap-chip {
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 0.22rem 0.65rem;
+  border-radius: 20px;
+  background: rgba(157, 77, 36, 0.07);
+  border: 1px solid rgba(157, 77, 36, 0.18);
+  color: var(--brand-deep);
+}
+
+/* ── Section "why this matters" line ────────────────────────── */
+
+.section-why {
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin: 0.2rem 0 0;
+  line-height: 1.5;
+  font-style: italic;
+}
+
+/* ── Workspace summary bar ──────────────────────────────────── */
+
+#workspace-summary {
+  padding: 0.5rem max(1rem, calc(50vw - 590px));
+  background: rgba(245, 239, 230, 0.6);
+  border-bottom: 1px solid var(--border);
+}
+
+.workspace-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+}
+
+.ws-sep {
+  color: var(--border);
+  font-size: 0.9rem;
+}
+
+.ws-item {
+  color: var(--text);
+}
+
+.ws-item strong {
+  font-weight: 700;
+}
+
+.ws-dim {
+  color: var(--muted);
+}
+
+.ws-ok {
+  color: var(--success);
+}
+
+.ws-warn {
+  color: var(--medium);
+}
+
+.ws-err {
+  color: var(--high);
+}
+
+/* ── Tool readiness ─────────────────────────────────────────── */
+
+.tool-readiness {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  background: rgba(63, 43, 19, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.tool-readiness-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-right: 0.15rem;
+  white-space: nowrap;
+}
+
+.tool-readiness-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 0.22rem 0.65rem;
+  border-radius: 20px;
+}
+
+.tool-chip-ready {
+  background: rgba(39, 80, 67, 0.07);
+  border: 1px solid rgba(39, 80, 67, 0.2);
+  color: var(--success);
+}
+
+.tool-chip-unavailable {
+  background: rgba(100, 116, 139, 0.06);
+  border: 1px solid rgba(100, 116, 139, 0.18);
+  color: var(--muted);
+}
+
+.tool-chip-import {
+  background: rgba(157, 77, 36, 0.06);
+  border: 1px solid rgba(157, 77, 36, 0.15);
+  color: var(--brand-deep);
+}
+
+.tool-chip-status {
+  font-size: 0.7rem;
+  font-weight: 500;
+  opacity: 0.75;
+}
+
+/* ── Asset table capability pills ───────────────────────────── */
+
+.asset-cap-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.4rem;
+}
+
+.cap-pill {
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 0.12rem 0.5rem;
+  border-radius: 20px;
+}
+
+.cap-pill-ok {
+  background: rgba(39, 80, 67, 0.08);
+  border: 1px solid rgba(39, 80, 67, 0.18);
+  color: var(--success);
+}
+
+.cap-pill-dim {
+  background: rgba(100, 116, 139, 0.06);
+  border: 1px solid rgba(100, 116, 139, 0.14);
+  color: var(--muted);
+}
+
+/* ── Scan card next action line ─────────────────────────────── */
+
+.scan-next-action {
+  margin: 0.25rem 0 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.scan-next-action .scan-next-hint {
+  color: var(--muted);
+}
+
+/* ── Scan card visual hierarchy ─────────────────────────────── */
+
+.scan-priority-low article,
+article.scan.scan-priority-low {
+  opacity: 0.8;
+}
+
+article.scan.scan-priority-high {
+  border-left-width: 3px;
+}
+
+/* ── Mobile improvements ────────────────────────────────────── */
+
+@media (max-width: 640px) {
+  .onboarding-strip {
+    gap: 0.5rem;
+    padding: 0.45rem 0;
+  }
+
+  .onboarding-step {
+    font-size: 0.72rem;
+    padding: 0.22rem 0.55rem;
+  }
+
+  .onboarding-label {
+    width: 100%;
+    margin-bottom: 0.1rem;
+  }
+
+  .capability-row {
+    gap: 0.3rem;
+  }
+
+  .cap-chip {
+    font-size: 0.7rem;
+    padding: 0.18rem 0.5rem;
+  }
+
+  .workspace-summary {
+    font-size: 0.76rem;
+  }
+
+  .tool-readiness {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.4rem;
+  }
+
+  .tool-readiness-chips {
+    gap: 0.3rem;
+  }
+
+  .section-why {
+    font-size: 0.79rem;
+  }
+
+  .asset-cap-row {
+    gap: 0.25rem;
+  }
+
+  .cap-pill {
+    font-size: 0.63rem;
+  }
+
+  .report-confidence-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.6rem;
   }
 }

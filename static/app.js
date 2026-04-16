@@ -827,6 +827,167 @@ function renderActivityTimeline() {
   });
 }
 
+function renderOnboardingStrip() {
+  const el = document.getElementById("onboarding-strip");
+  if (!el) return;
+
+  const hasAssets = state.assets.length > 0;
+  const hasVerified = state.assets.some((a) => a.verification_status === "verified");
+  const hasScans = state.scans.some((s) => s.status === "completed" || s.status === "running" || s.status === "queued");
+  const hasReport = state.scans.some((s) => s.status === "completed");
+
+  const steps = [
+    { n: 1, label: "Register asset", done: hasAssets, target: "section-register" },
+    { n: 2, label: "Verify ownership", done: hasVerified, target: "section-assets" },
+    { n: 3, label: "Run scan", done: hasScans, target: "section-register" },
+    { n: 4, label: "Review report", done: hasReport, target: "section-detail" },
+  ];
+
+  const allDone = steps.every((s) => s.done);
+
+  el.innerHTML = `
+    <div class="onboarding-strip${allDone ? " onboarding-all-done" : ""}">
+      <span class="onboarding-label">${allDone ? "Workspace ready" : "Start here"}</span>
+      <div class="onboarding-steps">
+        ${steps.map((step, i) => `
+          <button type="button" class="onboarding-step${step.done ? " is-done" : ""}" data-goto="${step.target}">
+            <span class="onboarding-step-num">${step.done ? "✓" : step.n}</span>
+            <span class="onboarding-step-label">${step.label}</span>
+          </button>
+          ${i < steps.length - 1 ? `<span class="onboarding-sep" aria-hidden="true">›</span>` : ""}
+        `).join("")}
+      </div>
+    </div>
+  `;
+
+  el.querySelectorAll("[data-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => navigateTo(btn.dataset.goto));
+  });
+}
+
+function renderWorkspaceSummary() {
+  const el = document.getElementById("workspace-summary");
+  if (!el) return;
+
+  if (!state.assets.length && !state.scans.length) {
+    el.style.display = "none";
+    return;
+  }
+
+  const totalAssets = state.assets.length;
+  const verified = state.assets.filter((a) => a.verification_status === "verified").length;
+  const completedScans = state.scans.filter((s) => s.status === "completed").length;
+  const failedScans = state.scans.filter((s) => s.status === "failed").length;
+  const needReview = state.scans.filter((s) => s.status === "completed" && s.finding_count > 0).length;
+  const hasBaseline = state.assets.filter((a) => a.latest_scan_status === "completed").length;
+
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="workspace-summary">
+      <span class="ws-item" title="Total registered assets"><strong>${totalAssets}</strong> registered</span>
+      <span class="ws-sep">·</span>
+      <span class="ws-item${verified === 0 ? " ws-dim" : ""}" title="Verified assets"><strong>${verified}</strong> verified</span>
+      <span class="ws-sep">·</span>
+      <span class="ws-item" title="Completed scans"><strong>${completedScans}</strong> completed scans</span>
+      ${hasBaseline > 0 ? `<span class="ws-sep">·</span><span class="ws-item ws-ok" title="Assets with a baseline scan"><strong>${hasBaseline}</strong> with baseline</span>` : ""}
+      ${needReview > 0 ? `<span class="ws-sep">·</span><span class="ws-item ws-warn" title="Completed scans with findings to review"><strong>${needReview}</strong> need review</span>` : ""}
+      ${failedScans > 0 ? `<span class="ws-sep">·</span><span class="ws-item ws-err" title="Scans that need attention"><strong>${failedScans}</strong> failed</span>` : ""}
+    </div>
+  `;
+}
+
+function renderToolReadiness() {
+  const el = document.getElementById("tool-readiness");
+  if (!el || !state.scanners.length) return;
+
+  const tools = [
+    { id: "builtin-passive", label: "Passive", mode: "builtin" },
+    { id: "nuclei", label: "Nuclei", mode: "external" },
+    { id: "testssl", label: "testssl.sh", mode: "external" },
+    { id: "zap-import", label: "ZAP import", mode: "import" },
+  ];
+
+  el.innerHTML = `
+    <div class="tool-readiness">
+      <span class="tool-readiness-label">Scanner readiness</span>
+      <div class="tool-readiness-chips">
+        ${tools.map((tool) => {
+          let status, statusLabel;
+          if (tool.mode === "import") {
+            status = "import";
+            statusLabel = "import only";
+          } else {
+            const scanner = state.scanners.find((s) => s.id === tool.id);
+            if (!scanner) {
+              status = "unavailable";
+              statusLabel = "not found";
+            } else if (scanner.available) {
+              status = "ready";
+              statusLabel = "installed";
+            } else {
+              status = "unavailable";
+              statusLabel = "not installed";
+            }
+          }
+          return `<span class="tool-chip tool-chip-${status}" title="${tool.label}: ${statusLabel}">${tool.label} <span class="tool-chip-status">${statusLabel}</span></span>`;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderNavDots() {
+  const hasFailed = state.scans.some((s) => s.status === "failed");
+  const hasFindings = state.scans.some((s) => s.status === "completed" && s.finding_count > 0);
+  const hasUnverified = state.assets.some((a) => a.verification_status !== "verified");
+  const hasSelectedFindings = state.scanDetail && (state.scanDetail.finding_count || 0) > 0;
+
+  const dotMap = {
+    "section-assets": hasUnverified,
+    "section-findings": hasFailed || hasFindings,
+    "section-detail": hasSelectedFindings,
+  };
+
+  document.querySelectorAll(".workspace-tab[data-nav-target]").forEach((tab) => {
+    const target = tab.dataset.navTarget;
+    tab.classList.toggle("has-dot", !!dotMap[target]);
+  });
+}
+
+let _navObserverInit = false;
+function setupNavObserver() {
+  if (_navObserverInit) return;
+  _navObserverInit = true;
+
+  const sections = [
+    "section-register",
+    "section-assets",
+    "section-findings",
+    "section-auth",
+    "section-detail",
+  ];
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          const id = entry.target.id;
+          document.querySelectorAll(".workspace-tab[data-nav-target]").forEach((tab) => {
+            tab.classList.toggle("is-active", tab.dataset.navTarget === id);
+          });
+          break;
+        }
+      }
+    },
+    { rootMargin: "-10% 0px -70% 0px", threshold: 0 }
+  );
+
+  sections.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) observer.observe(el);
+  });
+}
+
 function renderDashboard(summary) {
   document.getElementById("metric-assets").textContent = summary.asset_count;
   document.getElementById("metric-scans").textContent = summary.scan_count;
@@ -835,6 +996,10 @@ function renderDashboard(summary) {
   document.querySelectorAll(".card.metric[data-nav]").forEach((card) => {
     card.classList.add("metric-clickable");
   });
+  renderOnboardingStrip();
+  renderWorkspaceSummary();
+  renderNavDots();
+  renderToolReadiness();
   renderSystemStatus();
   renderNextBestAction();
   renderLiveQueue();
@@ -950,6 +1115,23 @@ function renderAssets() {
         : (scanStatus === "running" || scanStatus === "queued") ? "badge-running"
         : "";
       const scanCount = state.scans.filter((s) => Number(s.asset_id) === Number(asset.id)).length;
+      const isVerified = asset.verification_status === "verified";
+      const hasBaseline = scanStatus === "completed";
+      const hasAuth = !!asset.auth_profile_id;
+      const completedForAsset = state.scans.filter((s) => Number(s.asset_id) === Number(asset.id) && s.status === "completed").length;
+
+      const capPills = [
+        isVerified
+          ? `<span class="cap-pill cap-pill-ok" title="Quick and full scans unlocked">full access</span>`
+          : `<span class="cap-pill cap-pill-dim" title="Passive only until verified">passive only</span>`,
+        hasBaseline
+          ? `<span class="cap-pill cap-pill-ok" title="${completedForAsset} completed scan${completedForAsset !== 1 ? "s" : ""} — change tracking active">baseline ✓</span>`
+          : `<span class="cap-pill cap-pill-dim" title="No completed scan yet — comparison unavailable">no baseline</span>`,
+        hasAuth
+          ? `<span class="cap-pill cap-pill-ok" title="Auth profile attached">auth ✓</span>`
+          : `<span class="cap-pill cap-pill-dim" title="No auth profile attached">no auth</span>`,
+      ].join("");
+
       return `
       <tr
         class="asset-row ${Number(asset.id) === Number(state.selectedAssetId) ? "is-active" : ""}"
@@ -961,12 +1143,13 @@ function renderAssets() {
           <div class="asset-workflow-track">
             <span class="wf-step wf-done" title="Asset registered">Registered</span>
             <span class="wf-sep">›</span>
-            <span class="wf-step ${asset.verification_status === "verified" ? "wf-done" : "wf-pending"}" title="${asset.verification_status === "verified" ? "Verified" : "Not yet verified"}">Verified</span>
+            <span class="wf-step ${isVerified ? "wf-done" : "wf-pending"}" title="${isVerified ? "Verified" : "Not yet verified"}">Verified</span>
             <span class="wf-sep">›</span>
             <span class="wf-step ${asset.latest_scan_status ? "wf-done" : "wf-pending"}" title="${asset.latest_scan_status ? "Has been scanned" : "No scans yet"}">Scanned</span>
             <span class="wf-sep">›</span>
-            <span class="wf-step ${asset.latest_scan_status === "completed" ? "wf-done" : "wf-pending"}" title="${asset.latest_scan_status === "completed" ? "Scan report available" : "No completed scan"}">Reviewed</span>
+            <span class="wf-step ${hasBaseline ? "wf-done" : "wf-pending"}" title="${hasBaseline ? "Scan report available" : "No completed scan"}">Reviewed</span>
           </div>
+          <div class="asset-cap-row">${capPills}</div>
         </td>
         <td>
           <div>${escapeHtml(scopeSummary(asset))}</div>
@@ -1075,18 +1258,23 @@ function renderScans() {
 
       let storyLine = "";
       let storyClass = "";
-      let nextHint = "";
+      let nextAction = "";
       if (scan.status === "completed" && scan.finding_count === 0) {
         storyLine = "No issues found — target passed all checks.";
         storyClass = "story-clean";
+        nextAction = "Re-run after changes or use as comparison baseline";
       } else if (scan.status === "completed" && scan.finding_count > 0) {
         storyLine = `${scan.finding_count} finding${scan.finding_count !== 1 ? "s" : ""} detected — review recommended.`;
         storyClass = "story-findings";
-        nextHint = `<span class="scan-next-hint">Next: Review report →</span>`;
+        nextAction = "Review report · generate client deliverable";
       } else if (scan.status === "failed") {
         storyLine = scan.error || "Scan did not complete successfully.";
         storyClass = "story-failed";
+        nextAction = "Check tool errors · re-run after fixing";
+      } else if (scan.status === "queued" || scan.status === "running") {
+        nextAction = "Waiting for scanner output…";
       }
+      const nextHint = nextAction ? `<span class="scan-next-hint">→ ${nextAction}</span>` : "";
 
       return `
       <article class="scan${isSelected ? " scan-selected" : ""}${isActive ? ` scan-active scan-status-${scan.status}` : ""} ${priorityClass}" data-scan-detail-id="${scan.id}">
@@ -1110,7 +1298,8 @@ function renderScans() {
           ${scan.artifact_count ? `<span>${scan.artifact_count} artifacts</span>` : ""}
           <span>cap ${scan.max_runtime_seconds || "?"}s</span>
         </div>
-        ${storyLine ? `<p class="scan-item-story ${storyClass}">${escapeHtml(storyLine)} ${nextHint}</p>` : ""}
+        ${storyLine ? `<p class="scan-item-story ${storyClass}">${escapeHtml(storyLine)}</p>` : ""}
+        ${nextHint ? `<p class="scan-next-action">${nextHint}</p>` : ""}
         ${scan.status === "failed" ? `
           <div class="failed-scan-actions">
             <button type="button" class="btn-sm secondary" data-failed-open-scan="${scan.id}">Review tool errors</button>
@@ -2507,6 +2696,7 @@ async function loadScanDetail(scanId) {
     state.scanDetail = await api(`/api/scans/${scanId}`);
     state.selectedScanId = scanId;
     renderScanDetail();
+    renderNavDots();
     if (state.scanDetail.status === "queued" || state.scanDetail.status === "running") {
       startScanPoll(scanId);
     }
@@ -2653,7 +2843,13 @@ function renderAuthProfiles() {
   const container = document.getElementById("auth-profiles-list");
   if (!container) return;
   if (!state.authProfiles.length) {
-    container.innerHTML = `<p class="empty">No auth profiles yet. Create one below to enable authenticated scanning.</p>`;
+    container.innerHTML = `
+      <div class="empty-state">
+        <span class="empty-state-icon">&#128273;</span>
+        <p>No auth profiles yet. Create a bearer token, cookie session, or custom header profile to scan behind authenticated surfaces.</p>
+        <p class="muted">Auth profiles can only be attached to verified assets — complete ownership verification first.</p>
+      </div>
+    `;
     return;
   }
   container.innerHTML = state.authProfiles.map(renderAuthProfileCard).join("");
@@ -2927,6 +3123,8 @@ async function handleShareLink() {
   navigateTo("section-findings");
   await loadScanDetail(scanId);
 }
+
+setupNavObserver();
 
 loadData()
   .then(() => handleShareLink())

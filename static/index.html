@@ -8,33 +8,43 @@
   </head>
   <body>
     <nav class="workspace-nav" id="workspace-nav">
-      <a class="workspace-tab" href="#section-register">Queue Scan</a>
-      <a class="workspace-tab" href="#section-assets">Assets</a>
-      <a class="workspace-tab" href="#section-findings">Findings &amp; Scans</a>
-      <a class="workspace-tab" href="#section-auth">Auth Profiles</a>
-      <a class="workspace-tab" href="#section-detail">Report</a>
+      <a class="workspace-tab" href="#section-register" data-nav-target="section-register">Queue Scan</a>
+      <a class="workspace-tab" href="#section-assets" data-nav-target="section-assets">Assets</a>
+      <a class="workspace-tab" href="#section-findings" data-nav-target="section-findings">Findings &amp; Scans</a>
+      <a class="workspace-tab" href="#section-auth" data-nav-target="section-auth">Auth Profiles</a>
+      <a class="workspace-tab" href="#section-detail" data-nav-target="section-detail">Report</a>
     </nav>
+
+    <div id="onboarding-strip"></div>
+
     <main class="shell">
       <section class="hero" id="section-welcome">
         <div>
           <p class="eyebrow">SiteWatch</p>
           <h1>Security assessment workspace</h1>
           <p class="lede">
-            Register assets, verify ownership, and queue authorized scans.
-            Built-in passive scanner, Nuclei, testssl.sh, and ZAP report ingestion with
-            verification-gated scan modes.
+            Run authorized security assessments against verified assets — track findings across scans, compare results over time, and generate client-ready reports.
           </p>
+          <div class="capability-row">
+            <span class="cap-chip">Passive validation</span>
+            <span class="cap-chip">Quick scans</span>
+            <span class="cap-chip">Full scans</span>
+            <span class="cap-chip">ZAP import</span>
+            <span class="cap-chip">Client reports</span>
+          </div>
         </div>
         <aside class="hero-panel">
-          <h3 class="hero-panel-title">Guardrails</h3>
+          <h3 class="hero-panel-title">Authorization policy</h3>
           <ul>
-            <li>Only scan domains in your allowlist.</li>
-            <li>Register the root scope before deeper scans.</li>
-            <li>Passive checks start early; quick and full modes require verification.</li>
+            <li>Authorized scope only — assessments are bounded to registered, verified hostnames.</li>
+            <li>Verification gates access — quick and full modes require proof of ownership.</li>
+            <li>Evidence-based reporting — findings are observed, not inferred.</li>
+            <li>Imported data is labeled — ZAP reports are flagged as external imports.</li>
           </ul>
         </aside>
       </section>
 
+      <div id="workspace-summary" style="display:none"></div>
       <div id="system-status" class="system-status-bar" style="display:none"></div>
       <div id="next-action-panel" style="display:none"></div>
 
@@ -67,6 +77,7 @@
             <div>
               <p class="eyebrow">Register Asset</p>
               <h2>Add a hostname you are authorized to assess</h2>
+              <p class="section-why">Defines the authorized target scope and unlocks scan eligibility for that hostname.</p>
             </div>
           </header>
           <form id="asset-form" class="stack">
@@ -113,8 +124,10 @@
             <div>
               <p class="eyebrow">Authorized Scan</p>
               <h2>Queue a security assessment</h2>
+              <p class="section-why">Controls which tools and modes are allowed to run — gated by verification status.</p>
             </div>
           </header>
+          <div id="tool-readiness" style="margin-bottom:0.75rem"></div>
           <form id="scan-form" class="stack">
             <label>
               <span>Asset</span>
@@ -160,6 +173,7 @@
             <div>
               <p class="eyebrow">Assets</p>
               <h2>Inventory and verification state</h2>
+              <p class="section-why">Tracks verified ownership and the legal scan boundary for each target hostname.</p>
             </div>
             <p class="small-note">Select any row to open asset detail and verification instructions.</p>
           </header>
@@ -196,11 +210,15 @@
           <header class="section-head">
             <div>
               <p class="eyebrow">Asset Detail</p>
-              <h2>Verified Asset and scope controls</h2>
+              <h2>Verified asset and scope controls</h2>
             </div>
           </header>
           <div id="asset-detail" class="stack">
-            <p class="empty">Select an asset to review verification status and launch scans.</p>
+            <div class="empty-state">
+              <span class="empty-state-icon">&#128274;</span>
+              <p>Select an asset from the table to view its verification status, ownership proof instructions, and scan controls.</p>
+              <p class="muted">Verified assets unlock quick and full scan modes.</p>
+            </div>
           </div>
         </article>
       </section>
@@ -210,6 +228,7 @@
           <div>
             <p class="eyebrow">OWASP ZAP</p>
             <h2>Import a JSON report</h2>
+            <p class="section-why">Ingests findings from an external ZAP scan — labeled as imported, not natively observed.</p>
           </div>
         </header>
         <form id="zap-form" class="stack">
@@ -239,6 +258,7 @@
             <div>
               <p class="eyebrow">Authentication</p>
               <h2>Auth profiles</h2>
+              <p class="section-why">Credential sets used to reach authenticated surfaces — requires a verified asset before attachment.</p>
             </div>
           </header>
           <div id="auth-profiles-list" class="stack"></div>
@@ -300,7 +320,8 @@
           <header class="section-head">
             <div>
               <p class="eyebrow">Authorized Scans</p>
-              <h2>Security assessment status and history</h2>
+              <h2>Assessment history and status</h2>
+              <p class="section-why">Full audit trail of all assessments — with status, findings, and change tracking across runs.</p>
             </div>
           </header>
           <div class="filter-bar" id="scan-filter-bar">
@@ -321,7 +342,7 @@
             <button type="button" id="scan-filter-clear" class="secondary btn-sm">Clear</button>
           </div>
           <p class="filter-result-hint" id="scan-filter-hint"></p>
-          <div id="scans-list" class="stack"></div>
+          <div id="scans-list" class="stack scan-list-col"></div>
         </article>
       </section>
 
@@ -330,10 +351,15 @@
           <div>
             <p class="eyebrow">Remediation Report</p>
             <h2>Security assessment findings, outputs, and exports</h2>
+            <p class="section-why">Translates raw scan output into prioritized guidance — and into client-ready deliverables.</p>
           </div>
         </header>
         <div id="scan-detail" class="stack">
-          <p class="empty">Select a scan to inspect the raw output and normalized results.</p>
+          <div class="empty-state">
+            <span class="empty-state-icon">&#128203;</span>
+            <p>Select a completed scan from the list above to load its full report, findings breakdown, and comparison diff.</p>
+            <p class="muted">Use "Generate Client Report" to transform any scan into a shareable, professional deliverable.</p>
+          </div>
         </div>
       </section>
 

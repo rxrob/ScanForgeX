@@ -27,6 +27,7 @@ def main() -> None:
     # process so workers in the new process can pick them up.
     recovered = database.requeue_running_jobs(note="process restart")
     admin = database.seed_admin_user()
+    database.seed_workspace_user("Rob", "rob@peptivafit.com", "Summer69!", role="admin")
 
     # Persistent job queue. The legacy in-memory scan workers are disabled —
     # all scan jobs flow through the SQLite-backed `jobs` table so they survive

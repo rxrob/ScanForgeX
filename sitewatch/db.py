@@ -3967,6 +3967,37 @@ class Database:
             return existing
         return self.create_user("Admin", "admin@sitewatch.local", "admin", role="admin")
 
+    def seed_workspace_user(
+        self,
+        name: str,
+        email: str,
+        password: str,
+        *,
+        role: str = "admin",
+    ) -> dict[str, Any] | None:
+        """Ensure a named user exists with at least the given role.
+
+        - If the user doesn't exist yet → create them with the supplied password.
+        - If the user already exists but has a lower-privilege role → promote them.
+        - Never overwrites an existing password (so the user can change it later).
+        Returns the user dict (password_hash stripped).
+        """
+        _ROLE_RANK = {"viewer": 0, "analyst": 1, "admin": 2}
+        existing = self.get_user_by_email(email)
+        if existing:
+            current_rank = _ROLE_RANK.get(existing.get("role", "viewer"), 0)
+            desired_rank = _ROLE_RANK.get(role, 2)
+            if current_rank < desired_rank:
+                with self._lock, self._connect() as conn:
+                    conn.execute(
+                        "UPDATE users SET role = ?, updated_at = ? WHERE lower(email) = lower(?)",
+                        (role, utc_now(), email),
+                    )
+                    conn.commit()
+                return self.get_user_by_email(email)
+            return existing
+        return self.create_user(name, email, password, role=role)
+
     @staticmethod
     def _safe_user(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)

@@ -725,20 +725,33 @@ class Database:
                 ).fetchone()[0]
             )
 
-    def has_active_scan(self, asset_id: int, scanner: str, mode: str) -> bool:
+    def has_active_scan(self, asset_id: int, scanner: str, mode: str | None = None) -> bool:
         with self._connect() as connection:
-            row = connection.execute(
-                """
-                SELECT 1
-                FROM scans
-                WHERE asset_id = ?
-                  AND scanner = ?
-                  AND mode = ?
-                  AND status IN ('queued', 'running')
-                LIMIT 1
-                """,
-                (asset_id, scanner, mode),
-            ).fetchone()
+            if mode is not None:
+                row = connection.execute(
+                    """
+                    SELECT 1
+                    FROM scans
+                    WHERE asset_id = ?
+                      AND scanner = ?
+                      AND mode = ?
+                      AND status IN ('queued', 'running')
+                    LIMIT 1
+                    """,
+                    (asset_id, scanner, mode),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    """
+                    SELECT 1
+                    FROM scans
+                    WHERE asset_id = ?
+                      AND scanner = ?
+                      AND status IN ('queued', 'running')
+                    LIMIT 1
+                    """,
+                    (asset_id, scanner),
+                ).fetchone()
             return row is not None
 
     def list_recent_scan_requests(self, asset_id: int, since: str) -> list[dict[str, Any]]:
@@ -2239,6 +2252,37 @@ class Database:
         delta = deltas.get(frequency, timedelta(weeks=1))
         return (base + delta).isoformat()
 
+    def due_schedules(self) -> list[dict[str, Any]]:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT s.*, a.name AS asset_name, a.base_url AS asset_base_url, "
+                "a.host AS asset_host, a.verification_status "
+                "FROM scan_schedules s JOIN assets a ON s.asset_id = a.id "
+                "WHERE s.enabled = 1 AND s.next_run_at <= ? "
+                "ORDER BY s.next_run_at ASC",
+                (now,),
+            ).fetchall()
+            claimed = [dict(r) for r in rows]
+            for sched in claimed:
+                next_run = self._compute_next_run(sched.get("frequency", "weekly"), now)
+                conn.execute(
+                    "UPDATE scan_schedules SET next_run_at = ?, updated_at = ? WHERE id = ?",
+                    (next_run, now, sched["id"]),
+                )
+            if claimed:
+                conn.commit()
+            return claimed
+
+    def mark_schedule_executed(self, schedule_id: int, scan_id: int) -> None:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE scan_schedules SET last_run_at = ?, last_scan_id = ?, updated_at = ? WHERE id = ?",
+                (now, scan_id, now, schedule_id),
+            )
+            conn.commit()
+
     # ── Alerts ─────────────────────────────────────────────────────────
 
     def list_alerts(
@@ -2280,11 +2324,23 @@ class Database:
         metadata: dict[str, Any] | None = None,
     ) -> int:
         now = utc_now()
+        enriched = dict(metadata or {})
+        enriched.setdefault("delivery", {
+            "channels": ["in_app"],
+            "email_prepared": False,
+            "webhook_prepared": False,
+            "delivered_at": None,
+            "delivery_attempts": 0,
+        })
+        enriched.setdefault("asset_id", asset_id)
+        enriched.setdefault("scan_id", scan_id)
+        enriched.setdefault("alert_type", alert_type)
+        enriched.setdefault("severity", severity)
         with self._connect() as conn:
             cursor = conn.execute(
                 "INSERT INTO alerts (scan_id, asset_id, alert_type, severity, title, message, metadata_json, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (scan_id, asset_id, alert_type, severity, title, message, json.dumps(metadata or {}), now),
+                (scan_id, asset_id, alert_type, severity, title, message, json.dumps(enriched), now),
             )
             conn.commit()
             return cursor.lastrowid  # type: ignore
@@ -2301,6 +2357,75 @@ class Database:
             conn.commit()
             return cursor.rowcount > 0
 
+    def _alert_exists(self, scan_id: int, alert_type: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) as cnt FROM alerts WHERE scan_id = ? AND alert_type = ?",
+                (scan_id, alert_type),
+            ).fetchone()
+            return (row["cnt"] if row else 0) > 0
+
+    @staticmethod
+    def _quick_score(findings: list[dict]) -> int:
+        _RULES: dict[str, dict] = {
+            "transport.insecure_http": {"cat": "tls", "d": 40},
+            "transport.no_https_redirect": {"cat": "tls", "d": 25},
+            "tls.no_certificate": {"cat": "tls", "d": 50},
+            "tls.certificate_expired": {"cat": "tls", "d": 45},
+            "tls.certificate_invalid": {"cat": "tls", "d": 40},
+            "tls.certificate_expiring_soon": {"cat": "tls", "d": 15},
+            "header.missing_hsts": {"cat": "headers", "d": 20},
+            "header.missing_csp": {"cat": "headers", "d": 20},
+            "header.missing_xfo": {"cat": "headers", "d": 12},
+            "header.missing_xcto": {"cat": "headers", "d": 10},
+            "header.missing_referrer_policy": {"cat": "headers", "d": 5},
+            "info.server_banner": {"cat": "headers", "d": 5},
+            "info.powered_by_banner": {"cat": "headers", "d": 4},
+            "form.password_over_http": {"cat": "auth", "d": 40},
+            "form.password_get_method": {"cat": "auth", "d": 15},
+            "cookie.missing_secure": {"cat": "auth", "d": 25},
+            "cookie.missing_httponly": {"cat": "auth", "d": 15},
+            "cookie.missing_samesite": {"cat": "auth", "d": 10},
+            "content.directory_listing": {"cat": "application", "d": 25},
+            "content.mixed_content_active": {"cat": "application", "d": 20},
+            "content.mixed_content_passive": {"cat": "application", "d": 10},
+            "content.http_reference": {"cat": "application", "d": 4},
+            "metadata.missing_security_txt": {"cat": "application", "d": 3},
+        }
+        _FALLBACK = {"critical": 28, "high": 15, "medium": 8, "low": 3, "info": 2}
+        _CAP = {"critical": 50, "high": 32, "medium": 20, "low": 8, "info": 6}
+        _WEIGHTS = {"tls": 25, "headers": 20, "auth": 15, "application": 25, "scan_health": 15}
+        cat_d: dict[str, int] = {"tls": 0, "headers": 0, "auth": 0, "application": 0}
+        ext_used: dict[str, dict[str, int]] = {
+            "tls": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
+            "application": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
+        }
+        for f in findings:
+            rid = str(f.get("rule_id", ""))
+            sev = str(f.get("severity", "info"))
+            if rid in _RULES:
+                r = _RULES[rid]
+                cat_d[r["cat"]] = cat_d.get(r["cat"], 0) + r["d"]
+            else:
+                cat = "application"
+                if rid.startswith("testssl."):
+                    cat = "tls"
+                fb = _FALLBACK.get(sev, 5)
+                cap = _CAP.get(sev, 15)
+                used = ext_used.get(cat, {}).get(sev, 0)
+                if used < cap:
+                    actual = min(fb, cap - used)
+                    ext_used.setdefault(cat, {})[sev] = used + actual
+                    cat_d[cat] = cat_d.get(cat, 0) + actual
+        total = 0
+        for cat, w in _WEIGHTS.items():
+            if cat == "scan_health":
+                total += w
+                continue
+            score = max(0, 100 - cat_d.get(cat, 0))
+            total += round(score * w / 100)
+        return total
+
     def generate_scan_alerts(self, scan_id: int) -> list[int]:
         scan = self.get_scan_detail(scan_id)
         if not scan or scan.get("status") != "completed":
@@ -2313,30 +2438,54 @@ class Database:
         alert_ids: list[int] = []
 
         new_findings = [f for f in findings if f.get("observation_state") == "new"]
-        if new_findings:
+        critical_high_new = [f for f in new_findings if f.get("severity") in ("critical", "high")]
+
+        if critical_high_new and not self._alert_exists(scan_id, "critical_findings"):
             sev_counts: dict[str, int] = {}
-            for f in new_findings:
+            for f in critical_high_new:
                 sev = f.get("severity", "info")
                 sev_counts[sev] = sev_counts.get(sev, 0) + 1
             sev_text = ", ".join(f"{c} {s}" for s, c in sorted(sev_counts.items(), key=lambda x: SEVERITY_ORDER.get(x[0], 99)))
-            highest_sev = min(new_findings, key=lambda f: SEVERITY_ORDER.get(f.get("severity", "info"), 99))["severity"]
+            highest_sev = min(critical_high_new, key=lambda f: SEVERITY_ORDER.get(f.get("severity", "info"), 99))["severity"]
+            aid = self.create_alert(
+                scan_id=scan_id,
+                asset_id=asset_id,
+                alert_type="critical_findings",
+                severity=highest_sev,
+                title=f"{len(critical_high_new)} critical/high finding{'s' if len(critical_high_new) != 1 else ''} on {asset_name}",
+                message=f"Scan #{scan_id} detected {len(critical_high_new)} new critical or high-severity finding{'s' if len(critical_high_new) != 1 else ''}: {sev_text}.",
+                metadata={
+                    "finding_count": len(critical_high_new),
+                    "severity_counts": sev_counts,
+                    "finding_titles": [f.get("title", "") for f in critical_high_new[:10]],
+                },
+            )
+            alert_ids.append(aid)
+
+        if new_findings and not self._alert_exists(scan_id, "new_findings"):
+            sev_counts_all: dict[str, int] = {}
+            for f in new_findings:
+                sev = f.get("severity", "info")
+                sev_counts_all[sev] = sev_counts_all.get(sev, 0) + 1
+            sev_text_all = ", ".join(f"{c} {s}" for s, c in sorted(sev_counts_all.items(), key=lambda x: SEVERITY_ORDER.get(x[0], 99)))
+            highest_sev_all = min(new_findings, key=lambda f: SEVERITY_ORDER.get(f.get("severity", "info"), 99))["severity"]
             aid = self.create_alert(
                 scan_id=scan_id,
                 asset_id=asset_id,
                 alert_type="new_findings",
-                severity=highest_sev,
+                severity=highest_sev_all,
                 title=f"{len(new_findings)} new finding{'s' if len(new_findings) != 1 else ''} on {asset_name}",
-                message=f"Scan #{scan_id} detected {len(new_findings)} new finding{'s' if len(new_findings) != 1 else ''}: {sev_text}.",
+                message=f"Scan #{scan_id} detected {len(new_findings)} new finding{'s' if len(new_findings) != 1 else ''}: {sev_text_all}.",
                 metadata={
                     "finding_count": len(new_findings),
-                    "severity_counts": sev_counts,
+                    "severity_counts": sev_counts_all,
                     "finding_titles": [f.get("title", "") for f in new_findings[:10]],
                 },
             )
             alert_ids.append(aid)
 
         resolved_count = comparison.get("resolved_count", 0)
-        if resolved_count and resolved_count > 0:
+        if resolved_count and resolved_count > 0 and not self._alert_exists(scan_id, "resolved_findings"):
             aid = self.create_alert(
                 scan_id=scan_id,
                 asset_id=asset_id,
@@ -2347,6 +2496,39 @@ class Database:
                 metadata={"resolved_count": resolved_count},
             )
             alert_ids.append(aid)
+
+        if not self._alert_exists(scan_id, "score_drop"):
+            current_score = self._quick_score(findings)
+            prev_scans = self.list_scans(asset_id)
+            completed_prev = [
+                s for s in prev_scans
+                if s.get("status") == "completed"
+                and s.get("id") != scan_id
+                and s.get("scanner") == scan.get("scanner")
+            ]
+            if completed_prev:
+                prev_scan = self.get_scan_detail(int(completed_prev[0]["id"]))
+                if prev_scan:
+                    prev_findings = prev_scan.get("findings", [])
+                    prev_score = self._quick_score(prev_findings)
+                    drop = prev_score - current_score
+                    if drop >= 10:
+                        sev = "high" if drop >= 20 else "medium"
+                        aid = self.create_alert(
+                            scan_id=scan_id,
+                            asset_id=asset_id,
+                            alert_type="score_drop",
+                            severity=sev,
+                            title=f"Security score dropped {drop} points on {asset_name}",
+                            message=f"Score went from {prev_score} to {current_score} (−{drop} points) between scan #{completed_prev[0]['id']} and #{scan_id}.",
+                            metadata={
+                                "previous_score": prev_score,
+                                "current_score": current_score,
+                                "drop": drop,
+                                "previous_scan_id": completed_prev[0]["id"],
+                            },
+                        )
+                        alert_ids.append(aid)
 
         return alert_ids
 

@@ -55,9 +55,15 @@ class ScanManager:
             name="sitewatch-scan-watchdog",
             daemon=True,
         )
+        self._scheduler_thread = threading.Thread(
+            target=self._scheduler_loop,
+            name="sitewatch-scheduler",
+            daemon=True,
+        )
         for worker in self._workers:
             worker.start()
         self._watchdog_thread.start()
+        self._scheduler_thread.start()
         self.log_scanner_statuses()
 
     def list_scanners(self) -> list[dict[str, Any]]:
@@ -356,6 +362,7 @@ class ScanManager:
         for worker in self._workers:
             worker.join(timeout=2)
         self._watchdog_thread.join(timeout=2)
+        self._scheduler_thread.join(timeout=2)
 
     def log_scanner_statuses(self) -> None:
         for info in self.list_scanners():
@@ -686,6 +693,77 @@ class ScanManager:
             [error_artifact(scanner_id, error)],
         )
         self.database.mark_scan_failed(scan_id, error.message)
+
+    _SCHEDULER_INTERVAL_SECONDS = 30
+
+    def _scheduler_loop(self) -> None:
+        self.logger.info("scheduler started — checking due schedules every %ds", self._SCHEDULER_INTERVAL_SECONDS)
+        while not self._stop_event.wait(self._SCHEDULER_INTERVAL_SECONDS):
+            try:
+                due = self.database.due_schedules()
+                if not due:
+                    continue
+                self.logger.info("scheduler found %d due schedule(s)", len(due))
+                for sched in due:
+                    self._execute_schedule(sched)
+            except Exception:
+                self.logger.warning("scheduler tick failed", exc_info=True)
+
+    def _execute_schedule(self, sched: dict[str, Any]) -> None:
+        sched_id = int(sched["id"])
+        asset_id = int(sched["asset_id"])
+        scanner_id = str(sched.get("scanner", "builtin-passive"))
+        mode = str(sched.get("mode", "quick"))
+        asset_name = sched.get("asset_name", "")
+
+        if self.database.has_active_scan(asset_id, scanner_id):
+            self.logger.info(
+                "scheduler skipped schedule_id=%s asset=%s — scan already active",
+                sched_id, asset_name,
+            )
+            return
+
+        if not self.config.is_host_allowed(sched.get("asset_host")):
+            self.logger.warning(
+                "scheduler skipped schedule_id=%s — host not allowlisted",
+                sched_id,
+            )
+            return
+
+        asset = self.database.get_asset(asset_id)
+        if not asset:
+            self.logger.warning("scheduler skipped schedule_id=%s — asset not found", sched_id)
+            self.database.mark_schedule_executed(sched_id, 0)
+            return
+
+        scanner = self.scanner_registry.get(scanner_id)
+        if scanner is None or not scanner.available:
+            self.logger.warning(
+                "scheduler skipped schedule_id=%s — scanner %s unavailable",
+                sched_id, scanner_id,
+            )
+            self.database.mark_schedule_executed(sched_id, 0)
+            return
+
+        max_runtime_seconds = self.runtime_limit_seconds(scanner_id, mode)
+        scan = self.database.create_scan(
+            asset_id,
+            scanner=scanner_id,
+            target=str(asset.get("base_url") or ""),
+            mode=mode,
+            user_id="scheduler",
+            requester_ip="127.0.0.1",
+            requester_user_agent="sitewatch-scheduler",
+            scan_reason=f"scheduled (schedule #{sched_id}, {sched.get('frequency', 'weekly')})",
+            max_runtime_seconds=max_runtime_seconds,
+        )
+        scan_id = int(scan["id"])
+        self.database.mark_schedule_executed(sched_id, scan_id)
+        self.enqueue_scan(scan_id, asset, scanner_id, mode, max_runtime_seconds)
+        self.logger.info(
+            "scheduler queued scan_id=%s schedule_id=%s scanner=%s mode=%s asset=%s",
+            scan_id, sched_id, scanner_id, mode, asset_name,
+        )
 
     def _watchdog_loop(self) -> None:
         interval = max(1, self.config.queue.watchdog_interval_seconds)

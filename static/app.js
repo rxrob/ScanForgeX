@@ -2094,18 +2094,44 @@ function renderTimeline(scans, currentScanId) {
   }
   return `
     <div class="timeline-list">
-      ${scans.map((scan) => `
+      ${scans.map((scan, idx) => {
+        const statusClass = scan.status === "completed" ? "tl-completed"
+          : scan.status === "failed" ? "tl-failed"
+          : scan.status === "running" ? "tl-running" : "tl-queued";
+        const findingCount = scan.finding_count ?? scan.findings_count ?? null;
+        const prevScan = scans[idx + 1];
+        const prevCount = prevScan ? (prevScan.finding_count ?? prevScan.findings_count ?? null) : null;
+        let deltaChip = "";
+        if (findingCount !== null && prevCount !== null && scan.status === "completed" && prevScan?.status === "completed") {
+          const diff = findingCount - prevCount;
+          if (diff > 0) deltaChip = `<span class="tl-delta tl-delta-up">+${diff}</span>`;
+          else if (diff < 0) deltaChip = `<span class="tl-delta tl-delta-down">${diff}</span>`;
+          else deltaChip = `<span class="tl-delta tl-delta-same">±0</span>`;
+        }
+        const countChip = findingCount !== null && scan.status === "completed"
+          ? `<span class="tl-count">${findingCount} finding${findingCount !== 1 ? "s" : ""}</span>`
+          : "";
+        const reasonChip = scan.scan_reason && scan.scan_reason.startsWith("scheduled")
+          ? `<span class="tl-scheduled">scheduled</span>`
+          : "";
+        return `
         <button
-          class="timeline-item ${scan.id === currentScanId ? "is-active" : ""}"
+          class="timeline-item ${statusClass} ${scan.id === currentScanId ? "is-active" : ""}"
           type="button"
           data-scan-detail-id="${scan.id}"
         >
-          <strong>#${scan.id}</strong>
-          <span>${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))}</span>
-          <span>${escapeHtml(scan.status)}</span>
-          <span>${formatDate(scan.requested_at)}</span>
+          <div class="tl-row-top">
+            <strong>#${scan.id}</strong>
+            <span>${escapeHtml(scan.scanner)} · ${escapeHtml(modeLabel(scan.mode || "quick", scan.scanner))}</span>
+            <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
+            ${reasonChip}
+          </div>
+          <div class="tl-row-bottom">
+            <span>${formatDate(scan.requested_at)}</span>
+            ${countChip}${deltaChip}
+          </div>
         </button>
-      `).join("")}
+      `; }).join("")}
     </div>
   `;
 }

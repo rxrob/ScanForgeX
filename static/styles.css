@@ -6763,3 +6763,21 @@ a.badge-ticket:hover {
 .share-row-actions { display: flex; flex-direction: column; gap: 0.35rem; flex-shrink: 0; }
 .share-row-btn { background: var(--brand); color: #fff; padding: 0.4rem 0.8rem; font-size: 0.82rem; border-radius: 999px; }
 .share-row-btn-danger { background: var(--high); }
+
+/* Onboarding strip — added by onboarding flow */
+.onboarding-strip { flex-direction: column; align-items: stretch; padding: 0.75rem 0 0.85rem; gap: 0.55rem; }
+.onboarding-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+.onboarding-title { font-size: 0.92rem; color: var(--text); margin-right: 0.6rem; }
+.onboarding-progress-text { font-size: 0.76rem; color: var(--muted); }
+.onboarding-actions { display: inline-flex; gap: 0.4rem; align-items: center; }
+.onboarding-actions .btn-sm.primary { background: var(--brand); color: #fff; border: none; padding: 0.35rem 0.85rem; border-radius: 999px; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+.onboarding-actions .btn-sm.primary:hover { background: var(--brand-deep); }
+.onboarding-actions .btn-sm.primary:disabled { opacity: 0.6; cursor: not-allowed; }
+.onboarding-dismiss { background: transparent; border: 1px solid var(--border); color: var(--muted); width: 26px; height: 26px; border-radius: 50%; cursor: pointer; font-size: 1rem; line-height: 1; }
+.onboarding-dismiss:hover { color: var(--text); border-color: var(--brand); }
+.onboarding-progress-bar { height: 4px; background: rgba(0,0,0,0.06); border-radius: 4px; overflow: hidden; }
+.onboarding-progress-fill { height: 100%; background: linear-gradient(90deg, var(--brand), var(--success)); transition: width 200ms ease; }
+.onboarding-step { align-items: flex-start; padding: 0.45rem 0.75rem; }
+.onboarding-step-body { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; }
+.onboarding-step-help { font-size: 0.7rem; font-weight: 400; color: var(--muted); white-space: normal; }
+.onboarding-step.is-done .onboarding-step-help { color: rgba(39, 80, 67, 0.75); }

@@ -443,6 +443,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/shares":
             self._create_share_generic()
             return
+        if parsed.path == "/api/demo/seed":
+            self._seed_demo_workspace()
+            return
         if parsed.path.startswith("/api/shares/") and parsed.path.endswith("/revoke"):
             self._revoke_share_generic(parsed.path)
             return
@@ -2223,6 +2226,87 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         events = self.server.state.database.list_share_access(share_id, limit=100)
         self._json_response({"events": events})
+
+    # ----- Onboarding: one-click demo workspace seed -----------------------
+
+    def _seed_demo_workspace(self) -> None:
+        """Create a verified demo asset + completed scan with sample findings.
+
+        Idempotent: if a demo asset already exists, returns it unchanged. Only
+        admins can trigger this so it can't be abused by lower-priv accounts.
+        """
+        if not self._require_permission("asset.manage"):
+            return
+        db = self.server.state.database
+        existing = next((a for a in db.list_assets()
+                         if (a.get("name") or "").startswith("Demo · ")
+                         or (a.get("base_url") or "") == "https://example.com"
+                         or (a.get("host") or "") == "example.com"), None)
+        if existing:
+            scans = db.list_scans(int(existing["id"])) or []
+            self._json_response({"ok": True, "asset": existing,
+                                 "scan_id": (scans[0]["id"] if scans else None),
+                                 "already_seeded": True})
+            return
+
+        user = self._current_user or {}
+        asset = db.create_asset(
+            "Demo · example.com",
+            "https://example.com",
+            "example.com",
+            "Sample data seeded by SiteWatch onboarding (example.com is IANA-reserved).",
+            asset_type="website",
+            environment="production",
+            verification_status="verified",
+            verification_method="demo seed",
+            verified_at=utc_now(),
+        )
+
+        scan = db.create_scan(
+            asset_id=int(asset["id"]),
+            scanner="builtin-passive",
+            target="https://example.com",
+            mode="passive",
+            user_id=str(user.get("user_id") or "demo-seed"),
+            scan_reason="Demo data seeded for onboarding walkthrough.",
+        )
+        scan_id = int(scan["id"])
+        db.mark_scan_running(scan_id) if hasattr(db, "mark_scan_running") else None
+        sample_findings = [
+            {"rule_id": "demo-missing-hsts", "title": "Missing Strict-Transport-Security header",
+             "severity": "medium", "url": "https://example.com/",
+             "description": "The response did not include an HSTS header, allowing protocol downgrade attacks on first visit.",
+             "evidence": "GET / → no Strict-Transport-Security in response headers",
+             "recommendation": "Set Strict-Transport-Security: max-age=63072000; includeSubDomains; preload",
+             "category": "transport", "source": "demo", "scanner": "builtin-passive",
+             "fingerprint": "demo-hsts-1"},
+            {"rule_id": "demo-cookie-flags", "title": "Session cookie missing Secure flag",
+             "severity": "high", "url": "https://example.com/login",
+             "description": "A session cookie was issued without the Secure attribute and could leak over plaintext channels.",
+             "evidence": "Set-Cookie: sid=abc; Path=/; HttpOnly  (Secure missing)",
+             "recommendation": "Add Secure (and SameSite=Lax|Strict) to all auth cookies.",
+             "category": "session", "source": "demo", "scanner": "builtin-passive",
+             "fingerprint": "demo-cookie-1"},
+            {"rule_id": "demo-server-banner", "title": "Server software version disclosed",
+             "severity": "low", "url": "https://example.com/",
+             "description": "The Server header reveals the exact version of the web server, which aids targeted exploits.",
+             "evidence": "Server: nginx/1.18.0",
+             "recommendation": "Strip or generalize the Server response header.",
+             "category": "info-disclosure", "source": "demo", "scanner": "builtin-passive",
+             "fingerprint": "demo-server-1"},
+            {"rule_id": "demo-csp-missing", "title": "No Content-Security-Policy",
+             "severity": "medium", "url": "https://example.com/",
+             "description": "No CSP header was present. A baseline policy would mitigate XSS and data-exfil risks.",
+             "evidence": "GET / → no Content-Security-Policy header",
+             "recommendation": "Deploy a starter CSP (default-src 'self'; …) and tighten over time.",
+             "category": "headers", "source": "demo", "scanner": "builtin-passive",
+             "fingerprint": "demo-csp-1"},
+        ]
+        db.add_findings(scan_id, int(asset["id"]), sample_findings)
+        db.mark_scan_completed(scan_id)
+        self._audit("demo.seed", "asset", str(asset["id"]),
+                    {"scan_id": scan_id, "findings": len(sample_findings)})
+        self._json_response({"ok": True, "asset": asset, "scan_id": scan_id})
 
     # =====================================================================
     # Public share surface (no login required)

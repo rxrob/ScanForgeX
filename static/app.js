@@ -1128,28 +1128,61 @@ function renderOnboardingStrip() {
   const el = document.getElementById("onboarding-strip");
   if (!el) return;
 
+  const completedScans = state.scans.filter((s) => s.status === "completed");
+  const dismissed = localStorage.getItem("sw_onboarding_dismissed") === "1";
+
+  // Hide once the user has reached the "first value" milestone (a completed
+  // scan), or if they dismissed the strip manually.
+  if (dismissed || completedScans.length > 0) {
+    el.innerHTML = "";
+    el.style.display = "none";
+    return;
+  }
+  el.style.display = "";
+
   const hasAssets = state.assets.length > 0;
-  const hasVerified = state.assets.some((a) => a.verification_status === "verified");
-  const hasScans = state.scans.some((s) => s.status === "completed" || s.status === "running" || s.status === "queued");
-  const hasReport = state.scans.some((s) => s.status === "completed");
+  const hasAnyScan = state.scans.length > 0;
+  const firstScan = completedScans[0];
+  const hasReport = !!firstScan;
+  const hasShare = state.scans.some((s) => Number(s.share_count || 0) > 0);
 
   const steps = [
-    { n: 1, label: "Register asset", done: hasAssets, target: "section-register" },
-    { n: 2, label: "Verify ownership", done: hasVerified, target: "section-assets" },
-    { n: 3, label: "Run scan", done: hasScans, target: "section-register" },
-    { n: 4, label: "Review report", done: hasReport, target: "section-detail" },
+    { n: 1, label: "Add asset", help: "Register the website you own.",
+      done: hasAssets, target: "section-register" },
+    { n: 2, label: "Run scan", help: "Kick off a passive scan to start.",
+      done: hasAnyScan, target: hasAssets ? "section-register" : "section-register" },
+    { n: 3, label: "View report", help: "Open findings and severity breakdown.",
+      done: hasReport, target: hasReport ? "section-detail" : "section-findings" },
+    { n: 4, label: "Share report", help: "Send a sanitized link to your client.",
+      done: hasShare, target: hasReport ? "section-detail" : "section-findings",
+      action: hasReport ? `share:${firstScan.id}` : null },
   ];
 
-  const allDone = steps.every((s) => s.done);
+  const doneCount = steps.filter((s) => s.done).length;
+  const pct = Math.round((doneCount / steps.length) * 100);
 
   el.innerHTML = `
-    <div class="onboarding-strip${allDone ? " onboarding-all-done" : ""}">
-      <span class="onboarding-label">${allDone ? "Workspace ready" : "Start here"}</span>
+    <div class="onboarding-strip" role="region" aria-label="Getting started">
+      <div class="onboarding-head">
+        <div>
+          <strong class="onboarding-title">Get to your first report in 2 minutes</strong>
+          <span class="onboarding-progress-text">${doneCount} of ${steps.length} done</span>
+        </div>
+        <div class="onboarding-actions">
+          <button type="button" class="btn-sm primary" id="onboarding-demo">Try with sample data</button>
+          <button type="button" class="onboarding-dismiss" id="onboarding-dismiss" title="Hide onboarding">&times;</button>
+        </div>
+      </div>
+      <div class="onboarding-progress-bar"><div class="onboarding-progress-fill" style="width:${pct}%"></div></div>
       <div class="onboarding-steps">
         ${steps.map((step, i) => `
-          <button type="button" class="onboarding-step${step.done ? " is-done" : ""}" data-goto="${step.target}">
+          <button type="button" class="onboarding-step${step.done ? " is-done" : ""}"
+                  data-goto="${step.target}" ${step.action ? `data-action="${step.action}"` : ""}>
             <span class="onboarding-step-num">${step.done ? "✓" : step.n}</span>
-            <span class="onboarding-step-label">${step.label}</span>
+            <span class="onboarding-step-body">
+              <span class="onboarding-step-label">${step.label}</span>
+              <span class="onboarding-step-help">${step.help}</span>
+            </span>
           </button>
           ${i < steps.length - 1 ? `<span class="onboarding-sep" aria-hidden="true">›</span>` : ""}
         `).join("")}
@@ -1157,9 +1190,45 @@ function renderOnboardingStrip() {
     </div>
   `;
 
-  el.querySelectorAll("[data-goto]").forEach((btn) => {
-    btn.addEventListener("click", () => navigateTo(btn.dataset.goto));
+  el.querySelectorAll(".onboarding-step").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.action || "";
+      if (action.startsWith("share:")) {
+        const id = Number(action.slice(6));
+        if (id) { openShareModal(id); return; }
+      }
+      const target = btn.dataset.goto;
+      if (target) navigateTo(target);
+    });
   });
+
+  const dismissBtn = document.getElementById("onboarding-dismiss");
+  if (dismissBtn) {
+    dismissBtn.addEventListener("click", () => {
+      localStorage.setItem("sw_onboarding_dismissed", "1");
+      renderOnboardingStrip();
+    });
+  }
+  const demoBtn = document.getElementById("onboarding-demo");
+  if (demoBtn) {
+    demoBtn.addEventListener("click", async () => {
+      demoBtn.disabled = true;
+      demoBtn.textContent = "Seeding…";
+      try {
+        const r = await api("/api/demo/seed", { method: "POST", body: "{}" });
+        flash(r && r.already_seeded
+          ? "Sample workspace already exists — opening it."
+          : "Sample asset and scan created.");
+        await Promise.all([loadAssets(), loadScans()]);
+        renderOnboardingStrip();
+        navigateTo("section-findings");
+      } catch (err) {
+        flash((err && err.message) || "Could not seed sample data.", true);
+        demoBtn.disabled = false;
+        demoBtn.textContent = "Try with sample data";
+      }
+    });
+  }
 }
 
 function renderWorkspaceSummary() {

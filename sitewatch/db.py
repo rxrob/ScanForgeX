@@ -1240,7 +1240,147 @@ class Database:
             "finding_count": finding_count,
             "severity_counts": severity_counts,
             "latest_scans": [self._normalize_scan_row(dict(row)) for row in latest_scans],
+            "security_summary_statement": self._generate_security_summary_statement(severity_counts, finding_count),
         }
+
+    @staticmethod
+    def _generate_security_summary_statement(
+        severity_counts: dict[str, int],
+        total_findings: int,
+    ) -> str:
+        crit = severity_counts.get("critical", 0)
+        high = severity_counts.get("high", 0)
+        medium = severity_counts.get("medium", 0)
+        low = severity_counts.get("low", 0)
+        info = severity_counts.get("info", 0)
+
+        if total_findings == 0:
+            return "No security findings have been identified across assessed targets."
+
+        if crit > 0 and high > 0:
+            parts = []
+            if crit == 1:
+                parts.append("1 critical vulnerability")
+            else:
+                parts.append(f"{crit} critical vulnerabilities")
+            if high == 1:
+                parts.append("1 high-risk issue")
+            else:
+                parts.append(f"{high} high-risk issues")
+            return (
+                f"Your environment has {' and '.join(parts)} "
+                f"that could expose sensitive data or allow unauthorized access."
+            )
+
+        if crit > 0:
+            return (
+                f"Your environment has {crit} critical "
+                f"vulnerabilit{'y' if crit == 1 else 'ies'} "
+                f"requiring immediate remediation to prevent potential data exposure."
+            )
+
+        if high > 0:
+            impact = (
+                "that may weaken access controls or expose internal services"
+                if high <= 3
+                else "that increase the risk of unauthorized access or data exposure"
+            )
+            return (
+                f"No critical risks detected, but {high} high-severity "
+                f"issue{'s' if high != 1 else ''} found {impact}."
+            )
+
+        if medium > 0:
+            return (
+                f"No critical or high-severity risks detected. "
+                f"{medium} moderate issue{'s' if medium != 1 else ''} identified "
+                f"that {'reduce' if medium > 1 else 'reduces'} overall security posture."
+            )
+
+        if low > 0:
+            return (
+                f"No significant risks detected. {low} low-severity "
+                f"observation{'s' if low != 1 else ''} noted that represent minor hardening opportunities."
+            )
+
+        return (
+            f"{info} informational observation{'s' if info != 1 else ''} "
+            f"recorded. No actionable security risks identified at this time."
+        )
+
+    @staticmethod
+    def generate_scan_security_statement(
+        severity_counts: dict[str, int],
+        total_findings: int,
+        comparison: dict[str, Any] | None = None,
+    ) -> str:
+        crit = severity_counts.get("critical", 0)
+        high = severity_counts.get("high", 0)
+        medium = severity_counts.get("medium", 0)
+        low = severity_counts.get("low", 0)
+        info = severity_counts.get("info", 0)
+
+        if total_findings == 0:
+            return "This scan completed with no security findings."
+
+        if crit > 0 and high > 0:
+            parts = []
+            if crit == 1:
+                parts.append("1 critical vulnerability")
+            else:
+                parts.append(f"{crit} critical vulnerabilities")
+            if high == 1:
+                parts.append("1 high-risk issue")
+            else:
+                parts.append(f"{high} high-risk issues")
+            statement = (
+                f"This scan identified {' and '.join(parts)} "
+                f"that could expose sensitive data or allow unauthorized access."
+            )
+        elif crit > 0:
+            statement = (
+                f"This scan identified {crit} critical "
+                f"vulnerabilit{'y' if crit == 1 else 'ies'} "
+                f"requiring immediate remediation to prevent potential data exposure."
+            )
+        elif high > 0:
+            statement = (
+                f"No critical risks detected, but {high} high-severity "
+                f"issue{'s' if high != 1 else ''} found that could weaken "
+                f"access controls or expose internal services."
+            )
+        elif medium > 0:
+            statement = (
+                f"No critical or high-severity risks detected. "
+                f"{medium} moderate issue{'s' if medium != 1 else ''} identified "
+                f"that {'reduce' if medium > 1 else 'reduces'} overall security posture."
+            )
+        elif low > 0:
+            statement = (
+                f"No significant risks detected. {low} low-severity "
+                f"observation{'s' if low != 1 else ''} noted."
+            )
+        else:
+            statement = (
+                f"{info} informational observation{'s' if info != 1 else ''} "
+                f"recorded. No actionable security risks identified."
+            )
+
+        if comparison and comparison.get("status") == "comparable":
+            insights = comparison.get("change_insights", {})
+            trend = insights.get("risk_trend")
+            if trend == "increased":
+                if statement.endswith("."):
+                    statement = statement[:-1] + ", and overall risk has increased since the previous scan."
+                else:
+                    statement += " — overall risk has increased since the previous scan."
+            elif trend == "decreased":
+                if statement.endswith("."):
+                    statement = statement[:-1] + ", though overall risk has decreased since the previous scan."
+                else:
+                    statement += " — overall risk has decreased since the previous scan."
+
+        return statement
 
     def _build_asset_comparison_summary(self, asset: dict[str, Any]) -> dict[str, Any]:
         recent_scans = [self._normalize_scan_row(dict(item)) for item in asset.get("recent_scans", [])]
@@ -1550,6 +1690,7 @@ class Database:
         ]
         duration_ms = self._scan_duration_ms(scan)
 
+        total = confirmed_count + informational_count
         return {
             "severity_counts": severity_counts,
             "confirmed_count": confirmed_count,
@@ -1561,6 +1702,9 @@ class Database:
             "duration_ms": duration_ms,
             "mode": scan.get("mode", "quick"),
             "max_runtime_seconds": scan.get("max_runtime_seconds", 0),
+            "security_summary_statement": self.generate_scan_security_statement(
+                severity_counts, total, scan.get("comparison"),
+            ),
         }
 
     def _build_display_groups(self, scan: dict[str, Any]) -> dict[str, Any]:

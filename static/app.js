@@ -524,6 +524,33 @@ function renderTestTarget() {
   });
 }
 
+function renderSecuritySummaryStatement() {
+  const el = document.getElementById("security-summary-statement");
+  if (!el) return;
+
+  const statement = state.summary?.security_summary_statement;
+  if (!statement) {
+    el.style.display = "none";
+    return;
+  }
+
+  const sev = state.summary?.severity_counts || {};
+  const crit = sev.critical || 0;
+  const high = sev.high || 0;
+  const level = crit > 0 ? "sss-critical"
+    : high > 0 ? "sss-high"
+    : (sev.medium || 0) > 0 ? "sss-medium"
+    : "sss-clear";
+
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="security-summary-stmt ${level}">
+      <span class="sss-icon">${crit > 0 ? "⚠" : high > 0 ? "⚠" : (sev.medium || 0) > 0 ? "●" : "✓"}</span>
+      <span class="sss-text">${escapeHtml(statement)}</span>
+    </div>
+  `;
+}
+
 function renderSystemStatus() {
   const el = document.getElementById("system-status");
   if (!el) return;
@@ -1116,6 +1143,7 @@ function renderDashboard(summary) {
   document.querySelectorAll(".card.metric[data-nav]").forEach((card) => {
     card.classList.add("metric-clickable");
   });
+  renderSecuritySummaryStatement();
   renderOnboardingStrip();
   renderFirstRunPath();
   renderWorkspaceSummary();
@@ -4518,18 +4546,27 @@ function renderScanDetail() {
   const newCount = findings.filter((f) => f.observation_state === "new").length;
   const recurringCount = findings.filter((f) => f.observation_state === "recurring").length;
 
+  const scanStatement = summary.security_summary_statement || "";
   let riskSummaryLine = "";
-  if (scan.status === "completed") {
+  if (scan.status === "completed" && !scanStatement) {
     const totalFindings = findings.length;
     if (totalFindings === 0) {
-      riskSummaryLine = `<div class="risk-summary risk-clear">No issues detected — target passed all checks.</div>`;
-    } else if (newCount > 0) {
-      riskSummaryLine = `<div class="risk-summary risk-new">New issues introduced since last scan — ${newCount} new, ${recurringCount} recurring.</div>`;
-    } else if (recurringCount > 0) {
-      riskSummaryLine = `<div class="risk-summary risk-recurring">${totalFindings} findings detected (all recurring) — no new risk introduced.</div>`;
+      riskSummaryLine = `<div class="security-summary-stmt sss-clear sss-scan"><span class="sss-icon">✓</span><span class="sss-text">This scan completed with no security findings.</span></div>`;
     } else {
-      riskSummaryLine = `<div class="risk-summary risk-baseline">${totalFindings} findings detected.</div>`;
+      riskSummaryLine = `<div class="security-summary-stmt sss-medium sss-scan"><span class="sss-icon">●</span><span class="sss-text">${totalFindings} finding${totalFindings !== 1 ? "s" : ""} detected.</span></div>`;
     }
+  } else if (scan.status === "completed" && scanStatement) {
+    const sev = summary.severity_counts || {};
+    const stmtLevel = (sev.critical || 0) > 0 ? "sss-critical"
+      : (sev.high || 0) > 0 ? "sss-high"
+      : (sev.medium || 0) > 0 ? "sss-medium"
+      : "sss-clear";
+    riskSummaryLine = `
+      <div class="security-summary-stmt ${stmtLevel} sss-scan">
+        <span class="sss-icon">${(sev.critical || 0) > 0 ? "⚠" : (sev.high || 0) > 0 ? "⚠" : (sev.medium || 0) > 0 ? "●" : "✓"}</span>
+        <span class="sss-text">${escapeHtml(scanStatement)}</span>
+      </div>
+    `;
   } else if (scan.status === "failed") {
     riskSummaryLine = `<div class="risk-summary risk-failed">Scan did not complete — results may be incomplete.</div>`;
   }
@@ -5076,6 +5113,7 @@ async function loadData() {
     ]);
 
     state.config = configPayload;
+    state.summary = summary;
     state.assets = assetsPayload.assets;
     state.findings = findingsPayload.findings;
     state.scans = scansPayload.scans;

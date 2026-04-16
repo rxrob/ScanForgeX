@@ -540,6 +540,45 @@ def generate_pdf(scan_detail: dict[str, Any]) -> bytes:
 
     story.append(Paragraph("Executive Summary", sty["h1"]))
     story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#cccccc"), spaceAfter=8))
+
+    from sitewatch.db import Database as _Db
+    scan_sev = summary.get("severity_counts", {})
+    scan_total = summary.get("confirmed_count", 0) + summary.get("informational_count", 0)
+    security_statement = _Db.generate_scan_security_statement(scan_sev, scan_total, comparison)
+    stmt_crit = scan_sev.get("critical", 0)
+    stmt_high = scan_sev.get("high", 0)
+    stmt_color = (
+        colors.HexColor("#7f1d1d") if stmt_crit > 0
+        else colors.HexColor("#7c2d12") if stmt_high > 0
+        else colors.HexColor("#78350f") if scan_sev.get("medium", 0) > 0
+        else colors.HexColor("#065f46")
+    )
+    stmt_bg = (
+        colors.HexColor("#fef2f2") if stmt_crit > 0
+        else colors.HexColor("#fff7ed") if stmt_high > 0
+        else colors.HexColor("#fffbeb") if scan_sev.get("medium", 0) > 0
+        else colors.HexColor("#f0fdf4")
+    )
+    stmt_style = ParagraphStyle(
+        "stmt", parent=sty["body"], fontSize=10, leading=14,
+        textColor=stmt_color, fontName="Helvetica-Bold",
+        spaceBefore=2, spaceAfter=8,
+    )
+    stmt_tbl = Table(
+        [[Paragraph(_esc(security_statement), stmt_style)]],
+        colWidths=[PAGE_W - 2 * MARGIN],
+    )
+    stmt_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), stmt_bg),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ("LEFTPADDING", (0, 0), (-1, -1), 12),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ("ROUNDEDCORNERS", [6, 6, 6, 6]),
+    ]))
+    story.append(stmt_tbl)
+    story.append(Spacer(1, 8))
+
     for para_text in textwrap.wrap(exec_summary, width=120):
         story.append(Paragraph(_esc(para_text), sty["body"]))
     story.append(Spacer(1, 16))

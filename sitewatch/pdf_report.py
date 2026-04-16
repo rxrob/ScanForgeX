@@ -68,6 +68,123 @@ HOW_TO_FIX = {
     "headers.permissions_policy_missing": "Add a Permissions-Policy header to restrict browser feature access (camera, microphone, geolocation, etc.).",
 }
 
+PDF_COMPLIANCE: dict[str, dict[str, list[str]]] = {
+    "transport.insecure_http": {
+        "owasp": ["A02:2021"],
+        "soc2": ["CC6.1", "CC6.7"],
+        "hipaa": ["§164.312(e)(1)"],
+    },
+    "transport.no_https_redirect": {
+        "owasp": ["A02:2021"],
+        "soc2": ["CC6.7"],
+        "hipaa": ["§164.312(e)(1)"],
+    },
+    "tls.certificate_expired": {
+        "owasp": ["A02:2021"],
+        "soc2": ["CC6.1", "CC7.1"],
+        "hipaa": ["§164.312(e)(1)"],
+    },
+    "tls.certificate_expiring_soon": {
+        "owasp": ["A02:2021"],
+        "soc2": ["CC7.1"],
+        "hipaa": ["§164.312(e)(1)"],
+    },
+    "tls.certificate_invalid": {
+        "owasp": ["A02:2021"],
+        "soc2": ["CC6.1"],
+        "hipaa": ["§164.312(e)(1)"],
+    },
+    "tls.no_certificate": {
+        "owasp": ["A02:2021"],
+        "soc2": ["CC6.1", "CC6.7"],
+        "hipaa": ["§164.312(e)(1)"],
+    },
+    "header.missing_hsts": {
+        "owasp": ["A02:2021", "A05:2021"],
+        "soc2": ["CC6.7"],
+        "hipaa": ["§164.312(e)(1)"],
+    },
+    "header.missing_csp": {
+        "owasp": ["A03:2021", "A05:2021"],
+        "soc2": ["CC6.1"],
+        "hipaa": [],
+    },
+    "header.missing_xfo": {
+        "owasp": ["A05:2021"],
+        "soc2": ["CC6.1"],
+        "hipaa": [],
+    },
+    "header.missing_xcto": {
+        "owasp": ["A05:2021"],
+        "soc2": [],
+        "hipaa": [],
+    },
+    "header.missing_referrer_policy": {
+        "owasp": ["A05:2021"],
+        "soc2": ["CC6.5"],
+        "hipaa": ["§164.312(a)(1)"],
+    },
+    "cookie.missing_secure": {
+        "owasp": ["A02:2021", "A07:2021"],
+        "soc2": ["CC6.1"],
+        "hipaa": ["§164.312(d)"],
+    },
+    "cookie.missing_httponly": {
+        "owasp": ["A03:2021", "A07:2021"],
+        "soc2": ["CC6.1"],
+        "hipaa": ["§164.312(d)"],
+    },
+    "cookie.missing_samesite": {
+        "owasp": ["A01:2021"],
+        "soc2": ["CC6.1"],
+        "hipaa": [],
+    },
+    "content.mixed_content_active": {
+        "owasp": ["A02:2021", "A08:2021"],
+        "soc2": ["CC6.7"],
+        "hipaa": ["§164.312(e)(1)"],
+    },
+    "content.directory_listing": {
+        "owasp": ["A01:2021", "A05:2021"],
+        "soc2": ["CC6.5"],
+        "hipaa": ["§164.312(a)(1)"],
+    },
+    "form.password_over_http": {
+        "owasp": ["A02:2021", "A07:2021"],
+        "soc2": ["CC6.1", "CC6.7"],
+        "hipaa": ["§164.312(d)", "§164.312(e)(1)"],
+    },
+    "form.password_get_method": {
+        "owasp": ["A04:2021", "A07:2021"],
+        "soc2": ["CC6.1"],
+        "hipaa": ["§164.312(d)"],
+    },
+    "content.mixed_content_passive": {
+        "owasp": ["A02:2021"],
+        "soc2": [],
+        "hipaa": [],
+    },
+    "metadata.missing_security_txt": {
+        "owasp": [],
+        "soc2": ["CC2.3"],
+        "hipaa": [],
+    },
+}
+
+
+def _compliance_line(rule_id: str) -> str:
+    comp = PDF_COMPLIANCE.get(rule_id)
+    if not comp:
+        return ""
+    parts: list[str] = []
+    if comp.get("owasp"):
+        parts.append("OWASP " + ", ".join(comp["owasp"]))
+    if comp.get("soc2"):
+        parts.append("SOC2 " + ", ".join(comp["soc2"]))
+    if comp.get("hipaa"):
+        parts.append("HIPAA " + ", ".join(comp["hipaa"]))
+    return " · ".join(parts) if parts else ""
+
 
 def _score_label(score: int) -> str:
     for threshold in sorted(SCORE_LABELS.keys(), reverse=True):
@@ -610,6 +727,13 @@ def generate_pdf(scan_detail: dict[str, Any]) -> bytes:
                 if fix_text:
                     finding_rows.append([
                         Paragraph(f'<b>Remediation:</b> {_esc(fix_text[:400])}', sty["body_sm"]),
+                        "",
+                    ])
+
+                comp_line = _compliance_line(rule_id)
+                if comp_line:
+                    finding_rows.append([
+                        Paragraph(f'<b>Compliance:</b> <font size="7">{_esc(comp_line)}</font>', sty["body_sm"]),
                         "",
                     ])
 

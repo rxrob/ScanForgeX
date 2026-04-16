@@ -52,7 +52,7 @@ Key settings in `config.json`:
 - **Scan polling**: `startScanPoll(scanId)` polls every 3s, guarded by `_scanPollId`.
 - **Auth profiles**: Attachment gated on `asset.verification_status === "verified"`.
 - **Comparison**: 2×2 grid (New/Recurring/Resolved/Not Rechecked), handles legacy_scan, baseline_required, comparable.
-- **Findings**: Grouped by severity (critical→info) with observation_state badges; low/info groups auto-collapse. Active/Passive scanner type badges per finding card. Scan detail auto-splits into "Passive Scan Results" and "Active Scan Results" sections when both types are present.
+- **Findings**: Grouped by severity (critical→info) with observation_state badges; low/info groups auto-collapse. Active/Passive scanner type badges per finding card. Scan detail auto-splits into "Passive Scan Results" and "Active Scan Results" sections when both types are present. Compliance chips (OWASP Top 10, SOC2 TSC, HIPAA) per finding when applicable. Risk priority badge (Critical/High/Moderate/Low/Informational Priority) computed from severity + exploitability + exposure. Business impact text on every finding card.
 - **Scan Schedules**: `section-schedules` — create/toggle/delete recurring scan schedules per asset. Frequencies: daily, weekly, biweekly, monthly. Data stored in `scan_schedules` table via `/api/schedules` endpoints. UI-only for now (no background runner executes due schedules yet).
 - **Security Alerts**: `section-alerts` — auto-generated alerts for new and resolved findings after scan completion (including imports). Nav badge shows unread count. Dismiss/mark-read actions. Data in `alerts` table via `/api/alerts` endpoints.
 

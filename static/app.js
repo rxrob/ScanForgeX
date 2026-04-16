@@ -1846,6 +1846,7 @@ function renderFindingCards(findings, emptyText) {
               <h3>${escapeHtml(finding.title)}</h3>
             </div>
             <div class="badge-stack">
+              ${renderRiskPriorityBadge(insight.riskPriority)}
               ${scanTypeBadge(finding.scanner)}
               <span class="severity-impact-label severity-impact-${finding.severity || "info"}">${escapeHtml(severityImpactLabel(finding.severity))}</span>
               ${severityBadge(finding.severity)}
@@ -1855,6 +1856,7 @@ function renderFindingCards(findings, emptyText) {
             <div class="finding-biz-meta">
               ${_bizInsightChips(insight)}
             </div>
+            ${renderComplianceChips(insight.compliance)}
             <div class="finding-field">
               <span class="finding-field-label">What this means</span>
               <p class="finding-field-text">${escapeHtml(finding.description)}</p>
@@ -1908,6 +1910,7 @@ function renderFindingCards(findings, emptyText) {
             <p class="muted finding-url">${escapeHtml(finding.url)}${pagesChip}</p>
           </div>
           <div class="badge-stack">
+            ${renderRiskPriorityBadge(insight.riskPriority)}
             ${scanTypeBadge(finding.scanner)}
             ${finding.observation_state ? observationStateBadge(finding.observation_state) : ""}
             ${severityBadge(finding.severity)}
@@ -1919,6 +1922,7 @@ function renderFindingCards(findings, emptyText) {
             <div class="finding-biz-meta">
               ${_bizInsightChips(insight)}
             </div>
+            ${renderComplianceChips(insight.compliance)}
             <p class="finding-biz-impact-text">${escapeHtml(insight.businessImpact)}</p>
           </div>
           <div class="finding-field">
@@ -2657,6 +2661,210 @@ const INSIGHT_DEFAULTS_BY_SEVERITY = {
   info:     { exploitLikelihood: "Low",     fixPriority: "Low",       fixEffort: "Quick"    },
 };
 
+const FINDING_COMPLIANCE = {
+  "transport.insecure_http": {
+    owasp: ["A02:2021 Cryptographic Failures"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls", "CC6.7 — Data Transmission Protection"],
+    hipaa: ["§164.312(e)(1) — Transmission Security"],
+  },
+  "transport.no_https_redirect": {
+    owasp: ["A02:2021 Cryptographic Failures"],
+    soc2:  ["CC6.7 — Data Transmission Protection"],
+    hipaa: ["§164.312(e)(1) — Transmission Security"],
+  },
+  "tls.certificate_expired": {
+    owasp: ["A02:2021 Cryptographic Failures"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls", "CC7.1 — Detection of Changes"],
+    hipaa: ["§164.312(e)(1) — Transmission Security"],
+  },
+  "tls.certificate_expiring_soon": {
+    owasp: ["A02:2021 Cryptographic Failures"],
+    soc2:  ["CC7.1 — Detection of Changes"],
+    hipaa: ["§164.312(e)(1) — Transmission Security"],
+  },
+  "tls.certificate_invalid": {
+    owasp: ["A02:2021 Cryptographic Failures"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls"],
+    hipaa: ["§164.312(e)(1) — Transmission Security"],
+  },
+  "tls.no_certificate": {
+    owasp: ["A02:2021 Cryptographic Failures"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls", "CC6.7 — Data Transmission Protection"],
+    hipaa: ["§164.312(e)(1) — Transmission Security"],
+  },
+  "header.missing_hsts": {
+    owasp: ["A02:2021 Cryptographic Failures", "A05:2021 Security Misconfiguration"],
+    soc2:  ["CC6.7 — Data Transmission Protection"],
+    hipaa: ["§164.312(e)(1) — Transmission Security"],
+  },
+  "header.missing_csp": {
+    owasp: ["A03:2021 Injection", "A05:2021 Security Misconfiguration"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls"],
+    hipaa: [],
+  },
+  "header.missing_xfo": {
+    owasp: ["A05:2021 Security Misconfiguration"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls"],
+    hipaa: [],
+  },
+  "header.missing_xcto": {
+    owasp: ["A05:2021 Security Misconfiguration"],
+    soc2:  [],
+    hipaa: [],
+  },
+  "header.missing_referrer_policy": {
+    owasp: ["A05:2021 Security Misconfiguration"],
+    soc2:  ["CC6.5 — Restriction of Information Access"],
+    hipaa: ["§164.312(a)(1) — Access Control"],
+  },
+  "cookie.missing_secure": {
+    owasp: ["A02:2021 Cryptographic Failures", "A07:2021 Identification and Authentication Failures"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls"],
+    hipaa: ["§164.312(d) — Person or Entity Authentication"],
+  },
+  "cookie.missing_httponly": {
+    owasp: ["A03:2021 Injection", "A07:2021 Identification and Authentication Failures"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls"],
+    hipaa: ["§164.312(d) — Person or Entity Authentication"],
+  },
+  "cookie.missing_samesite": {
+    owasp: ["A01:2021 Broken Access Control"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls"],
+    hipaa: [],
+  },
+  "content.mixed_content_active": {
+    owasp: ["A02:2021 Cryptographic Failures", "A08:2021 Software and Data Integrity Failures"],
+    soc2:  ["CC6.7 — Data Transmission Protection"],
+    hipaa: ["§164.312(e)(1) — Transmission Security"],
+  },
+  "content.mixed_content_passive": {
+    owasp: ["A02:2021 Cryptographic Failures"],
+    soc2:  [],
+    hipaa: [],
+  },
+  "content.directory_listing": {
+    owasp: ["A01:2021 Broken Access Control", "A05:2021 Security Misconfiguration"],
+    soc2:  ["CC6.5 — Restriction of Information Access"],
+    hipaa: ["§164.312(a)(1) — Access Control"],
+  },
+  "form.password_over_http": {
+    owasp: ["A02:2021 Cryptographic Failures", "A07:2021 Identification and Authentication Failures"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls", "CC6.7 — Data Transmission Protection"],
+    hipaa: ["§164.312(d) — Person or Entity Authentication", "§164.312(e)(1) — Transmission Security"],
+  },
+  "form.password_get_method": {
+    owasp: ["A04:2021 Insecure Design", "A07:2021 Identification and Authentication Failures"],
+    soc2:  ["CC6.1 — Logical and Physical Access Controls"],
+    hipaa: ["§164.312(d) — Person or Entity Authentication"],
+  },
+  "metadata.missing_security_txt": {
+    owasp: [],
+    soc2:  ["CC2.3 — Internal and External Communication"],
+    hipaa: [],
+  },
+};
+
+const NUCLEI_OWASP_MAP = {
+  "exposed-panels":  "A05:2021 Security Misconfiguration",
+  "misconfigs":      "A05:2021 Security Misconfiguration",
+  "cve":             "A06:2021 Vulnerable and Outdated Components",
+  "cves":            "A06:2021 Vulnerable and Outdated Components",
+  "default-logins":  "A07:2021 Identification and Authentication Failures",
+  "default-login":   "A07:2021 Identification and Authentication Failures",
+  "exposures":       "A01:2021 Broken Access Control",
+  "exposure":        "A01:2021 Broken Access Control",
+  "vulnerabilities": "A03:2021 Injection",
+  "vulnerability":   "A03:2021 Injection",
+  "takeovers":       "A05:2021 Security Misconfiguration",
+  "takeover":        "A05:2021 Security Misconfiguration",
+  "technologies":    "A05:2021 Security Misconfiguration",
+};
+
+const _SEVERITY_SCORE  = { critical: 10, high: 7, medium: 4, low: 2, info: 0 };
+const _EXPLOIT_SCORE   = { High: 3, Medium: 2, Low: 1 };
+const _EXPOSURE_SCORE  = {
+  "transport.insecure_http": 3, "tls.certificate_expired": 3, "tls.no_certificate": 3,
+  "tls.certificate_invalid": 3, "form.password_over_http": 3,
+  "content.mixed_content_active": 2, "transport.no_https_redirect": 2,
+  "header.missing_hsts": 2, "content.directory_listing": 2,
+  "cookie.missing_secure": 2, "form.password_get_method": 2,
+  "header.missing_csp": 1, "header.missing_xfo": 1,
+  "cookie.missing_httponly": 1, "cookie.missing_samesite": 1,
+};
+
+function computeRiskPriority(finding, insight) {
+  const sevScore = _SEVERITY_SCORE[finding.severity] || 0;
+  const expScore = _EXPLOIT_SCORE[insight.exploitLikelihood] || 1;
+  const exposure = _EXPOSURE_SCORE[finding.rule_id] ?? (finding.scanner === "nuclei" ? 2 : 1);
+  const raw = sevScore * 0.5 + expScore * 0.25 + exposure * 0.25;
+  if (raw >= 4.5) return { label: "Critical Priority", level: "critical", score: raw };
+  if (raw >= 3.0) return { label: "High Priority",     level: "high",     score: raw };
+  if (raw >= 1.5) return { label: "Moderate Priority",  level: "medium",   score: raw };
+  if (raw >= 0.5) return { label: "Low Priority",       level: "low",      score: raw };
+  return { label: "Informational", level: "info", score: raw };
+}
+
+function getComplianceTags(finding) {
+  const known = FINDING_COMPLIANCE[finding.rule_id];
+  if (known) return known;
+  if (finding.scanner === "nuclei") {
+    const templateId = (finding.rule_id || "").toLowerCase();
+    const matched = [];
+    for (const [key, owaspRef] of Object.entries(NUCLEI_OWASP_MAP)) {
+      if (templateId.includes(key)) {
+        matched.push(owaspRef);
+        break;
+      }
+    }
+    let rawTags = (finding.metadata || {}).tags || [];
+    if (typeof rawTags === "string") rawTags = rawTags.split(",").map(s => s.trim()).filter(Boolean);
+    if (!Array.isArray(rawTags)) rawTags = [];
+    for (const tag of rawTags) {
+      const t = String(tag).toLowerCase();
+      for (const [key, owaspRef] of Object.entries(NUCLEI_OWASP_MAP)) {
+        if (t.includes(key) && !matched.includes(owaspRef)) {
+          matched.push(owaspRef);
+          break;
+        }
+      }
+    }
+    if (matched.length === 0) return null;
+    const soc2 = [];
+    const hipaa = [];
+    if (matched.some(m => m.includes("A07"))) {
+      soc2.push("CC6.1 — Logical and Physical Access Controls");
+      hipaa.push("§164.312(d) — Person or Entity Authentication");
+    }
+    if (matched.some(m => m.includes("A01"))) {
+      soc2.push("CC6.5 — Restriction of Information Access");
+    }
+    return { owasp: matched, soc2, hipaa };
+  }
+  return null;
+}
+
+function renderComplianceChips(compliance) {
+  if (!compliance) return "";
+  const chips = [];
+  for (const ref of (compliance.owasp || [])) {
+    chips.push(`<span class="compliance-chip compliance-owasp" title="OWASP Top 10">OWASP ${escapeHtml(ref.split(" ")[0])}</span>`);
+  }
+  for (const ref of (compliance.soc2 || [])) {
+    const short = ref.split(" — ")[0];
+    chips.push(`<span class="compliance-chip compliance-soc2" title="${escapeHtml(ref)}">SOC2 ${escapeHtml(short)}</span>`);
+  }
+  for (const ref of (compliance.hipaa || [])) {
+    const short = ref.split(" — ")[0];
+    chips.push(`<span class="compliance-chip compliance-hipaa" title="${escapeHtml(ref)}">HIPAA ${escapeHtml(short)}</span>`);
+  }
+  if (chips.length === 0) return "";
+  return `<div class="compliance-tags">${chips.join("")}</div>`;
+}
+
+function renderRiskPriorityBadge(priority) {
+  return `<span class="risk-priority-badge risk-priority-${priority.level}">${escapeHtml(priority.label)}</span>`;
+}
+
 const FINDING_HOW_TO_FIX = {
   "header.missing_hsts": {
     summary: "Add the Strict-Transport-Security header to every HTTPS response. Set max-age to at least one year (31 536 000 seconds). Add includeSubDomains only after confirming all subdomains are also served over HTTPS.",
@@ -3011,12 +3219,15 @@ function findingBusinessInsight(finding) {
   const known = FINDING_INSIGHTS[finding.rule_id];
   const defaults = INSIGHT_DEFAULTS_BY_SEVERITY[finding.severity] || INSIGHT_DEFAULTS_BY_SEVERITY.medium;
   const businessImpact = known?.businessImpact || _defaultBusinessImpact(finding);
-  return {
+  const insight = {
     businessImpact,
     exploitLikelihood: known?.exploitLikelihood || defaults.exploitLikelihood,
     fixPriority:       known?.fixPriority       || defaults.fixPriority,
     fixEffort:         known?.fixEffort         || defaults.fixEffort,
   };
+  insight.compliance = getComplianceTags(finding);
+  insight.riskPriority = computeRiskPriority(finding, insight);
+  return insight;
 }
 
 function renderRiskBreakdownChart(summary) {

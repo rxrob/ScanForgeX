@@ -6844,7 +6844,20 @@ a.badge-ticket:hover {
 }
 
 /* ========== Forced onboarding overlay ========== */
-.onb-backdrop{position:fixed;inset:0;background:rgba(8,12,24,.78);backdrop-filter:blur(4px);z-index:10000;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow-y:auto}
+.onb-backdrop{position:fixed;inset:0;background:rgba(8,12,24,.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);z-index:10000;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow-y:auto}
+/* Onboarding fade-in for each step body — gives the feeling of motion. */
+@keyframes onb-fade-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.onb-fade-in { animation: onb-fade-in .28s ease-out both; }
+/* Step-completion flash: green check + label that animates in then out. */
+@keyframes onb-flash-in { 0% { opacity: 0; transform: scale(.85); } 60% { opacity: 1; transform: scale(1.05); } 100% { opacity: 1; transform: scale(1); } }
+.onb-flash { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 56px 24px; animation: onb-flash-in .35s ease-out both; }
+.onb-flash-check { width: 72px; height: 72px; border-radius: 50%; background: linear-gradient(135deg,#10b981,#059669); color: #fff; font-size: 38px; font-weight: 700; display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 24px rgba(16,185,129,.35); }
+.onb-flash-text { font-size: 18px; font-weight: 600; color: var(--text, #0f172a); }
+/* Momentum line on scan complete — subtle green confirmation. */
+.onb-momentum { color: #047857; font-weight: 600; }
+.onb-finding { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; }
+.onb-finding-body { flex: 1; min-width: 0; }
+.onb-finding-why { font-size: 13px; color: var(--muted, #64748b); margin-top: 2px; }
 .onb-card{background:var(--surface,#fff);color:var(--text,#0f172a);border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,.4);width:min(680px,100%);max-height:calc(100vh - 32px);display:flex;flex-direction:column;overflow:hidden;margin-top:8px}
 @media (min-width:720px){.onb-backdrop{align-items:center;padding:24px}.onb-card{margin-top:0}}
 .onb-head{display:flex;align-items:center;gap:16px;padding:20px 28px;border-bottom:1px solid rgba(0,0,0,.08)}

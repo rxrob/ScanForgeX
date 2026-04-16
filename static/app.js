@@ -7456,7 +7456,7 @@ function mountOnboarding(startStep) {
             <div class="onb-progress-bar"><div class="onb-progress-fill" id="onb-progress-fill"></div></div>
             <div class="onb-progress-text" id="onb-progress-text">Step 1 of ${ONBOARDING_TOTAL}</div>
           </div>
-          <a href="#" class="onb-skip" id="onb-skip">Skip onboarding</a>
+          <a href="#" class="onb-skip" id="onb-skip" title="You can skip and come back later">Skip</a>
         </header>
         <div class="onb-body" id="onb-body"></div>
       </div>
@@ -7465,6 +7465,9 @@ function mountOnboarding(startStep) {
   document.getElementById("onb-skip").addEventListener("click", async (e) => {
     e.preventDefault();
     if (!confirm("Skip the guided tour? You can always come back later from settings.")) return;
+    // Cancel any pending poll/advance timers so they can't fire after we close.
+    if (_onboardingState?.pollTimer) { clearInterval(_onboardingState.pollTimer); _onboardingState.pollTimer = null; }
+    if (_onboardingState?.advanceTimer) { clearTimeout(_onboardingState.advanceTimer); _onboardingState.advanceTimer = null; }
     try {
       await api("/api/onboarding/skip", { method: "POST" });
       if (state.currentUser) state.currentUser.onboarding_complete = true;
@@ -7497,44 +7500,79 @@ function renderOnboardingStep(step) {
 }
 
 async function advanceOnboarding(step) {
+  // Re-entrancy guard: if a transition is already in flight (API call,
+  // flash animation, or a queued timeout), ignore further calls. Also
+  // ignore no-op transitions to a step we've already rendered.
+  if (!_onboardingState) {
+    _onboardingState = { asset: null, scan: null, findings: [], pollTimer: null };
+  }
+  if (_onboardingState.advancing) return;
+  if (Number(_onboardingState.currentStep) === Number(step)) return;
+  _onboardingState.advancing = true;
   try {
-    const res = await api("/api/onboarding/advance", {
-      method: "POST",
-      body: JSON.stringify({ step }),
+    try {
+      const res = await api("/api/onboarding/advance", {
+        method: "POST",
+        body: JSON.stringify({ step }),
+      });
+      if (state.currentUser) {
+        state.currentUser.onboarding_step = res.step;
+        state.currentUser.onboarding_complete = !!res.complete;
+      }
+    } catch (_) {}
+    // Brief success flash then render the next step. Skip the flash for
+    // step 0 (no prior step to celebrate) and the final done screen.
+    await new Promise((resolve) => {
+      const finish = () => {
+        _onboardingState.currentStep = step;
+        renderOnboardingStep(step);
+        resolve();
+      };
+      if (step > 0 && step < ONBOARDING_TOTAL) {
+        showStepCompletionFlash(step, finish);
+      } else {
+        finish();
+      }
     });
-    if (state.currentUser) {
-      state.currentUser.onboarding_step = res.step;
-      state.currentUser.onboarding_complete = !!res.complete;
-    }
-  } catch (_) {}
-  renderOnboardingStep(step);
+  } finally {
+    _onboardingState.advancing = false;
+  }
+}
+
+function showStepCompletionFlash(nextStep, after) {
+  const body = document.getElementById("onb-body");
+  if (!body) { if (after) after(); return; }
+  // Step labels for the flash. nextStep is the step we're advancing TO,
+  // so the step we just completed is nextStep - 1 (1-indexed: nextStep).
+  const labels = ["Welcome", "Site connected", "Scan complete", "Findings reviewed", "Report ready", "Share set up"];
+  const justFinished = labels[nextStep - 1] || "Step complete";
+  body.innerHTML = `
+    <div class="onb-flash" role="status" aria-live="polite">
+      <div class="onb-flash-check">✓</div>
+      <div class="onb-flash-text">${escapeHtml(justFinished)}</div>
+    </div>`;
+  setTimeout(() => { if (after) after(); }, 850);
 }
 
 function renderOnbWelcome(body) {
   body.innerHTML = `
-    <div class="onb-step onb-welcome">
+    <div class="onb-step onb-welcome onb-fade-in">
       <h2 id="onb-title">Welcome to SiteWatch</h2>
-      <p class="onb-lead">Let's get you set up in under 5 minutes. We'll connect your first site, run a quick scan, and show you how to share results.</p>
-      <ul class="onb-checklist">
-        <li>Connect a site you own</li>
-        <li>Run a passive security scan</li>
-        <li>Review findings and AI guidance</li>
-        <li>Share or export the report</li>
-      </ul>
-      <div class="onb-actions"><button type="button" class="primary-cta" id="onb-welcome-next">Get started →</button></div>
+      <p class="onb-lead">5 minutes. One site. Your first security report.</p>
+      <div class="onb-actions"><button type="button" class="primary-cta" id="onb-welcome-next">Get started</button></div>
     </div>`;
   document.getElementById("onb-welcome-next").addEventListener("click", () => advanceOnboarding(1));
 }
 
 function renderOnbConnect(body) {
   body.innerHTML = `
-    <div class="onb-step">
-      <h2 id="onb-title">Step 1 — Connect a site</h2>
-      <p class="onb-lead">Add a site you own and are authorized to test. We'll walk you through ownership verification.</p>
+    <div class="onb-step onb-fade-in">
+      <h2 id="onb-title">Connect a site</h2>
+      <p class="onb-lead">Add a site you own. We'll verify ownership in the next click.</p>
       <div class="onb-actions">
-        <button type="button" class="primary-cta" id="onb-connect-open">Open the connect wizard →</button>
+        <button type="button" class="primary-cta" id="onb-connect-open">Connect site</button>
       </div>
-      <p class="onb-hint">The wizard will pop up here. When you finish, we'll continue automatically.</p>
+      <p class="onb-hint" id="onb-connect-hint"></p>
     </div>`;
   document.getElementById("onb-connect-open").addEventListener("click", () => {
     openConnectSiteWizard({
@@ -7556,12 +7594,12 @@ function renderOnbConnect(body) {
 function renderOnbScan(body) {
   const asset = _onboardingState.asset;
   body.innerHTML = `
-    <div class="onb-step">
-      <h2 id="onb-title">Step 2 — Run your first scan</h2>
-      <p class="onb-lead">We'll launch a safe passive scan against <strong>${escapeHtml(asset?.name || asset?.root_hostname || "your site")}</strong>. Passive scans only inspect responses — no probing.</p>
+    <div class="onb-step onb-fade-in">
+      <h2 id="onb-title">Run your first scan</h2>
+      <p class="onb-lead">Safe passive scan against <strong>${escapeHtml(asset?.name || asset?.root_hostname || "your site")}</strong>.</p>
       <div id="onb-scan-status" class="onb-scan-status">Ready when you are.</div>
       <div class="onb-actions">
-        <button type="button" class="primary-cta" id="onb-scan-launch">Launch passive scan</button>
+        <button type="button" class="primary-cta" id="onb-scan-launch">Run scan</button>
       </div>
     </div>`;
   const btn = document.getElementById("onb-scan-launch");
@@ -7597,13 +7635,29 @@ function pollOnbScan(scanId, statusEl) {
     try {
       const detail = await api(`/api/scans/${scanId}`);
       const s = (detail.status || "").toLowerCase();
-      if (statusEl) statusEl.textContent = `Scan #${scanId} — ${s || "running"}…`;
+      if (statusEl && !["completed", "failed", "errored", "cancelled"].includes(s)) {
+        statusEl.textContent = `Scanning ${escapeHtml(_onboardingState.asset?.root_hostname || "your site")}…`;
+      }
       if (["completed", "failed", "errored", "cancelled"].includes(s)) {
         clearInterval(_onboardingState.pollTimer);
         _onboardingState.pollTimer = null;
         _onboardingState.scan = detail;
         _onboardingState.findings = Array.isArray(detail.findings) ? detail.findings : [];
-        await advanceOnboarding(3);
+        // Momentum messaging — show the user that something happened and
+        // hint at what's actionable before we transition to results reveal.
+        if (statusEl) {
+          const n = _onboardingState.findings.length;
+          const noun = n === 1 ? "issue" : "issues";
+          statusEl.innerHTML = `<span class="onb-momentum">✓ Scan complete — <strong>${n}</strong> ${noun} found${n ? ", all actionable" : ""}.</span>`;
+        }
+        // Pause briefly so the user sees the completion line, then advance.
+        // Track the timeout so it can be cancelled if the user navigates away
+        // (skip onboarding, manual transition, etc.).
+        if (_onboardingState.advanceTimer) clearTimeout(_onboardingState.advanceTimer);
+        _onboardingState.advanceTimer = setTimeout(() => {
+          _onboardingState.advanceTimer = null;
+          advanceOnboarding(3);
+        }, 900);
       }
     } catch (_) {}
     if (ticks > 60) { // ~2 min hard cap
@@ -7616,7 +7670,8 @@ function pollOnbScan(scanId, statusEl) {
 }
 
 function renderOnbFindings(body) {
-  const scan = _onboardingState.scan || {};
+  // "Results Reveal" — short headline, top 2-3 issues with plain-English
+  // explanations, single CTA to view the full report.
   const findings = (_onboardingState.findings || []).slice().sort((a, b) => {
     const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
     return (order[(a.severity || "").toLowerCase()] ?? 9) - (order[(b.severity || "").toLowerCase()] ?? 9);
@@ -7626,69 +7681,91 @@ function renderOnbFindings(body) {
     ? top.map((f) => `
         <li class="onb-finding sev-${escapeHtml((f.severity || "info").toLowerCase())}">
           <span class="onb-sev">${escapeHtml((f.severity || "info").toUpperCase())}</span>
-          <span class="onb-finding-title">${escapeHtml(f.title || f.rule_id || "Untitled finding")}</span>
+          <div class="onb-finding-body">
+            <div class="onb-finding-title">${escapeHtml(f.title || f.rule_id || "Untitled finding")}</div>
+            <div class="onb-finding-why">${escapeHtml(plainExplanation(f))}</div>
+          </div>
         </li>`).join("")
-    : `<li class="onb-finding sev-info"><span class="onb-sev">CLEAN</span><span class="onb-finding-title">No findings — great baseline!</span></li>`;
+    : `<li class="onb-finding sev-info"><span class="onb-sev">CLEAN</span><div class="onb-finding-body"><div class="onb-finding-title">No issues found</div><div class="onb-finding-why">Solid baseline — keep monitoring.</div></div></li>`;
+  const headline = findings.length
+    ? `Here's what we found`
+    : `Here's the good news`;
   body.innerHTML = `
-    <div class="onb-step">
-      <h2 id="onb-title">Step 3 — Review the findings</h2>
-      <p class="onb-lead">Scan #${scan.id || ""} returned <strong>${findings.length}</strong> finding${findings.length === 1 ? "" : "s"}. Here are the top ${Math.min(top.length, 3) || 0}:</p>
+    <div class="onb-step onb-fade-in">
+      <h2 id="onb-title">${escapeHtml(headline)}</h2>
+      <p class="onb-lead">Top ${Math.min(top.length, 3) || 0} of ${findings.length} — ranked by impact.</p>
       <ul class="onb-findings-list">${rows}</ul>
       <div class="onb-actions">
-        <button type="button" class="primary-cta" id="onb-findings-next">Continue →</button>
+        <button type="button" class="primary-cta" id="onb-findings-next">View full report</button>
       </div>
     </div>`;
   document.getElementById("onb-findings-next").addEventListener("click", () => advanceOnboarding(4));
 }
 
+// Short, human-readable one-liner per finding for the results-reveal screen.
+function plainExplanation(f) {
+  const s = (f.severity || "info").toLowerCase();
+  if (f.short_description) return String(f.short_description);
+  if (f.description) return String(f.description).slice(0, 140);
+  const map = {
+    critical: "Needs immediate attention — exposes the site to real risk.",
+    high: "Important to fix soon — meaningful security weakness.",
+    medium: "Worth addressing — moderate risk to your site.",
+    low: "Minor improvement — easy hardening win.",
+    info: "Informational — no action required.",
+  };
+  return map[s] || "Issue detected on your site.";
+}
+
 function renderOnbRemediation(body) {
   const scan = _onboardingState.scan || {};
-  const pdfHref = scan.id ? `/api/scans/${scan.id}/report.pdf` : "#";
+  const pdfHref = scan.id ? `/api/scans/${scan.id}/report.pdf` : null;
   body.innerHTML = `
-    <div class="onb-step">
-      <h2 id="onb-title">Step 4 — AI remediation & PDF report</h2>
-      <p class="onb-lead">Every finding can be expanded with AI-suggested remediation steps tailored to your stack. You'll find the "Generate AI suggestion" button on each finding's detail panel.</p>
-      <div class="onb-callout">
-        <div class="onb-callout-title">Download a polished PDF report</div>
-        <p>Branded, client-ready, and includes severity counts plus full evidence.</p>
-        <a class="primary-cta" href="${pdfHref}" target="_blank" rel="noreferrer" ${scan.id ? "" : "aria-disabled=\"true\""}>Download PDF report ↓</a>
-      </div>
+    <div class="onb-step onb-fade-in">
+      <h2 id="onb-title">Your report is ready</h2>
+      <p class="onb-lead">Each finding has AI remediation steps. Download a branded PDF or keep going.</p>
       <div class="onb-actions">
-        <button type="button" class="primary-cta" id="onb-rem-next">Continue →</button>
+        <button type="button" class="primary-cta" id="onb-rem-next">Continue</button>
       </div>
+      ${pdfHref ? `<p class="onb-hint"><a href="${pdfHref}" target="_blank" rel="noreferrer">Download PDF report</a></p>` : ""}
     </div>`;
   document.getElementById("onb-rem-next").addEventListener("click", () => advanceOnboarding(5));
 }
 
 function renderOnbShare(body) {
   const scan = _onboardingState.scan || {};
+  // Single-handler state machine: 'init' opens the share modal once,
+  // then transitions to 'shared' so the same button advances onboarding.
+  // If we have no scan id, we're already in the 'shared' state.
+  let shareState = scan.id ? "init" : "shared";
+  const primaryLabel = scan.id ? "Create share link" : "Continue";
   body.innerHTML = `
-    <div class="onb-step">
-      <h2 id="onb-title">Step 5 — Share securely</h2>
-      <p class="onb-lead">Generate a scope-limited share link for clients or stakeholders — no login required, expiring on your terms.</p>
+    <div class="onb-step onb-fade-in">
+      <h2 id="onb-title">Share securely</h2>
+      <p class="onb-lead">Send a scope-limited link — no login, expires on your terms.</p>
       <div class="onb-actions">
-        ${scan.id ? `<button type="button" class="primary-cta" id="onb-share-open">Open share dialog</button>` : ""}
-        <button type="button" class="link-button" id="onb-share-skip">${scan.id ? "Skip for now" : "Continue →"}</button>
+        <button type="button" class="primary-cta" id="onb-share-primary">${primaryLabel}</button>
       </div>
     </div>`;
-  document.getElementById("onb-share-skip").addEventListener("click", () => advanceOnboarding(6));
-  if (scan.id) {
-    document.getElementById("onb-share-open").addEventListener("click", async () => {
+  const btn = document.getElementById("onb-share-primary");
+  btn.addEventListener("click", async () => {
+    if (shareState === "init") {
+      shareState = "shared";
+      btn.textContent = "Continue";
       try { await openShareModal(scan.id); } catch (_) {}
-      // Allow user to advance after they close the modal — don't block.
-      const btn = document.getElementById("onb-share-skip");
-      if (btn) btn.textContent = "I'm done — continue →";
-    });
-  }
+      return;
+    }
+    advanceOnboarding(6);
+  });
 }
 
 function renderOnbDone(body) {
   body.innerHTML = `
-    <div class="onb-step onb-done">
+    <div class="onb-step onb-done onb-fade-in">
       <div class="onb-done-icon">✓</div>
-      <h2 id="onb-title">You're all set!</h2>
-      <p class="onb-lead">SiteWatch is ready to go. Your dashboard is waiting with your first scan, asset, and findings.</p>
-      <div class="onb-actions"><button type="button" class="primary-cta" id="onb-done-finish">Open my dashboard →</button></div>
+      <h2 id="onb-title">You're all set</h2>
+      <p class="onb-lead">Your dashboard is ready.</p>
+      <div class="onb-actions"><button type="button" class="primary-cta" id="onb-done-finish">Open dashboard</button></div>
     </div>`;
   document.getElementById("onb-done-finish").addEventListener("click", async () => {
     try {

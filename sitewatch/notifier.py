@@ -101,6 +101,12 @@ def _build_context_fields(alert: dict[str, Any], metadata: dict[str, Any]) -> li
     assignee = metadata.get("assignee_name") or metadata.get("assignee", "")
     if assignee:
         fields.append(f"*Owner:* {assignee}")
+    assignee_email = metadata.get("assignee_email", "")
+    if assignee_email and not assignee:
+        fields.append(f"*Owner:* {assignee_email}")
+    actor = metadata.get("actor_name", "")
+    if actor:
+        fields.append(f"*Changed by:* {actor}")
     status = metadata.get("remediation_status") or metadata.get("new_status", "")
     if status:
         fields.append(f"*Status:* {status}")

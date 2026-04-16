@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -235,6 +237,35 @@ CREATE TABLE IF NOT EXISTS delivery_logs (
     FOREIGN KEY (alert_id) REFERENCES alerts(id),
     FOREIGN KEY (channel_id) REFERENCES notification_channels(id)
 );
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'viewer',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_user_id INTEGER,
+    actor_name TEXT NOT NULL DEFAULT '',
+    action_type TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
 """
 
 SEVERITY_ORDER = {
@@ -313,6 +344,7 @@ class Database:
             self._ensure_column(connection, "findings", "ticket_key", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "ticket_status_cached", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "ticket_last_synced_at", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "findings", "assignee_user_id", "INTEGER")
             connection.execute("UPDATE assets SET root_hostname = host WHERE root_hostname = ''")
             connection.execute("UPDATE assets SET allow_subdomains = 0 WHERE allow_subdomains IS NULL")
             connection.execute("UPDATE assets SET asset_type = 'website' WHERE asset_type = ''")
@@ -1225,6 +1257,7 @@ class Database:
         asset_id: int | None = None,
         query: str | None = None,
         remediation_status: str | None = None,
+        assignee_user_id: int | None = None,
     ) -> list[dict[str, Any]]:
         sql = """
             SELECT
@@ -1245,6 +1278,9 @@ class Database:
         if remediation_status:
             sql += " AND f.remediation_status = ?"
             params.append(remediation_status)
+        if assignee_user_id is not None:
+            sql += " AND f.assignee_user_id = ?"
+            params.append(assignee_user_id)
         if query:
             term = f"%{query}%"
             sql += """
@@ -1326,19 +1362,25 @@ class Database:
         assignee_name: str = "",
         assignee_email: str = "",
         owner_source: str = "manual",
+        assignee_user_id: int | None = None,
     ) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
             if not row:
                 return None
+            if assignee_user_id is not None:
+                user_row = conn.execute("SELECT name, email FROM users WHERE id = ?", (assignee_user_id,)).fetchone()
+                if user_row:
+                    assignee_name = assignee_name or user_row["name"]
+                    assignee_email = assignee_email or user_row["email"]
             display = assignee.strip() or assignee_name.strip()
             conn.execute(
                 """
                 UPDATE findings
-                SET assignee = ?, assignee_name = ?, assignee_email = ?, owner_source = ?
+                SET assignee = ?, assignee_name = ?, assignee_email = ?, owner_source = ?, assignee_user_id = ?
                 WHERE id = ?
                 """,
-                (display, assignee_name.strip(), assignee_email.strip(), owner_source.strip(), finding_id),
+                (display, assignee_name.strip(), assignee_email.strip(), owner_source.strip(), assignee_user_id, finding_id),
             )
             conn.commit()
             updated = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
@@ -2604,6 +2646,7 @@ class Database:
         result["ticket_key"] = result.get("ticket_key") or ""
         result["ticket_status_cached"] = result.get("ticket_status_cached") or ""
         result["ticket_last_synced_at"] = result.get("ticket_last_synced_at") or ""
+        result["assignee_user_id"] = result.get("assignee_user_id") or None
         stale_info = Database._compute_stale(result)
         result["is_stale"] = stale_info["is_stale"]
         result["stale_days"] = stale_info["stale_days"]
@@ -3567,3 +3610,231 @@ class Database:
                 "FROM alerts WHERE dismissed = 0",
             ).fetchone()
             return dict(row) if row else {"total": 0, "unread": 0, "new_findings": 0, "resolved_findings": 0}
+
+    VALID_ROLES = ("admin", "analyst", "developer", "viewer")
+    SESSION_DURATION_HOURS = 72
+
+    @staticmethod
+    def _hash_password(password: str) -> str:
+        salt = secrets.token_hex(16)
+        h = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000)
+        return f"{salt}:{h.hex()}"
+
+    @staticmethod
+    def _verify_password(password: str, stored: str) -> bool:
+        parts = stored.split(":", 1)
+        if len(parts) != 2:
+            return False
+        salt, expected = parts
+        h = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000)
+        return secrets.compare_digest(h.hex(), expected)
+
+    def create_user(self, name: str, email: str, password: str, role: str = "viewer") -> dict[str, Any] | None:
+        if role not in self.VALID_ROLES:
+            role = "viewer"
+        now = utc_now()
+        pw_hash = self._hash_password(password)
+        with self._lock, self._connect() as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO users (name, email, password_hash, role, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+                    (name.strip(), email.strip().lower(), pw_hash, role, now, now),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM users WHERE email = ? COLLATE NOCASE", (email.strip().lower(),)).fetchone()
+                return self._safe_user(row) if row else None
+            except sqlite3.IntegrityError:
+                return None
+
+    def authenticate_user(self, email: str, password: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ? COLLATE NOCASE", (email.strip().lower(),)).fetchone()
+            if not row:
+                return None
+            if not self._verify_password(password, row["password_hash"]):
+                return None
+            return self._safe_user(row)
+
+    def create_session(self, user_id: int) -> str:
+        token = secrets.token_urlsafe(48)
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(hours=self.SESSION_DURATION_HOURS)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?,?,?,?)",
+                (token, user_id, now.isoformat(), expires.isoformat()),
+            )
+            conn.execute(
+                "DELETE FROM sessions WHERE expires_at < ?",
+                (now.isoformat(),),
+            )
+            conn.commit()
+        return token
+
+    def validate_session(self, token: str) -> dict[str, Any] | None:
+        if not token:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT s.*, u.name, u.email, u.role FROM sessions s "
+                "JOIN users u ON u.id = s.user_id WHERE s.id = ?",
+                (token,),
+            ).fetchone()
+            if not row:
+                return None
+            expires = datetime.fromisoformat(row["expires_at"])
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            if expires < datetime.now(timezone.utc):
+                return None
+            return {
+                "user_id": row["user_id"],
+                "name": row["name"],
+                "email": row["email"],
+                "role": row["role"],
+            }
+
+    def delete_session(self, token: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE id = ?", (token,))
+            conn.commit()
+
+    def get_user(self, user_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._safe_user(row) if row else None
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ? COLLATE NOCASE", (email.strip().lower(),)).fetchone()
+            return self._safe_user(row) if row else None
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM users ORDER BY name").fetchall()
+            return [self._safe_user(r) for r in rows]
+
+    def update_user(self, user_id: int, *, name: str | None = None, role: str | None = None, password: str | None = None) -> dict[str, Any] | None:
+        sets: list[str] = []
+        params: list[Any] = []
+        if name is not None:
+            sets.append("name = ?")
+            params.append(name.strip())
+        if role is not None and role in self.VALID_ROLES:
+            sets.append("role = ?")
+            params.append(role)
+        if password is not None:
+            sets.append("password_hash = ?")
+            params.append(self._hash_password(password))
+        if not sets:
+            return self.get_user(user_id)
+        sets.append("updated_at = ?")
+        params.append(utc_now())
+        params.append(user_id)
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", params)
+            conn.commit()
+            return self.get_user(user_id)
+
+    def delete_user(self, user_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def seed_admin_user(self) -> dict[str, Any] | None:
+        existing = self.get_user_by_email("admin@sitewatch.local")
+        if existing:
+            return existing
+        return self.create_user("Admin", "admin@sitewatch.local", "admin", role="admin")
+
+    @staticmethod
+    def _safe_user(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d.pop("password_hash", None)
+        return d
+
+    def log_audit(
+        self,
+        action_type: str,
+        entity_type: str,
+        entity_id: str = "",
+        *,
+        actor_user_id: int | None = None,
+        actor_name: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> int:
+        now = utc_now()
+        meta = json.dumps(metadata or {})
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO audit_log (actor_user_id, actor_name, action_type, entity_type, entity_id, metadata_json, created_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (actor_user_id, actor_name, action_type, entity_type, str(entity_id), meta, now),
+            )
+            conn.commit()
+            return cur.lastrowid  # type: ignore[return-value]
+
+    def list_audit_log(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        action_type: str = "",
+        entity_type: str = "",
+        actor_user_id: int | None = None,
+    ) -> dict[str, Any]:
+        where: list[str] = []
+        params: list[Any] = []
+        if action_type:
+            where.append("action_type = ?")
+            params.append(action_type)
+        if entity_type:
+            where.append("entity_type = ?")
+            params.append(entity_type)
+        if actor_user_id is not None:
+            where.append("actor_user_id = ?")
+            params.append(actor_user_id)
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) as c FROM audit_log {clause}", params).fetchone()
+            total = total_row["c"] if total_row else 0
+            rows = conn.execute(
+                f"SELECT * FROM audit_log {clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+            items = [self._row_with_json(r, "metadata_json", output_field="metadata") for r in rows]
+            return {"total": total, "items": items}
+
+    def team_dashboard(self, user_id: int | None = None) -> dict[str, Any]:
+        with self._connect() as conn:
+            my_count = 0
+            if user_id:
+                row = conn.execute(
+                    "SELECT COUNT(*) as c FROM findings WHERE assignee_user_id = ? AND remediation_status IN ('open','in_progress')",
+                    (user_id,),
+                ).fetchone()
+                my_count = row["c"] if row else 0
+
+            unassigned_row = conn.execute(
+                "SELECT COUNT(*) as c FROM findings WHERE (assignee_user_id IS NULL AND assignee = '') AND remediation_status IN ('open','in_progress')"
+            ).fetchone()
+            unassigned = unassigned_row["c"] if unassigned_row else 0
+
+            backlog_row = conn.execute(
+                "SELECT COUNT(*) as c FROM findings WHERE remediation_status IN ('open','in_progress')"
+            ).fetchone()
+            backlog = backlog_row["c"] if backlog_row else 0
+
+            verify_row = conn.execute(
+                "SELECT COUNT(*) as c FROM findings WHERE remediation_status = 'fixed'"
+            ).fetchone()
+            needs_verification = verify_row["c"] if verify_row else 0
+
+            return {
+                "my_findings": my_count,
+                "unassigned": unassigned,
+                "team_backlog": backlog,
+                "needs_verification": needs_verification,
+            }

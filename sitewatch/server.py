@@ -49,18 +49,118 @@ class SiteWatchHTTPServer(ThreadingHTTPServer):
         self.state = state
 
 
+ROLE_PERMISSIONS: dict[str, set[str]] = {
+    "admin": {
+        "scan.create", "scan.view", "finding.view", "finding.status", "finding.assign",
+        "finding.comment", "finding.ticket", "finding.verify", "integration.manage",
+        "schedule.manage", "channel.manage", "user.manage", "audit.view", "report.view",
+        "asset.manage", "alert.manage",
+    },
+    "analyst": {
+        "scan.create", "scan.view", "finding.view", "finding.status", "finding.assign",
+        "finding.comment", "finding.ticket", "finding.verify", "schedule.manage",
+        "channel.manage", "report.view", "asset.manage", "alert.manage", "audit.view",
+    },
+    "developer": {
+        "scan.view", "finding.view", "finding.status", "finding.comment", "report.view",
+        "alert.manage", "audit.view",
+    },
+    "viewer": {
+        "scan.view", "finding.view", "report.view",
+    },
+}
+
+PUBLIC_PATHS = {
+    "/api/auth/login", "/api/auth/register", "/api/auth/me",
+}
+
+PUBLIC_PREFIXES: list[str] = []
+
+SESSION_COOKIE_NAME = "sw_session"
+
+
 class SiteWatchHandler(BaseHTTPRequestHandler):
     server: SiteWatchHTTPServer
+    _current_user: dict[str, Any] | None
+
+    def _extract_session_user(self) -> dict[str, Any] | None:
+        cookie_header = self.headers.get("Cookie", "")
+        token = ""
+        for part in cookie_header.split(";"):
+            part = part.strip()
+            if part.startswith(f"{SESSION_COOKIE_NAME}="):
+                token = part[len(SESSION_COOKIE_NAME) + 1:]
+                break
+        if not token:
+            return None
+        return self.server.state.database.validate_session(token)
+
+    def _require_auth(self) -> dict[str, Any] | None:
+        user = self._current_user
+        if not user:
+            self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
+            return None
+        return user
+
+    def _require_permission(self, permission: str) -> dict[str, Any] | None:
+        user = self._require_auth()
+        if not user:
+            return None
+        perms = ROLE_PERMISSIONS.get(user["role"], set())
+        if permission not in perms:
+            self._json_error("forbidden", "Insufficient permissions", category="auth", phase="request", status=HTTPStatus.FORBIDDEN)
+            return None
+        return user
+
+    def _audit(self, action_type: str, entity_type: str, entity_id: str = "", metadata: dict[str, Any] | None = None) -> None:
+        user = self._current_user
+        self.server.state.database.log_audit(
+            action_type, entity_type, entity_id,
+            actor_user_id=user["user_id"] if user else None,
+            actor_name=user.get("name", "") if user else "",
+            metadata=metadata,
+        )
+
+    def _actor_id(self) -> str:
+        user = self._current_user
+        if user:
+            return str(user["user_id"])
+        return "local-operator"
+
+    def _actor_name(self) -> str:
+        user = self._current_user
+        if user:
+            return user.get("name", "")
+        return "local-operator"
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
+        self._current_user = self._extract_session_user()
         if parsed.path.startswith("/api/"):
+            if parsed.path not in PUBLIC_PATHS and not any(parsed.path.startswith(p) for p in PUBLIC_PREFIXES):
+                if not self._current_user:
+                    self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
+                    return
             self._handle_api_get(parsed)
             return
         self._serve_static(parsed.path)
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
+        self._current_user = self._extract_session_user()
+        if parsed.path == "/api/auth/login":
+            self._auth_login()
+            return
+        if parsed.path == "/api/auth/register":
+            self._auth_register()
+            return
+        if parsed.path == "/api/auth/logout":
+            self._auth_logout()
+            return
+        if parsed.path not in PUBLIC_PATHS:
+            if not self._current_user:
+                self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
+                return
         if parsed.path == "/api/auth-profiles":
             self._create_auth_profile()
             return
@@ -130,6 +230,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/notification-channels/") and parsed.path.endswith("/delete"):
             self._delete_notification_channel(parsed.path)
             return
+        if parsed.path == "/api/users":
+            self._create_user()
+            return
+        if parsed.path.startswith("/api/users/") and parsed.path.endswith("/update"):
+            self._update_user(parsed.path)
+            return
+        if parsed.path.startswith("/api/users/") and parsed.path.endswith("/delete"):
+            self._delete_user(parsed.path)
+            return
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -169,6 +278,42 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                     "test_target_url": config.test_target_url,
                 }
             )
+            return
+
+        if parsed_url.path == "/api/auth/me":
+            user = self._current_user
+            if user:
+                self._json_response({"authenticated": True, "user": user})
+            else:
+                self._json_response({"authenticated": False, "user": None})
+            return
+
+        if parsed_url.path == "/api/users":
+            if not self._require_permission("user.manage"):
+                return
+            self._json_response({"users": self.server.state.database.list_users()})
+            return
+
+        if parsed_url.path == "/api/team-dashboard":
+            user = self._current_user
+            uid = user["user_id"] if user else None
+            self._json_response(self.server.state.database.team_dashboard(uid))
+            return
+
+        if parsed_url.path == "/api/audit-log":
+            if not self._require_permission("audit.view"):
+                return
+            params = parse_qs(parsed_url.query)
+            action_type = params.get("action_type", [""])[0]
+            entity_type = params.get("entity_type", [""])[0]
+            actor_user_id_raw = params.get("actor_user_id", [""])[0]
+            actor_uid = int(actor_user_id_raw) if actor_user_id_raw.isdigit() else None
+            limit = min(int(params.get("limit", ["100"])[0] or "100"), 500)
+            offset_val = int(params.get("offset", ["0"])[0] or "0")
+            self._json_response(self.server.state.database.list_audit_log(
+                limit=limit, offset=offset_val,
+                action_type=action_type, entity_type=entity_type, actor_user_id=actor_uid,
+            ))
             return
 
         if parsed_url.path == "/api/dashboard":
@@ -240,11 +385,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             query = params.get("q", [None])[0] or None
             asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
             remediation_status = params.get("remediation_status", [None])[0] or None
+            assignee_uid_raw = params.get("assignee_user_id", [""])[0]
+            assignee_user_id = int(assignee_uid_raw) if assignee_uid_raw.isdigit() else None
             findings = self.server.state.database.list_findings(
                 severity=severity,
                 asset_id=asset_id,
                 query=query,
                 remediation_status=remediation_status,
+                assignee_user_id=assignee_user_id,
             )
             self._json_response({"findings": findings})
             return
@@ -325,6 +473,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
 
     def _create_asset(self) -> None:
+        if not self._require_permission("asset.manage"):
+            return
         try:
             payload = self._read_json_body()
         except ValueError as exc:
@@ -438,6 +588,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response(self._asset_payload(detail), HTTPStatus.CREATED)
 
     def _create_auth_profile(self) -> None:
+        if not self._require_permission("asset.manage"):
+            return
         try:
             payload = self._read_json_body()
         except ValueError as exc:
@@ -464,6 +616,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"auth_profile": auth_profile_public_view(profile)}, HTTPStatus.CREATED)
 
     def _assign_asset_auth_profile(self, raw_path: str) -> None:
+        if not self._require_permission("asset.manage"):
+            return
         asset_id = self._parse_asset_id(raw_path, suffix="auth-profile")
         if asset_id is None:
             self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
@@ -543,6 +697,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         )
 
     def _run_asset_verification(self, raw_path: str) -> None:
+        if not self._require_permission("asset.manage"):
+            return
         asset_id = self._parse_asset_id(raw_path, suffix="verify")
         if asset_id is None:
             self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
@@ -583,6 +739,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response(response_payload)
 
     def _queue_scan(self) -> None:
+        if not self._require_permission("scan.create"):
+            return
         try:
             payload = self._read_json_body()
         except ValueError as exc:
@@ -653,6 +811,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response(scan, HTTPStatus.CREATED)
 
     def _queue_test_target_scan(self) -> None:
+        if not self._require_permission("scan.create"):
+            return
         try:
             payload = self._read_json_body()
         except ValueError as exc:
@@ -721,6 +881,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"asset": asset, "scan": scan}, HTTPStatus.CREATED)
 
     def _import_zap_report(self) -> None:
+        if not self._require_permission("scan.create"):
+            return
         try:
             payload = self._read_json_body()
         except ValueError as exc:
@@ -788,6 +950,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response(detail or scan, HTTPStatus.CREATED)
 
     def _save_report_branding(self, path: str) -> None:
+        if not self._require_permission("report.view"):
+            return
         try:
             scan_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -807,6 +971,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response(result)
 
     def _create_schedule(self) -> None:
+        if not self._require_permission("schedule.manage"):
+            return
         try:
             payload = self._read_json_body()
         except ValueError as exc:
@@ -830,6 +996,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response(result, HTTPStatus.CREATED)
 
     def _toggle_schedule(self, path: str) -> None:
+        if not self._require_permission("schedule.manage"):
+            return
         try:
             schedule_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -844,6 +1012,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response(result or {})
 
     def _delete_schedule(self, path: str) -> None:
+        if not self._require_permission("schedule.manage"):
+            return
         try:
             schedule_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -856,6 +1026,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": True, "deleted": schedule_id})
 
     def _dismiss_alert(self, path: str) -> None:
+        if not self._require_permission("alert.manage"):
+            return
         try:
             alert_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -865,6 +1037,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": True})
 
     def _mark_alert_read(self, path: str) -> None:
+        if not self._require_permission("alert.manage"):
+            return
         try:
             alert_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -874,6 +1048,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": True})
 
     def _update_finding_status(self, path: str) -> None:
+        if not self._require_permission("finding.status"):
+            return
         try:
             finding_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -892,7 +1068,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 category="validation", phase="request",
             )
             return
-        changed_by = str(body.get("changed_by", "local-operator")).strip() or "local-operator"
+        changed_by = self._actor_name() or str(body.get("changed_by", "local-operator")).strip() or "local-operator"
         note = str(body.get("note", "")).strip()
         result = self.server.state.database.update_finding_status(finding_id, new_status, changed_by, note)
         if result == "note_required":
@@ -902,6 +1078,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if not result:
             self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
             return
+        self._audit("finding.status_change", "finding", str(finding_id), {"new_status": new_status, "note": note})
         try:
             from sitewatch import notifier
             alert_type_map = {"fixed": "finding_fixed", "verified": "finding_verified"}
@@ -913,7 +1090,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                     message=f"Finding #{finding_id} moved to {new_status} by {changed_by}",
                     scan_id=result.get("scan_id"),
                     asset_id=result.get("asset_id"),
-                    metadata={"finding_id": finding_id, "new_status": new_status, "changed_by": changed_by},
+                    metadata={"finding_id": finding_id, "new_status": new_status, "changed_by": changed_by, "actor_name": self._actor_name(), "assignee_name": result.get("assignee_name", ""), "assignee_email": result.get("assignee_email", "")},
                 )
                 if alert_id:
                     notifier.dispatch_alert_async(self.server.state.database, alert_id)
@@ -922,6 +1099,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": True, "finding": result})
 
     def _update_finding_assignee(self, path: str) -> None:
+        if not self._require_permission("finding.assign"):
+            return
         try:
             finding_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -931,6 +1110,17 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if body is None:
             self._json_error("missing_body", "Request body is required", category="validation", phase="request")
             return
+        assignee_user_id = body.get("assignee_user_id")
+        if assignee_user_id is not None:
+            try:
+                assignee_user_id = int(assignee_user_id)
+            except (ValueError, TypeError):
+                self._json_error("invalid_user_id", "Invalid user id", category="validation", phase="request")
+                return
+            target_user = self.server.state.database.get_user(assignee_user_id)
+            if not target_user:
+                self._json_error("user_not_found", "Target user not found", category="validation", phase="request")
+                return
         assignee = str(body.get("assignee", "")).strip()
         assignee_name = str(body.get("assignee_name", "")).strip() or assignee
         assignee_email = str(body.get("assignee_email", "")).strip()
@@ -944,10 +1134,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             assignee_name=assignee_name,
             assignee_email=assignee_email,
             owner_source=owner_source,
+            assignee_user_id=assignee_user_id,
         )
         if not result:
             self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
             return
+        self._audit("finding.assign", "finding", str(finding_id), {"assignee_name": assignee_name, "assignee_user_id": assignee_user_id})
         try:
             if assignee_name or assignee_email:
                 from sitewatch import notifier
@@ -958,7 +1150,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                     message=f"Finding #{finding_id} assigned to {assignee_name or assignee_email}",
                     scan_id=result.get("scan_id"),
                     asset_id=result.get("asset_id"),
-                    metadata={"finding_id": finding_id, "assignee_name": assignee_name, "assignee_email": assignee_email},
+                    metadata={"finding_id": finding_id, "assignee_name": assignee_name, "assignee_email": assignee_email, "assignee_user_id": assignee_user_id},
                 )
                 if alert_id:
                     notifier.dispatch_alert_async(self.server.state.database, alert_id)
@@ -967,6 +1159,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": True, "finding": result})
 
     def _add_finding_comment(self, path: str) -> None:
+        if not self._require_permission("finding.comment"):
+            return
         try:
             finding_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -976,7 +1170,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if not body or not str(body.get("text", "")).strip():
             self._json_error("missing_text", "text is required", category="validation", phase="request")
             return
-        author = str(body.get("author", "local-operator")).strip() or "local-operator"
+        author = self._actor_name() or str(body.get("author", "local-operator")).strip() or "local-operator"
         result = self.server.state.database.add_finding_comment(finding_id, author, str(body["text"]))
         if not result:
             self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
@@ -984,6 +1178,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": True, "comment": result}, status=HTTPStatus.CREATED)
 
     def _queue_verify_scan(self, path: str) -> None:
+        if not self._require_permission("finding.verify"):
+            return
         try:
             finding_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -1022,6 +1218,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("scan_error", str(exc), category="scan", phase="enqueue")
 
     def _create_finding_ticket(self, path: str) -> None:
+        if not self._require_permission("finding.ticket"):
+            return
         try:
             finding_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -1200,6 +1398,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": True, "finding": updated, "ticket_id": ticket_id, "ticket_url": ticket_url, "ticket_key": ticket_key}, status=HTTPStatus.CREATED)
 
     def _refresh_finding_ticket(self, path: str) -> None:
+        if not self._require_permission("finding.ticket"):
+            return
         try:
             finding_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -1271,6 +1471,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": True, "finding": updated, "ticket_status": ticket_status})
 
     def _save_integration(self) -> None:
+        if not self._require_permission("integration.manage"):
+            return
         body = self._read_json_body()
         if not body:
             self._json_error("missing_body", "Request body is required", category="validation", phase="request")
@@ -1308,6 +1510,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": True, "integration": result})
 
     def _save_notification_channel(self) -> None:
+        if not self._require_permission("channel.manage"):
+            return
         body = self._read_json_body()
         if not body:
             self._json_error("missing_body", "Request body is required", category="validation", phase="request")
@@ -1386,6 +1590,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": True, "channel": result})
 
     def _test_notification_channel(self, path: str) -> None:
+        if not self._require_permission("channel.manage"):
+            return
         try:
             channel_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -1396,6 +1602,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_response({"ok": success, "message": message})
 
     def _delete_notification_channel(self, path: str) -> None:
+        if not self._require_permission("channel.manage"):
+            return
         try:
             channel_id = int(path.split("/")[3])
         except (ValueError, IndexError):
@@ -1498,10 +1706,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def _scan_request_context(self, payload: dict[str, Any]) -> dict[str, str]:
         forwarded_for = str(self.headers.get("X-Forwarded-For") or "").strip()
         requester_ip = forwarded_for.split(",")[0].strip() if forwarded_for else str(self.client_address[0] or "")
-        user_id = (
-            str(payload.get("user_id") or self.headers.get("X-SiteWatch-User") or "local-operator").strip()
-            or "local-operator"
-        )
+        user_id = self._actor_id()
         return {
             "user_id": user_id,
             "requester_ip": requester_ip,
@@ -1669,6 +1874,143 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             str(scan.get("mode") or "quick"),
         )
         return report
+
+    def _auth_login(self) -> None:
+        body = self._read_json_body()
+        email = str(body.get("email", "")).strip()
+        password = str(body.get("password", ""))
+        if not email or not password:
+            self._json_error("missing_credentials", "Email and password are required", category="validation", phase="request")
+            return
+        user = self.server.state.database.authenticate_user(email, password)
+        if not user:
+            self._json_error("invalid_credentials", "Invalid email or password", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
+            return
+        token = self.server.state.database.create_session(user["id"])
+        self.server.state.database.log_audit(
+            "user.login", "user", str(user["id"]),
+            actor_user_id=user["id"], actor_name=user["name"],
+        )
+        self._json_response_with_cookie(
+            {"ok": True, "user": user},
+            f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={72*3600}",
+        )
+
+    def _auth_register(self) -> None:
+        body = self._read_json_body()
+        name = str(body.get("name", "")).strip()
+        email = str(body.get("email", "")).strip()
+        password = str(body.get("password", ""))
+        if not name or not email or not password:
+            self._json_error("missing_fields", "Name, email, and password are required", category="validation", phase="request")
+            return
+        if not _is_valid_email(email):
+            self._json_error("invalid_email", "Invalid email format", category="validation", phase="request")
+            return
+        if len(password) < 6:
+            self._json_error("weak_password", "Password must be at least 6 characters", category="validation", phase="request")
+            return
+        user = self.server.state.database.create_user(name, email, password, role="viewer")
+        if not user:
+            self._json_error("email_taken", "An account with this email already exists", category="validation", phase="request", status=HTTPStatus.CONFLICT)
+            return
+        token = self.server.state.database.create_session(user["id"])
+        self.server.state.database.log_audit(
+            "user.register", "user", str(user["id"]),
+            actor_user_id=user["id"], actor_name=user["name"],
+        )
+        self._json_response_with_cookie(
+            {"ok": True, "user": user},
+            f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={72*3600}",
+            status=HTTPStatus.CREATED,
+        )
+
+    def _auth_logout(self) -> None:
+        cookie_header = self.headers.get("Cookie", "")
+        token = ""
+        for part in cookie_header.split(";"):
+            part = part.strip()
+            if part.startswith(f"{SESSION_COOKIE_NAME}="):
+                token = part[len(SESSION_COOKIE_NAME) + 1:]
+                break
+        if token:
+            self.server.state.database.delete_session(token)
+        self._json_response_with_cookie(
+            {"ok": True},
+            f"{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+        )
+
+    def _create_user(self) -> None:
+        if not self._require_permission("user.manage"):
+            return
+        body = self._read_json_body()
+        name = str(body.get("name", "")).strip()
+        email = str(body.get("email", "")).strip()
+        password = str(body.get("password", "")).strip()
+        role = str(body.get("role", "viewer")).strip()
+        if not name or not email or not password:
+            self._json_error("missing_fields", "Name, email, and password are required", category="validation", phase="request")
+            return
+        if not _is_valid_email(email):
+            self._json_error("invalid_email", "Invalid email format", category="validation", phase="request")
+            return
+        if role not in self.server.state.database.VALID_ROLES:
+            self._json_error("invalid_role", f"Role must be one of: {', '.join(self.server.state.database.VALID_ROLES)}", category="validation", phase="request")
+            return
+        user = self.server.state.database.create_user(name, email, password, role=role)
+        if not user:
+            self._json_error("email_taken", "An account with this email already exists", category="validation", phase="request", status=HTTPStatus.CONFLICT)
+            return
+        self._audit("user.create", "user", str(user["id"]), {"name": name, "email": email, "role": role})
+        self._json_response({"ok": True, "user": user}, HTTPStatus.CREATED)
+
+    def _update_user(self, path: str) -> None:
+        if not self._require_permission("user.manage"):
+            return
+        try:
+            user_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid user id", category="validation", phase="request")
+            return
+        body = self._read_json_body()
+        name = body.get("name")
+        role = body.get("role")
+        password = body.get("password")
+        if role and role not in self.server.state.database.VALID_ROLES:
+            self._json_error("invalid_role", f"Role must be one of: {', '.join(self.server.state.database.VALID_ROLES)}", category="validation", phase="request")
+            return
+        result = self.server.state.database.update_user(user_id, name=name, role=role, password=password)
+        if not result:
+            self._json_error("not_found", "User not found", status=HTTPStatus.NOT_FOUND)
+            return
+        self._audit("user.update", "user", str(user_id), {"name": name, "role": role})
+        self._json_response({"ok": True, "user": result})
+
+    def _delete_user(self, path: str) -> None:
+        if not self._require_permission("user.manage"):
+            return
+        try:
+            user_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid user id", category="validation", phase="request")
+            return
+        if self._current_user and self._current_user["user_id"] == user_id:
+            self._json_error("cannot_delete_self", "Cannot delete your own account", category="validation", phase="request")
+            return
+        if self.server.state.database.delete_user(user_id):
+            self._audit("user.delete", "user", str(user_id))
+            self._json_response({"ok": True})
+        else:
+            self._json_error("not_found", "User not found", status=HTTPStatus.NOT_FOUND)
+
+    def _json_response_with_cookie(self, payload: Any, cookie: str, status: HTTPStatus = HTTPStatus.OK) -> None:
+        encoded = json.dumps(with_contract_version(payload)).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(encoded)
 
     def _serve_static(self, raw_path: str) -> None:
         state = self.server.state

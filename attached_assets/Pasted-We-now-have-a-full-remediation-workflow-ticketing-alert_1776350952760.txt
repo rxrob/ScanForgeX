@@ -1,0 +1,122 @@
+We now have a full remediation workflow, ticketing, alerts, and reporting system.
+
+Next goal:
+Transform the app from a single-operator tool into a multi-user team product with roles, ownership clarity, and auditability.
+
+Do not rewrite the system. Extend existing architecture cleanly.
+
+1. User model and basic auth layer
+
+Add a lightweight user system.
+
+Requirements:
+- user table with:
+  - id
+  - name
+  - email
+  - role (admin, analyst, developer, viewer)
+  - created_at
+- simple authentication:
+  - email-based login or session-based (Replit-friendly)
+  - no complex OAuth or SSO yet
+- associate findings, notes, status changes, and assignments with user_id instead of just name/email when possible
+
+2. Role-based access control (simple, not overbuilt)
+
+Roles:
+- admin: full control
+- analyst: can run scans, assign, change status, create tickets
+- developer: can view assigned findings, update status, add notes
+- viewer: read-only access
+
+Enforcement:
+- backend must enforce permissions (not just frontend)
+- restrict:
+  - ticket creation
+  - assignment changes
+  - status transitions
+  - integrations config
+
+3. Upgrade ownership system to real users
+
+Replace or extend current assignee system:
+- findings should store:
+  - assignee_user_id (primary)
+  - fallback assignee_name/email if needed
+- allow assigning only to valid users
+- update UI to show:
+  - assigned user name
+  - role badge if useful
+
+4. Full audit log
+
+Create audit log system.
+
+Track:
+- finding status changes
+- assignments
+- ticket creation
+- ticket refresh
+- scan triggered
+- integration changes
+
+Store:
+- actor_user_id
+- action_type
+- entity_type
+- entity_id
+- timestamp
+- metadata (JSON)
+
+Expose:
+- audit log API
+- simple UI viewer (filter by user, action, entity)
+
+5. Team-aware dashboard
+
+Upgrade dashboard:
+- show:
+  - “My findings”
+  - “Unassigned findings”
+  - “Team backlog”
+  - “Needs verification”
+- allow filtering by:
+  - assignee
+  - role
+  - status
+  - stale
+
+6. Alert personalization
+
+Enhance alert system:
+- include assigned user in alerts
+- optionally send alerts only to:
+  - assigned user
+  - admins
+- include actor in status-change alerts
+
+7. Security requirements
+
+- no hardcoded credentials
+- validate user inputs
+- prevent privilege escalation
+- enforce RBAC server-side
+- sanitize all rendered data
+
+8. Validation
+
+Test:
+- multiple users can log in
+- assign findings between users
+- role restrictions actually block actions
+- audit log captures all major actions
+- dashboard filters work per user
+- alerts reflect assigned user
+
+At the end provide:
+1. new tables and schema
+2. new routes
+3. role enforcement logic
+4. how auth works
+5. what changed in UI
+6. what this unlocks from a business perspective

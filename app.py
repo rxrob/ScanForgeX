@@ -15,6 +15,7 @@ def main() -> None:
     configure_logging(config.log_path)
     database = Database(config.database_path)
     recovered = database.fail_incomplete_scans("Scan interrupted because SiteWatch restarted.")
+    admin = database.seed_admin_user()
     scan_manager = ScanManager(config, database)
     server = create_server(config, database, scan_manager, base_dir)
 
@@ -22,6 +23,8 @@ def main() -> None:
         f"{config.app_name} listening on http://{config.host}:{config.port} "
         f"(authorized assets only)"
     )
+    if admin:
+        print(f"Admin user: {admin['email']} (role: {admin['role']})")
     if recovered:
         print(f"Recovered {recovered} interrupted scan(s).")
     try:

@@ -7,7 +7,28 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <nav class="workspace-nav" id="workspace-nav">
+    <div id="auth-screen" style="display:none">
+      <div class="auth-container">
+        <h1 class="auth-title">SiteWatch</h1>
+        <p class="auth-subtitle">Security assessment workspace</p>
+        <div id="auth-error" class="auth-error" style="display:none"></div>
+        <form id="login-form" class="auth-form">
+          <input type="email" id="auth-email" placeholder="Email" required autocomplete="email" />
+          <input type="password" id="auth-password" placeholder="Password" required autocomplete="current-password" />
+          <button type="submit" class="btn-primary auth-btn">Sign in</button>
+        </form>
+        <p class="auth-toggle">No account? <a href="#" id="auth-show-register">Create one</a></p>
+        <form id="register-form" class="auth-form" style="display:none">
+          <input type="text" id="reg-name" placeholder="Full name" required autocomplete="name" />
+          <input type="email" id="reg-email" placeholder="Email" required autocomplete="email" />
+          <input type="password" id="reg-password" placeholder="Password (6+ characters)" required minlength="6" autocomplete="new-password" />
+          <button type="submit" class="btn-primary auth-btn">Create account</button>
+        </form>
+        <p class="auth-toggle" id="auth-show-login-wrap" style="display:none">Already have an account? <a href="#" id="auth-show-login">Sign in</a></p>
+      </div>
+    </div>
+
+    <nav class="workspace-nav" id="workspace-nav" style="display:none">
       <a class="workspace-tab" href="#section-register" data-nav-target="section-register">Queue Scan</a>
       <a class="workspace-tab" href="#section-assets" data-nav-target="section-assets">Assets</a>
       <a class="workspace-tab" href="#section-findings" data-nav-target="section-findings">Findings &amp; Scans</a>
@@ -16,6 +37,8 @@
       <a class="workspace-tab" href="#section-schedules" data-nav-target="section-schedules">Schedules</a>
       <a class="workspace-tab" href="#section-alerts" data-nav-target="section-alerts">Alerts <span id="alert-badge" class="nav-alert-badge" style="display:none"></span></a>
       <a class="workspace-tab" href="#section-integrations" data-nav-target="section-integrations">Integrations</a>
+      <a class="workspace-tab" href="#section-team" data-nav-target="section-team">Team</a>
+      <span id="user-nav-info" class="user-nav-info"></span>
     </nav>
 
     <div id="onboarding-strip"></div>
@@ -468,6 +491,38 @@
           <button class="btn-sm" id="add-channel-btn">+ Add channel</button>
         </header>
         <div id="notification-channels-list" class="stack"></div>
+      </section>
+
+      <section class="card" id="section-team" style="display:none">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Team</p>
+            <h2>Team dashboard &amp; management</h2>
+          </div>
+        </header>
+        <div id="team-dashboard-cards" class="team-cards"></div>
+        <div id="team-users-section" style="display:none">
+          <h3 class="subsection-title" style="margin-top:1rem">Users</h3>
+          <div id="users-list" class="stack"></div>
+          <button class="btn-sm" id="add-user-btn" style="margin-top:0.5rem">+ Add user</button>
+        </div>
+        <h3 class="subsection-title" style="margin-top:1.5rem">Audit log</h3>
+        <div id="audit-log-filters" class="filter-row" style="margin-bottom:0.5rem">
+          <select id="audit-action-filter" class="scan-select" style="max-width:180px">
+            <option value="">All actions</option>
+            <option value="finding.status_change">Status changes</option>
+            <option value="finding.assign">Assignments</option>
+            <option value="ticket.create">Ticket creation</option>
+            <option value="scan.trigger">Scans</option>
+            <option value="user.login">Logins</option>
+            <option value="user.create">User created</option>
+            <option value="user.update">User updated</option>
+            <option value="user.delete">User deleted</option>
+            <option value="integration.save">Integration changes</option>
+          </select>
+          <button class="btn-sm" id="audit-refresh-btn">Refresh</button>
+        </div>
+        <div id="audit-log-list" class="stack"></div>
       </section>
 
       <p id="flash" class="flash" aria-live="polite"></p>

@@ -14,6 +14,8 @@ const state = {
   assetFilter: { q: "", verification: "" },
   scanFilter: { status: "", scanner: "", actionable: false, assetId: null },
   _filtersBound: false,
+  currentUser: null,
+  teamUsers: [],
 };
 
 function navigateTo(sectionId) {
@@ -148,6 +150,11 @@ async function api(path, options = {}) {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
+  if (response.status === 401 && !path.startsWith("/api/auth/")) {
+    state.currentUser = null;
+    showAuthScreen();
+    throw new Error("Session expired — please sign in again");
+  }
   const payload = await response.json();
   if (!response.ok) {
     const err = payload.error;
@@ -6602,11 +6609,282 @@ setupNavObserver();
 setupScheduleForm();
 setupRemediationDelegation();
 
-loadData()
-  .then(() => Promise.all([handleShareLink(), loadSchedules(), loadAlerts(), loadIntegrations(), loadRemediationSummary(), loadNotificationChannels()]))
-  .catch((error) => flash(error.message, true));
+function hasPermission(perm) {
+  if (!state.currentUser) return false;
+  const perms = {
+    admin: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","integration.manage","schedule.manage","channel.manage","user.manage","audit.view","report.view","asset.manage","alert.manage"],
+    analyst: ["scan.create","scan.view","finding.view","finding.status","finding.assign","finding.comment","finding.ticket","finding.verify","schedule.manage","channel.manage","report.view","asset.manage","alert.manage","audit.view"],
+    developer: ["scan.view","finding.view","finding.status","finding.comment","report.view","alert.manage","audit.view"],
+    viewer: ["scan.view","finding.view","report.view"],
+  };
+  const role = state.currentUser.role || "viewer";
+  return (perms[role] || []).includes(perm);
+}
 
-window.setInterval(() => {
-  loadData().catch(() => {});
-  loadAlerts().catch(() => {});
-}, 5000);
+function applyRoleRestrictions() {
+  document.querySelectorAll("[data-perm]").forEach((el) => {
+    const perm = el.getAttribute("data-perm");
+    if (!hasPermission(perm)) {
+      el.classList.add("role-restricted");
+    } else {
+      el.classList.remove("role-restricted");
+    }
+  });
+  const teamUsersSection = document.getElementById("team-users-section");
+  if (teamUsersSection) {
+    teamUsersSection.style.display = hasPermission("user.manage") ? "" : "none";
+  }
+}
+
+function showAuthScreen() {
+  document.getElementById("auth-screen").style.display = "";
+  document.getElementById("workspace-nav").style.display = "none";
+  document.querySelector(".shell").style.display = "none";
+}
+
+function showApp() {
+  document.getElementById("auth-screen").style.display = "none";
+  document.getElementById("workspace-nav").style.display = "";
+  document.querySelector(".shell").style.display = "";
+  updateUserNav();
+  applyRoleRestrictions();
+}
+
+function updateUserNav() {
+  const el = document.getElementById("user-nav-info");
+  if (!el || !state.currentUser) return;
+  el.innerHTML = `<span>${escapeHtml(state.currentUser.name)}</span><span class="user-role-badge">${escapeHtml(state.currentUser.role)}</span><button class="btn-logout" id="btn-logout">Sign out</button>`;
+  document.getElementById("btn-logout")?.addEventListener("click", doLogout);
+}
+
+async function checkAuth() {
+  try {
+    const res = await api("/api/auth/me");
+    if (res.authenticated && res.user) {
+      state.currentUser = res.user;
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+async function doLogin(email, password) {
+  const res = await api("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+  state.currentUser = res.user;
+  return res;
+}
+
+async function doRegister(name, email, password) {
+  const res = await api("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ name, email, password }),
+  });
+  state.currentUser = res.user;
+  return res;
+}
+
+async function doLogout() {
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch (e) {}
+  state.currentUser = null;
+  showAuthScreen();
+}
+
+function setupAuthForms() {
+  const loginForm = document.getElementById("login-form");
+  const registerForm = document.getElementById("register-form");
+  const authError = document.getElementById("auth-error");
+  const showRegLink = document.getElementById("auth-show-register");
+  const showLoginLink = document.getElementById("auth-show-login");
+  const showLoginWrap = document.getElementById("auth-show-login-wrap");
+
+  showRegLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    loginForm.style.display = "none";
+    showRegLink.parentElement.style.display = "none";
+    registerForm.style.display = "";
+    showLoginWrap.style.display = "";
+    authError.style.display = "none";
+  });
+
+  showLoginLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    registerForm.style.display = "none";
+    showLoginWrap.style.display = "none";
+    loginForm.style.display = "";
+    showRegLink.parentElement.style.display = "";
+    authError.style.display = "none";
+  });
+
+  loginForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    authError.style.display = "none";
+    const email = document.getElementById("auth-email").value;
+    const password = document.getElementById("auth-password").value;
+    try {
+      await doLogin(email, password);
+      showApp();
+      bootApp();
+      startPolling();
+    } catch (err) {
+      authError.textContent = err.message;
+      authError.style.display = "";
+    }
+  });
+
+  registerForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    authError.style.display = "none";
+    const name = document.getElementById("reg-name").value;
+    const email = document.getElementById("reg-email").value;
+    const password = document.getElementById("reg-password").value;
+    try {
+      await doRegister(name, email, password);
+      showApp();
+      bootApp();
+      startPolling();
+    } catch (err) {
+      authError.textContent = err.message;
+      authError.style.display = "";
+    }
+  });
+}
+
+async function loadTeamDashboard() {
+  try {
+    const data = await api("/api/team-dashboard");
+    const container = document.getElementById("team-dashboard-cards");
+    if (!container) return;
+    container.innerHTML = [
+      { label: "My findings", value: data.my_findings ?? 0 },
+      { label: "Unassigned", value: data.unassigned ?? 0 },
+      { label: "Team backlog", value: data.team_backlog ?? 0 },
+      { label: "Needs verification", value: data.needs_verification ?? 0 },
+    ].map((s) => `<div class="team-stat-card"><div class="stat-value">${s.value}</div><div class="stat-label">${escapeHtml(s.label)}</div></div>`).join("");
+  } catch (e) {}
+}
+
+async function loadAuditLog(actionType) {
+  try {
+    let url = "/api/audit-log?limit=100";
+    if (actionType) url += `&action_type=${encodeURIComponent(actionType)}`;
+    const data = await api(url);
+    const container = document.getElementById("audit-log-list");
+    if (!container) return;
+    const entries = data.items || data.entries || data.audit_log || [];
+    if (!entries.length) {
+      container.innerHTML = '<p style="color:var(--muted);font-size:0.8rem">No audit entries yet.</p>';
+      return;
+    }
+    container.innerHTML = entries.map((e) => {
+      const dt = new Date(e.created_at).toLocaleString();
+      const rawMeta = e.metadata || e.metadata_json || {};
+      const meta = typeof rawMeta === "string" ? (() => { try { return JSON.parse(rawMeta); } catch { return {}; } })() : rawMeta;
+      const details = Object.entries(meta).filter(([k]) => !["actor_name"].includes(k)).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(", ");
+      return `<div class="audit-entry"><span class="audit-time">${escapeHtml(dt)}</span><span class="audit-actor">${escapeHtml(e.actor_name || "system")}</span><span class="audit-action">${escapeHtml(e.action_type)} on ${escapeHtml(e.entity_type)} #${e.entity_id}${details ? " — " + escapeHtml(details) : ""}</span></div>`;
+    }).join("");
+  } catch (e) {}
+}
+
+async function loadTeamUsers() {
+  if (!hasPermission("user.manage")) return;
+  try {
+    const data = await api("/api/users");
+    state.teamUsers = data.users || [];
+    renderTeamUsers();
+  } catch (e) {}
+}
+
+function renderTeamUsers() {
+  const container = document.getElementById("users-list");
+  if (!container) return;
+  if (!state.teamUsers.length) {
+    container.innerHTML = '<p style="color:var(--muted);font-size:0.8rem">No users.</p>';
+    return;
+  }
+  container.innerHTML = state.teamUsers.map((u) => `<div class="user-card"><div><div class="user-name">${escapeHtml(u.name)}</div><div class="user-email">${escapeHtml(u.email)}</div></div><span class="user-role-badge">${escapeHtml(u.role)}</span><div class="user-actions"><select class="scan-select" data-uid="${u.id}" style="font-size:0.72rem;padding:0.1rem 0.3rem">${["admin","analyst","developer","viewer"].map((r) => `<option value="${r}"${r === u.role ? " selected" : ""}>${r}</option>`).join("")}</select><button class="btn-sm js-delete-user" data-uid="${u.id}" style="font-size:0.68rem">Delete</button></div></div>`).join("");
+  container.querySelectorAll("select[data-uid]").forEach((sel) => {
+    sel.addEventListener("change", async () => {
+      try {
+        await api(`/api/users/${sel.dataset.uid}/update`, { method: "POST", body: JSON.stringify({ role: sel.value }) });
+        flash("Role updated");
+        loadTeamUsers();
+      } catch (err) { flash(err.message, true); }
+    });
+  });
+  container.querySelectorAll(".js-delete-user").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("Delete this user?")) return;
+      try {
+        await api(`/api/users/${btn.dataset.uid}/delete`, { method: "POST" });
+        flash("User deleted");
+        loadTeamUsers();
+      } catch (err) { flash(err.message, true); }
+    });
+  });
+}
+
+function setupTeamSection() {
+  document.getElementById("audit-action-filter")?.addEventListener("change", (e) => {
+    loadAuditLog(e.target.value);
+  });
+  document.getElementById("audit-refresh-btn")?.addEventListener("click", () => {
+    const filter = document.getElementById("audit-action-filter")?.value || "";
+    loadAuditLog(filter);
+  });
+  document.getElementById("add-user-btn")?.addEventListener("click", () => {
+    const name = prompt("Full name:");
+    if (!name) return;
+    const email = prompt("Email:");
+    if (!email) return;
+    const password = prompt("Password:");
+    if (!password) return;
+    const role = prompt("Role (admin/analyst/developer/viewer):", "viewer");
+    if (!role) return;
+    api("/api/users", { method: "POST", body: JSON.stringify({ name, email, password, role }) })
+      .then(() => { flash("User created"); loadTeamUsers(); })
+      .catch((err) => flash(err.message, true));
+  });
+}
+
+function populateUserSelectors() {
+  document.querySelectorAll("select.js-user-select").forEach((sel) => {
+    const current = sel.value;
+    sel.innerHTML = '<option value="">Unassigned</option>' +
+      state.teamUsers.map((u) => `<option value="${u.id}"${String(u.id) === current ? " selected" : ""}>${escapeHtml(u.name)}</option>`).join("");
+  });
+}
+
+function bootApp() {
+  loadData()
+    .then(() => Promise.all([handleShareLink(), loadSchedules(), loadAlerts(), loadIntegrations(), loadRemediationSummary(), loadNotificationChannels(), loadTeamDashboard(), loadAuditLog(""), loadTeamUsers()]))
+    .catch((error) => flash(error.message, true));
+}
+
+let _pollInterval = null;
+function startPolling() {
+  if (_pollInterval) return;
+  _pollInterval = window.setInterval(() => {
+    if (!state.currentUser) return;
+    loadData().catch(() => {});
+    loadAlerts().catch(() => {});
+  }, 5000);
+}
+
+setupAuthForms();
+setupTeamSection();
+
+(async () => {
+  const authed = await checkAuth();
+  if (authed) {
+    showApp();
+    bootApp();
+    startPolling();
+  } else {
+    showAuthScreen();
+  }
+})();

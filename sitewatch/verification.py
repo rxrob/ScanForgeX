@@ -209,6 +209,42 @@ class AssetVerificationService:
 
     @staticmethod
     def _default_resolve_txt(record_name: str) -> list[str]:
+        # Preferred path: pure-Python resolver (dnspython). Works in any
+        # environment without depending on system binaries like dig/nslookup.
+        try:
+            import dns.resolver  # type: ignore
+            import dns.exception  # type: ignore
+        except ImportError:
+            dns = None  # type: ignore
+        if dns is not None:
+            try:
+                resolver = dns.resolver.Resolver(configure=True)
+                # Fall back to public resolvers if the system has none configured.
+                if not resolver.nameservers:
+                    resolver.nameservers = ["1.1.1.1", "8.8.8.8"]
+                resolver.lifetime = 8.0
+                resolver.timeout = 4.0
+                answer = resolver.resolve(record_name, "TXT", raise_on_no_answer=True)
+                values: list[str] = []
+                for rdata in answer:
+                    chunks = getattr(rdata, "strings", None)
+                    if chunks:
+                        values.append(b"".join(chunks).decode("utf-8", errors="replace"))
+                    else:
+                        values.append(str(rdata).strip('"'))
+                return values
+            except dns.resolver.NXDOMAIN as exc:  # type: ignore[attr-defined]
+                raise RuntimeError(f"no DNS record found at {record_name} (NXDOMAIN)") from exc
+            except dns.resolver.NoAnswer as exc:  # type: ignore[attr-defined]
+                raise RuntimeError(f"no TXT records published at {record_name}") from exc
+            except dns.resolver.NoNameservers as exc:  # type: ignore[attr-defined]
+                raise RuntimeError(f"no DNS nameservers reachable for {record_name}") from exc
+            except dns.exception.Timeout as exc:  # type: ignore[attr-defined]
+                raise RuntimeError(f"DNS lookup timed out for {record_name}") from exc
+
+        # Fallback path: shell out to dig/nslookup/host if dnspython is missing
+        # or its query failed for an unexpected reason. This preserves the
+        # original behavior on hosts where these utilities are present.
         dig = shutil.which("dig")
         if dig:
             return AssetVerificationService._parse_dig_output(
@@ -244,7 +280,10 @@ class AssetVerificationService:
                     check=False,
                 ).stdout
             )
-        raise RuntimeError("No TXT lookup utility is installed. Install dig, nslookup, or host.")
+        raise RuntimeError(
+            "DNS resolver unavailable. Install the 'dnspython' Python package, "
+            "or the 'dig', 'nslookup', or 'host' system utility."
+        )
 
     @staticmethod
     def _parse_dig_output(stdout: str) -> list[str]:

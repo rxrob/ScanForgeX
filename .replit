@@ -1,7 +1,7 @@
 modules = ["python-3.11"]
 [nix]
 channel = "stable-25_05"
-packages = ["freetype", "gitFull", "glibcLocales", "playwright-driver"]
+packages = ["cacert", "freetype", "gitFull", "glibcLocales", "playwright-driver"]
 
 [agent]
 expertMode = true

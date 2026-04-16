@@ -1,0 +1,154 @@
+The frontend is already much stronger. Keep all existing backend contracts and workflows intact.
+
+Now do a focused productization pass on the live workspace. This is NOT a backend rewrite. This is a UX, onboarding, and trust pass on top of the current app.
+
+Do not break:
+- asset registration
+- verification
+- scan queueing
+- polling
+- findings filtering
+- scan detail rendering
+- client report mode
+- share links
+- export flows
+
+Implement the following:
+
+1. Add a true “Start Here” onboarding strip at the top
+- Show a 4-step guided workflow:
+  1. Register asset
+  2. Verify ownership
+  3. Run scan
+  4. Review report
+- Each step should become visually complete when the workspace state supports it
+- Clicking each step should scroll to the relevant section
+
+2. Improve the hero / top workspace framing
+- Keep it compact
+- Add one short operator-facing sentence under the title explaining exactly what this workspace does
+- Add a compact “What this workspace supports” row:
+  - passive validation
+  - quick scans
+  - full scans
+  - ZAP imports
+  - client reports
+- Make this feel like capability framing, not marketing fluff
+
+3. Add install / readiness status for tools
+- Show whether each scanner appears ready:
+  - built-in passive
+  - nuclei
+  - testssl.sh
+  - zap import
+- Surface this near the scan form
+- If a tool is unavailable, explain it plainly:
+  - installed
+  - unavailable
+  - import-only
+- Do not invent backend state if unavailable; infer conservatively from what the app already knows
+
+4. Add stronger empty-state guidance everywhere
+When sections are empty, do not just say nothing is selected.
+Make them instructional:
+- Assets empty → explain that the first step is registering an authorized hostname
+- Asset detail empty → explain that selecting an asset reveals verification instructions and scan controls
+- Scans empty → explain that running the first scan unlocks reporting and comparison
+- Report empty → explain that selecting a completed scan loads technical or client report output
+- Auth empty → explain why auth profiles matter and when to use them
+
+5. Add section-level “why this matters” helper text
+Each major section should have one short muted line:
+- Assets: defines legal scope and verification boundary
+- Scan queue: controls what kind of assessment can run
+- Findings & scans: tracks history, status, and diffs
+- Report: turns scan output into remediation guidance
+Keep it subtle and operator-grade
+
+6. Add a workspace summary panel near the top
+Not a giant card.
+A compact panel with:
+- registered assets count
+- verified assets count
+- completed scans count
+- scans needing review count
+- failed scans count
+- client-ready reports count if derivable
+This should feel like a command summary
+
+7. Make the top nav smarter
+- Keep the existing sections
+- Highlight the active section on scroll
+- Smooth scroll on click
+- Add a subtle unread / needs-attention dot for sections with actionable work
+Examples:
+- Assets if unverified assets exist
+- Findings & Scans if failed scans or findings exist
+- Report if a selected scan has findings
+
+8. Improve scan card hierarchy further
+- Completed clean scans should visually recede
+- Completed scans with findings should stand out more
+- Failed scans should be clearly actionable but not alarmist
+- Add one short “next action” line on each scan card
+Examples:
+  - Review report
+  - Re-run after fixes
+  - Check tool errors
+  - Baseline established
+
+9. Improve asset table usefulness
+Add concise inline indicators for:
+- verification state
+- whether quick/full are unlocked
+- whether a baseline scan exists
+- whether auth is attached
+Do this without cluttering the row
+
+10. Add “baseline intelligence” cues
+Comparison is one of the strongest product hooks.
+Make it easier to understand:
+- if no baseline exists, say so clearly on the asset row and report area
+- if a baseline exists, show that change tracking is active
+- if legacy scans exist, label them clearly without sounding broken
+
+11. Add a cleaner trust / legal framing block
+The current guardrails are good, but too generic.
+Refine the block so it feels deliberate:
+- authorized scope only
+- verification required for deeper scans
+- reports are based on observed evidence
+- imported data is labeled clearly
+This should reinforce professionalism
+
+12. Improve mobile spacing and hierarchy
+The app already works better than before, but tighten mobile specifically:
+- shorter section intros
+- less dead vertical space
+- better grouping around action buttons
+- report toolbar should stay usable without crowding
+- cards should read top to bottom without visual drift
+
+13. Add lightweight visual polish for professionalism
+- tighter heading scale consistency
+- more disciplined spacing between sections
+- consistent pill and badge sizing
+- cleaner divider rhythm
+- make client report mode feel intentionally premium, not just “hidden technical fields”
+
+14. Add validation after the pass
+Verify:
+- homepage loads cleanly
+- top nav scroll behavior works
+- onboarding strip updates correctly
+- tool readiness area renders
+- empty states render
+- scans still queue
+- scan detail still loads
+- client report still works
+- share link still works
+- no console errors
+
+Goal:
+Make the app feel like a polished security workspace with a clear operator flow, clearer trust framing, and stronger onboarding.
+Do not overbuild. Improve clarity, guidance, and perceived quality.

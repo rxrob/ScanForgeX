@@ -42,7 +42,7 @@ Key settings in `config.json`:
 - **Trust Indicators**: "✓ Assessment completed / Asset ownership verified / Comparison baseline established" chips.
 - **Severity Impact Labels**: Critical→"Immediate risk", High→"High priority", Medium→"Moderate risk", Low→"Low impact".
 - **Client Finding Cards**: "What this means / Why it matters / What to do" framing in clean mode.
-- **Report Branding**: Editable company name, report title, and client name fields (persisted in `localStorage` as `sw_report_meta`).
+- **Report Branding**: Editable company name, report title, and client name fields. Persisted server-side per scan via `POST /api/scans/:id/branding`; loaded from `scan.branding` on scan selection. Falls back to `localStorage` (`sw_report_meta`) for backward compatibility.
 - **Report Status Tracking**: Draft → Sent → Viewed badges (persisted as `sw_report_statuses`). Share click → Sent. Hash link open → Viewed.
 - **Share Report**: "Share Report" button copies `#report:SCAN_ID` hash link. Opening link auto-activates clean mode and marks as Viewed.
 - **Next Steps**: Client-mode section at report bottom with 3–5 non-technical action items.
@@ -53,6 +53,8 @@ Key settings in `config.json`:
 - **Auth profiles**: Attachment gated on `asset.verification_status === "verified"`.
 - **Comparison**: 2×2 grid (New/Recurring/Resolved/Not Rechecked), handles legacy_scan, baseline_required, comparable.
 - **Findings**: Grouped by severity (critical→info) with observation_state badges; low/info groups auto-collapse.
+- **Scan Schedules**: `section-schedules` — create/toggle/delete recurring scan schedules per asset. Frequencies: daily, weekly, biweekly, monthly. Data stored in `scan_schedules` table via `/api/schedules` endpoints. UI-only for now (no background runner executes due schedules yet).
+- **Security Alerts**: `section-alerts` — auto-generated alerts for new and resolved findings after scan completion (including imports). Nav badge shows unread count. Dismiss/mark-read actions. Data in `alerts` table via `/api/alerts` endpoints.
 
 ## Passive Scanner Engine (sitewatch/scanners/passive.py)
 

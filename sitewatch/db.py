@@ -1399,7 +1399,8 @@ class Database:
             current_by_key = {self._finding_fingerprint(item): item for item in current_findings}
 
             new_findings = [current_by_key[key] for key in current_by_key.keys() - previous_by_key.keys()]
-            recurring_findings = [current_by_key[key] for key in current_by_key.keys() & previous_by_key.keys()]
+            recurring_keys = current_by_key.keys() & previous_by_key.keys()
+            recurring_findings = [current_by_key[key] for key in recurring_keys]
             resolved_findings = self._annotate_historical_findings(
                 connection,
                 scan,
@@ -1407,9 +1408,33 @@ class Database:
                 state="resolved",
                 up_to_scan_id=int(previous_scan_row["id"]),
             )
+
+            severity_changes: list[dict[str, Any]] = []
+            for key in recurring_keys:
+                cur = current_by_key[key]
+                prev = previous_by_key[key]
+                cur_sev = cur.get("severity", "info")
+                prev_sev = prev.get("severity", "info")
+                if cur_sev != prev_sev:
+                    cur_rank = SEVERITY_ORDER.get(cur_sev, 99)
+                    prev_rank = SEVERITY_ORDER.get(prev_sev, 99)
+                    severity_changes.append({
+                        "title": cur.get("title", ""),
+                        "rule_id": cur.get("rule_id", ""),
+                        "previous_severity": prev_sev,
+                        "current_severity": cur_sev,
+                        "direction": "escalated" if cur_rank < prev_rank else "downgraded",
+                        "url": cur.get("url", ""),
+                    })
+            severity_changes.sort(key=lambda x: (0 if x["direction"] == "escalated" else 1, SEVERITY_ORDER.get(x["current_severity"], 99)))
+
         new_findings.sort(key=lambda item: (SEVERITY_ORDER.get(item["severity"], 99), item["title"]))
         recurring_findings.sort(key=lambda item: (SEVERITY_ORDER.get(item["severity"], 99), item["title"]))
         resolved_findings.sort(key=lambda item: (SEVERITY_ORDER.get(item["severity"], 99), item["title"]))
+
+        change_insights = self._build_change_insights(
+            new_findings, recurring_findings, resolved_findings, severity_changes,
+        )
 
         return {
             "status": "comparable",
@@ -1421,10 +1446,71 @@ class Database:
             "recurring_findings": recurring_findings,
             "resolved_findings": resolved_findings,
             "not_rechecked_findings": [],
+            "severity_changes": severity_changes,
             "new_count": len(new_findings),
             "recurring_count": len(recurring_findings),
             "resolved_count": len(resolved_findings),
             "not_rechecked_count": 0,
+            "severity_change_count": len(severity_changes),
+            "change_insights": change_insights,
+        }
+
+    @staticmethod
+    def _build_change_insights(
+        new_findings: list[dict[str, Any]],
+        recurring_findings: list[dict[str, Any]],
+        resolved_findings: list[dict[str, Any]],
+        severity_changes: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        new_count = len(new_findings)
+        resolved_count = len(resolved_findings)
+        recurring_count = len(recurring_findings)
+        sev_change_count = len(severity_changes)
+        escalated = [s for s in severity_changes if s["direction"] == "escalated"]
+        downgraded = [s for s in severity_changes if s["direction"] == "downgraded"]
+
+        new_crit_high = sum(1 for f in new_findings if f.get("severity") in ("critical", "high"))
+        resolved_crit_high = sum(1 for f in resolved_findings if f.get("severity") in ("critical", "high"))
+
+        if new_count == 0 and resolved_count == 0 and sev_change_count == 0:
+            if recurring_count == 0:
+                risk_trend = "stable"
+                risk_trend_label = "No findings detected — stable"
+            else:
+                risk_trend = "stable"
+                risk_trend_label = "No changes — risk unchanged"
+        elif new_count > resolved_count or new_crit_high > resolved_crit_high or len(escalated) > len(downgraded):
+            risk_trend = "increased"
+            risk_trend_label = "Overall risk increased"
+        elif resolved_count > new_count and new_crit_high == 0 and len(escalated) == 0:
+            risk_trend = "decreased"
+            risk_trend_label = "Overall risk decreased"
+        else:
+            risk_trend = "mixed"
+            risk_trend_label = "Risk posture shifted — mixed changes"
+
+        bullets: list[str] = []
+        if new_count:
+            bullets.append(f"+{new_count} new issue{'s' if new_count != 1 else ''} detected")
+        if resolved_count:
+            bullets.append(f"{resolved_count} issue{'s' if resolved_count != 1 else ''} resolved since last scan")
+        if recurring_count and new_count == 0 and resolved_count == 0:
+            bullets.append(f"{recurring_count} persistent issue{'s' if recurring_count != 1 else ''} unchanged")
+        elif recurring_count:
+            bullets.append(f"{recurring_count} issue{'s' if recurring_count != 1 else ''} still present")
+        if len(escalated):
+            bullets.append(f"{len(escalated)} finding{'s' if len(escalated) != 1 else ''} escalated in severity")
+        if len(downgraded):
+            bullets.append(f"{len(downgraded)} finding{'s' if len(downgraded) != 1 else ''} downgraded in severity")
+
+        return {
+            "risk_trend": risk_trend,
+            "risk_trend_label": risk_trend_label,
+            "bullets": bullets,
+            "new_critical_high": new_crit_high,
+            "resolved_critical_high": resolved_crit_high,
+            "escalated_count": len(escalated),
+            "downgraded_count": len(downgraded),
         }
 
     def _build_scan_summary(self, scan: dict[str, Any]) -> dict[str, Any]:

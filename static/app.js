@@ -1548,6 +1548,12 @@ function renderChangeTrackingSection(scan, comparison) {
   // ── Comparable ─────────────────────────────────────────────────────────────
   const hasChanges = newCount > 0 || resolvedCount > 0;
   const scoreDelta = _ctScoreDelta(scan, comparison);
+  const sevChanges = comparison.severity_changes || [];
+  const sevChangeCount = comparison.severity_change_count ?? sevChanges.length;
+  const insights = comparison.change_insights || {};
+  const riskTrend = insights.risk_trend || "stable";
+  const riskLabel = insights.risk_trend_label || "";
+  const bullets = insights.bullets || [];
 
   const scoreDeltaHtml = (() => {
     if (!scoreDelta) return "";
@@ -1557,26 +1563,46 @@ function renderChangeTrackingSection(scan, comparison) {
     return             `<span class="ct-score-delta ct-score-delta-down">score ▼${Math.abs(delta)} pts</span>`;
   })();
 
+  const riskTrendHtml = (() => {
+    const cls = riskTrend === "increased" ? "ct-trend-up"
+      : riskTrend === "decreased" ? "ct-trend-down"
+      : riskTrend === "mixed" ? "ct-trend-mixed"
+      : "ct-trend-stable";
+    const icon = riskTrend === "increased" ? "▲"
+      : riskTrend === "decreased" ? "▼"
+      : riskTrend === "mixed" ? "◆"
+      : "●";
+    return `<span class="ct-risk-trend ${cls}">${icon} ${escapeHtml(riskLabel)}</span>`;
+  })();
+
   // Summary chips
   const summaryChips = [
     newCount > 0        ? `<span class="ct-chip ct-chip-new">▲ ${newCount} new</span>` : "",
-    recurringCount > 0  ? `<span class="ct-chip ct-chip-recurring">${recurringCount} still present</span>` : "",
+    recurringCount > 0  ? `<span class="ct-chip ct-chip-recurring">${recurringCount} persistent</span>` : "",
     resolvedCount > 0   ? `<span class="ct-chip ct-chip-resolved">▼ ${resolvedCount} resolved</span>` : "",
+    sevChangeCount > 0  ? `<span class="ct-chip ct-chip-sevchange">↕ ${sevChangeCount} severity changed</span>` : "",
     notRecheckedCount > 0 ? `<span class="ct-chip ct-chip-notchecked">${notRecheckedCount} not rechecked</span>` : "",
   ].filter(Boolean).join("");
 
+  // Insight bullets
+  const insightBulletsHtml = bullets.length > 0 ? `
+    <div class="ct-insight-bullets">
+      ${bullets.map((b) => `<div class="ct-insight-bullet">${escapeHtml(b)}</div>`).join("")}
+    </div>
+  ` : "";
+
   // Status banner
   let statusBanner = "";
-  if (!hasChanges && recurringCount === 0 && notRecheckedCount === 0) {
-    statusBanner = `<div class="ct-no-change-banner">✓ No findings detected in this scan or the previous one.</div>`;
-  } else if (!hasChanges) {
-    statusBanner = `<div class="ct-no-change-banner">✓ No changes — same ${recurringCount} finding${recurringCount !== 1 ? "s" : ""} as last scan. Nothing new, nothing resolved.</div>`;
+  if (!hasChanges && recurringCount === 0 && notRecheckedCount === 0 && sevChangeCount === 0) {
+    statusBanner = `<div class="ct-no-change-banner">No findings detected in this scan or the previous one.</div>`;
+  } else if (!hasChanges && sevChangeCount === 0) {
+    statusBanner = `<div class="ct-no-change-banner">No changes — same ${recurringCount} finding${recurringCount !== 1 ? "s" : ""} as last scan. Nothing new, nothing resolved.</div>`;
   } else if (newCount > 0 && resolvedCount === 0) {
-    statusBanner = `<div class="ct-change-banner ct-change-banner-worse">⚠ ${newCount} new issue${newCount !== 1 ? "s" : ""} appeared since the last scan${resolvedCount > 0 ? ` — ${resolvedCount} resolved` : ""}.</div>`;
+    statusBanner = `<div class="ct-change-banner ct-change-banner-worse">${newCount} new issue${newCount !== 1 ? "s" : ""} appeared since the last scan.</div>`;
   } else if (newCount > 0 && resolvedCount > 0) {
-    statusBanner = `<div class="ct-change-banner ct-change-banner-mixed">⚠ ${newCount} new, ${resolvedCount} resolved — posture is shifting.</div>`;
+    statusBanner = `<div class="ct-change-banner ct-change-banner-mixed">${newCount} new, ${resolvedCount} resolved — posture is shifting.</div>`;
   } else if (resolvedCount > 0 && newCount === 0) {
-    statusBanner = `<div class="ct-change-banner ct-change-banner-better">▼ ${resolvedCount} issue${resolvedCount !== 1 ? "s" : ""} resolved. ${recurringCount > 0 ? `${recurringCount} still present.` : "All clear."}</div>`;
+    statusBanner = `<div class="ct-change-banner ct-change-banner-better">${resolvedCount} issue${resolvedCount !== 1 ? "s" : ""} resolved. ${recurringCount > 0 ? `${recurringCount} still present.` : "All clear."}</div>`;
   }
 
   // New findings block
@@ -1611,11 +1637,38 @@ function renderChangeTrackingSection(scan, comparison) {
     </div>
   ` : "";
 
-  // Persistent findings summary (no full list — just a chip in the header)
+  // Severity changes block
+  const sevChangeBlock = sevChangeCount > 0 ? `
+    <div class="ct-group ct-group-sevchange">
+      <div class="ct-group-header">
+        <span class="ct-group-icon">↕</span>
+        <span class="ct-group-label">Severity changes</span>
+        <span class="ct-group-subtext">persistent issues that changed in assessed severity</span>
+        <span class="ct-group-count ct-group-count-sevchange">${sevChangeCount}</span>
+      </div>
+      <div class="ct-finding-list">
+        ${sevChanges.slice(0, 15).map((s) => `
+          <div class="ct-finding-row ct-finding-row-sevchange">
+            ${_ctSeverityBar(s.current_severity)}
+            <span class="ct-sev-arrow ct-sev-arrow-${escapeHtml(s.direction)}">
+              <span class="ct-sev-prev">${escapeHtml(s.previous_severity.toUpperCase())}</span>
+              <span class="ct-sev-direction">${s.direction === "escalated" ? "→" : "→"}</span>
+              <span class="ct-sev-curr">${escapeHtml(s.current_severity.toUpperCase())}</span>
+            </span>
+            <span class="ct-finding-title">${escapeHtml(s.title)}</span>
+            <span class="ct-sevchange-badge ct-sevchange-badge-${escapeHtml(s.direction)}">${s.direction}</span>
+          </div>
+        `).join("")}
+        ${sevChanges.length > 15 ? `<p class="ct-truncate">+ ${sevChanges.length - 15} more severity changes</p>` : ""}
+      </div>
+    </div>
+  ` : "";
+
+  // Persistent findings summary
   const persistentNote = recurringCount > 0 ? `
     <div class="ct-persistent-note">
       <span class="ct-persistent-icon">↺</span>
-      <span><strong>${recurringCount}</strong> finding${recurringCount !== 1 ? "s" : ""} carried over from the previous scan unchanged.</span>
+      <span><strong>${recurringCount}</strong> finding${recurringCount !== 1 ? "s" : ""} carried over from the previous scan${sevChangeCount > 0 ? ` (${sevChangeCount} with severity changes)` : " unchanged"}.</span>
     </div>
   ` : "";
 
@@ -1640,8 +1693,11 @@ function renderChangeTrackingSection(scan, comparison) {
         </div>
       </div>
 
+      ${riskTrendHtml}
+      ${insightBulletsHtml}
       ${statusBanner}
       ${newFindingsBlock}
+      ${sevChangeBlock}
       ${resolvedBlock}
       ${persistentNote}
       ${notRecheckedNote}

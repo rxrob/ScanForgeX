@@ -3988,7 +3988,71 @@ article.scan.scan-priority-high {
 .ct-chip-new       { background: rgba(198,40,40,0.1);   color: #b71c1c; border: 1px solid rgba(198,40,40,0.25); }
 .ct-chip-recurring { background: rgba(239,108,0,0.08);  color: #e65100; border: 1px solid rgba(239,108,0,0.2); }
 .ct-chip-resolved  { background: rgba(38,166,154,0.1);  color: #00695c; border: 1px solid rgba(38,166,154,0.25); }
+.ct-chip-sevchange { background: rgba(139,92,246,0.1);  color: #6d28d9; border: 1px solid rgba(139,92,246,0.25); }
 .ct-chip-notchecked{ background: rgba(63,43,19,0.06);   color: var(--muted); border: 1px solid var(--border); }
+
+.ct-risk-trend {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.4rem 0.8rem;
+  border-radius: 8px;
+  margin-bottom: 0.5rem;
+}
+.ct-trend-up      { background: rgba(198,40,40,0.08); color: #b71c1c; }
+.ct-trend-down    { background: rgba(38,166,154,0.08); color: #00695c; }
+.ct-trend-mixed   { background: rgba(239,108,0,0.08); color: #e65100; }
+.ct-trend-stable  { background: rgba(63,43,19,0.05);  color: var(--muted); }
+
+.ct-insight-bullets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+}
+.ct-insight-bullet {
+  font-size: 0.78rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 6px;
+  background: rgba(63,43,19,0.04);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.ct-group-sevchange .ct-group-header { border-left-color: #7c3aed; }
+.ct-group-count-sevchange { background: rgba(139,92,246,0.12); color: #6d28d9; }
+
+.ct-sev-arrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+.ct-sev-prev { opacity: 0.6; text-decoration: line-through; }
+.ct-sev-direction { color: var(--muted); }
+.ct-sev-curr { }
+.ct-sev-arrow-escalated .ct-sev-curr { color: #b71c1c; }
+.ct-sev-arrow-downgraded .ct-sev-curr { color: #00695c; }
+
+.ct-sevchange-badge {
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 0.12rem 0.4rem;
+  border-radius: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.ct-sevchange-badge-escalated  { background: rgba(198,40,40,0.1); color: #b71c1c; }
+.ct-sevchange-badge-downgraded { background: rgba(38,166,154,0.1); color: #00695c; }
+
+.ct-finding-row-sevchange {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
 
 /* ── Score delta chip ── */
 .ct-score-delta {

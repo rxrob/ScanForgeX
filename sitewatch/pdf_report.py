@@ -360,14 +360,16 @@ def _build_exec_summary(findings: list[dict], summary: dict, comparison: dict, s
 
     comp_status = comparison.get("status", "baseline_required")
     if comp_status == "comparable":
-        new_c = comparison.get("new_count", 0)
-        resolved_c = comparison.get("resolved_count", 0)
-        if new_c:
-            parts.append(f"{new_c} new issue{'s' if new_c != 1 else ''} detected since the previous scan.")
-        if resolved_c:
-            parts.append(f"{resolved_c} previously reported issue{'s' if resolved_c != 1 else ''} resolved.")
-        if not new_c and not resolved_c:
+        insights = comparison.get("change_insights", {})
+        insight_bullets = insights.get("bullets", [])
+        risk_label = insights.get("risk_trend_label", "")
+        if insight_bullets:
+            for bullet in insight_bullets:
+                parts.append(f"{bullet}.")
+        elif not comparison.get("new_count") and not comparison.get("resolved_count"):
             parts.append("No changes from the previous assessment baseline.")
+        if risk_label:
+            parts.append(risk_label + ".")
 
     parts.append(f"Overall security score: {score['overall']}/100 ({score['label']}).")
     return " ".join(parts)
@@ -634,28 +636,114 @@ def generate_pdf(scan_detail: dict[str, Any]) -> bytes:
         story.append(Spacer(1, 12))
 
     if comparison.get("status") == "comparable":
-        story.append(Paragraph("Change Tracking", sty["h2"]))
+        story.append(Paragraph("What Changed", sty["h2"]))
+
+        insights = comparison.get("change_insights", {})
+        risk_label = insights.get("risk_trend_label", "")
+        risk_trend = insights.get("risk_trend", "stable")
+        insight_bullets = insights.get("bullets", [])
+
+        trend_color = (
+            colors.HexColor("#b71c1c") if risk_trend == "increased"
+            else colors.HexColor("#00695c") if risk_trend == "decreased"
+            else colors.HexColor("#e65100") if risk_trend == "mixed"
+            else colors.HexColor("#666666")
+        )
+        if risk_label:
+            trend_style = ParagraphStyle(
+                "trend", parent=sty["body"], fontSize=10, leading=14,
+                textColor=trend_color, fontName="Helvetica-Bold", spaceAfter=4,
+            )
+            story.append(Paragraph(risk_label, trend_style))
+
+        if insight_bullets:
+            for bullet in insight_bullets:
+                story.append(Paragraph(f"• {bullet}", sty["body"]))
+            story.append(Spacer(1, 6))
+
+        new_count = comparison.get("new_count", 0)
+        recurring_count = comparison.get("recurring_count", 0)
+        resolved_count = comparison.get("resolved_count", 0)
+        sev_change_count = comparison.get("severity_change_count", 0)
+        prev_scan = comparison.get("previous_scan", {})
+        prev_label = f"Scan #{prev_scan.get('id', '?')}" if prev_scan else "previous scan"
+
         comp_data = [
-            ["Metric", "Count"],
-            ["New findings", str(comparison.get("new_count", 0))],
-            ["Recurring findings", str(comparison.get("recurring_count", 0))],
-            ["Resolved findings", str(comparison.get("resolved_count", 0))],
+            ["Classification", "Count", "Indicator"],
+            ["New issues", str(new_count), "Requires attention" if new_count else "-"],
+            ["Persistent issues", str(recurring_count), "Unchanged" if recurring_count and sev_change_count == 0 else f"{sev_change_count} severity changed" if sev_change_count else "-"],
+            ["Resolved issues", str(resolved_count), "Confirmed fixed" if resolved_count else "-"],
+            ["Severity changes", str(sev_change_count), f"{insights.get('escalated_count', 0)} escalated, {insights.get('downgraded_count', 0)} downgraded" if sev_change_count else "-"],
         ]
-        comp_tbl = Table(comp_data, colWidths=[3 * inch, 2 * inch])
-        comp_tbl.setStyle(TableStyle([
+
+        row_colors = [
+            BRAND_WHITE,
+            colors.HexColor("#fef2f2") if new_count else BRAND_WHITE,
+            colors.HexColor("#fff7ed") if recurring_count else BRAND_LIGHT_BG,
+            colors.HexColor("#f0fdf4") if resolved_count else BRAND_WHITE,
+            colors.HexColor("#f5f3ff") if sev_change_count else BRAND_LIGHT_BG,
+        ]
+
+        comp_tbl = Table(comp_data, colWidths=[2 * inch, 1 * inch, 2.5 * inch])
+        tbl_styles = [
             ("BACKGROUND", (0, 0), (-1, 0), BRAND_DARK),
             ("TEXTCOLOR", (0, 0), (-1, 0), BRAND_WHITE),
             ("FONTSIZE", (0, 0), (-1, -1), 9),
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
             ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#dddddd")),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [BRAND_WHITE, BRAND_LIGHT_BG]),
             ("ALIGN", (1, 0), (1, -1), "CENTER"),
             ("TOPPADDING", (0, 0), (-1, -1), 4),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
             ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ]))
+        ]
+        for i, bg in enumerate(row_colors[1:], start=1):
+            tbl_styles.append(("BACKGROUND", (0, i), (-1, i), bg))
+        comp_tbl.setStyle(TableStyle(tbl_styles))
         story.append(comp_tbl)
-        story.append(Spacer(1, 12))
+        story.append(Spacer(1, 6))
+        if prev_scan:
+            story.append(Paragraph(
+                f"<i>Compared against: {prev_label} ({prev_scan.get('completed_at', 'N/A')})</i>",
+                ParagraphStyle("comp_ref", parent=sty["body"], fontSize=8, textColor=colors.HexColor("#888888")),
+            ))
+        story.append(Spacer(1, 6))
+
+        sev_changes = comparison.get("severity_changes", [])
+        if sev_changes:
+            story.append(Paragraph("Severity Changes", sty["h3"]))
+            sc_data = [["Finding", "Previous", "Current", "Direction"]]
+            for sc in sev_changes[:15]:
+                direction = str(sc.get("direction", ""))
+                dir_display = direction.upper()
+                sc_data.append([
+                    str(sc.get("title", ""))[:60],
+                    str(sc.get("previous_severity", "")).upper(),
+                    str(sc.get("current_severity", "")).upper(),
+                    dir_display,
+                ])
+            sc_tbl = Table(sc_data, colWidths=[2.5 * inch, 1 * inch, 1 * inch, 1 * inch])
+            sc_styles = [
+                ("BACKGROUND", (0, 0), (-1, 0), BRAND_DARK),
+                ("TEXTCOLOR", (0, 0), (-1, 0), BRAND_WHITE),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#dddddd")),
+                ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ]
+            for ri in range(1, len(sc_data)):
+                direction = sc_data[ri][3]
+                if direction == "ESCALATED":
+                    sc_styles.append(("BACKGROUND", (3, ri), (3, ri), colors.HexColor("#fef2f2")))
+                    sc_styles.append(("TEXTCOLOR", (3, ri), (3, ri), colors.HexColor("#b71c1c")))
+                elif direction == "DOWNGRADED":
+                    sc_styles.append(("BACKGROUND", (3, ri), (3, ri), colors.HexColor("#f0fdf4")))
+                    sc_styles.append(("TEXTCOLOR", (3, ri), (3, ri), colors.HexColor("#00695c")))
+            sc_tbl.setStyle(TableStyle(sc_styles))
+            story.append(sc_tbl)
+            story.append(Spacer(1, 12))
 
     if findings:
         story.append(PageBreak())

@@ -1652,7 +1652,7 @@ function renderChangeTrackingSection(scan, comparison) {
             ${_ctSeverityBar(s.current_severity)}
             <span class="ct-sev-arrow ct-sev-arrow-${escapeHtml(s.direction)}">
               <span class="ct-sev-prev">${escapeHtml(s.previous_severity.toUpperCase())}</span>
-              <span class="ct-sev-direction">${s.direction === "escalated" ? "→" : "→"}</span>
+              <span class="ct-sev-direction">${s.direction === "escalated" ? "▲" : "▼"}</span>
               <span class="ct-sev-curr">${escapeHtml(s.current_severity.toUpperCase())}</span>
             </span>
             <span class="ct-finding-title">${escapeHtml(s.title)}</span>

@@ -1472,6 +1472,10 @@ class Database:
         new_crit_high = sum(1 for f in new_findings if f.get("severity") in ("critical", "high"))
         resolved_crit_high = sum(1 for f in resolved_findings if f.get("severity") in ("critical", "high"))
 
+        has_worsening = new_count > resolved_count or new_crit_high > resolved_crit_high or len(escalated) > len(downgraded)
+        has_improving = resolved_count > new_count or len(downgraded) > len(escalated)
+        only_downgrades = len(downgraded) > 0 and len(escalated) == 0 and new_crit_high == 0
+
         if new_count == 0 and resolved_count == 0 and sev_change_count == 0:
             if recurring_count == 0:
                 risk_trend = "stable"
@@ -1479,22 +1483,31 @@ class Database:
             else:
                 risk_trend = "stable"
                 risk_trend_label = "No changes — risk unchanged"
-        elif new_count > resolved_count or new_crit_high > resolved_crit_high or len(escalated) > len(downgraded):
+        elif has_worsening and not has_improving:
             risk_trend = "increased"
             risk_trend_label = "Overall risk increased"
-        elif resolved_count > new_count and new_crit_high == 0 and len(escalated) == 0:
+        elif (has_improving and not has_worsening) or only_downgrades:
+            risk_trend = "decreased"
+            risk_trend_label = "Overall risk decreased"
+        elif has_worsening and has_improving:
+            risk_trend = "mixed"
+            risk_trend_label = "Risk posture shifted — mixed changes"
+        elif sev_change_count > 0 and len(escalated) > len(downgraded):
+            risk_trend = "increased"
+            risk_trend_label = "Overall risk increased"
+        elif sev_change_count > 0 and len(downgraded) >= len(escalated):
             risk_trend = "decreased"
             risk_trend_label = "Overall risk decreased"
         else:
-            risk_trend = "mixed"
-            risk_trend_label = "Risk posture shifted — mixed changes"
+            risk_trend = "stable"
+            risk_trend_label = "No changes — risk unchanged"
 
         bullets: list[str] = []
         if new_count:
             bullets.append(f"+{new_count} new issue{'s' if new_count != 1 else ''} detected")
         if resolved_count:
             bullets.append(f"{resolved_count} issue{'s' if resolved_count != 1 else ''} resolved since last scan")
-        if recurring_count and new_count == 0 and resolved_count == 0:
+        if recurring_count and sev_change_count == 0 and new_count == 0 and resolved_count == 0:
             bullets.append(f"{recurring_count} persistent issue{'s' if recurring_count != 1 else ''} unchanged")
         elif recurring_count:
             bullets.append(f"{recurring_count} issue{'s' if recurring_count != 1 else ''} still present")

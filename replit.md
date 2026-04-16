@@ -93,6 +93,30 @@ Signal-driven, real-output scanner. No fake or generic results.
 - Finding cards: "N pages" chip on findings that span multiple crawled URLs
 - Filtered tool outputs: coverage/limitations/scan-log/raw-data artifacts are extracted by type and rendered in dedicated sections, not in the generic Tool Output accordion
 
+## Change Tracking (COMPLETE)
+
+**`renderChangeTrackingSection(scan, comparison)`** — new dedicated section visible in **both client and technical mode**. Placed after the security score block, before the report mode toggle. Only rendered for completed scans. Uses `scan.comparison` (already built by backend — no new API calls or backend changes).
+
+**States handled:**
+- `comparable` — shows full change breakdown: new / resolved / recurring / not-rechecked
+- `baseline_required` — shows dashed card explaining this scan establishes the baseline for future comparison
+- `legacy_scan` — shows note that comparison is unavailable for this scan
+
+**When comparable, renders:**
+- **Header chips**: `▲ N new`, `N still present`, `▼ N resolved`, `N not rechecked`
+- **Score delta chip**: `▲/▼ N pts` computed by approximating previous findings as `recurring + resolved` and running `computeSecurityScore` on both sets
+- **Status banner**: color-coded prose line (red = worse, green = better, amber = mixed, teal = no change)
+- **"New Issues" group** (orange/red styled): finding rows with severity dot + severity label + title + URL + page count; resolved titles shown with strikethrough
+- **"Resolved" group** (green styled): same format, titles struckthrough
+- **Persistent note**: "N issues carried over unchanged" (no full list to avoid clutter)
+- **Not-rechecked note**: if applicable
+
+**Visual enhancements:**
+- `finding-state-new` cards now also have `background: rgba(220,38,38,0.025)` for stronger contrast
+- `_ctScoreDelta()` reconstructs approximate previous/current score from comparison finding lists — shows how the security posture changed between scans
+
+**Data source**: `scan.comparison` from `/api/scans/{id}` — fields `new_findings`, `recurring_findings`, `resolved_findings`, `not_rechecked_findings`, `new_count`, `recurring_count`, `resolved_count`, `not_rechecked_count`, `previous_scan`, `status`, `reason`
+
 ## Structured Security Scoring System (COMPLETE)
 
 **`computeSecurityScore(findings, summary, scan)`** — replaces the old single-value `computeConfidenceScore`. Returns:

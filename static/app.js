@@ -1449,6 +1449,197 @@ function comparisonFindingList(items, emptyLabel) {
   `).join("");
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Change Tracking Section
+// Visible in both client and technical mode.
+// Derives all data from scan.comparison (already built by the backend).
+// ─────────────────────────────────────────────────────────────────────────────
+
+function _ctSeverityBar(severity) {
+  const colors = { critical: "#b71c1c", high: "#c62828", medium: "#ef6c00", low: "#f9a825", info: "#90a4ae" };
+  return `<span class="ct-sev-dot" style="background:${colors[severity] || colors.info}"></span>`;
+}
+
+function _ctFindingRow(f, variant) {
+  const url = f.url ? ` <span class="ct-finding-url">${escapeHtml(f.url)}</span>` : "";
+  const pagesChip = (f.metadata?.page_count_affected || 0) > 1
+    ? `<span class="ct-pages-chip">${f.metadata.page_count_affected} pages</span>`
+    : "";
+  return `
+    <div class="ct-finding-row ct-finding-row-${escapeHtml(variant)}">
+      ${_ctSeverityBar(f.severity)}
+      <span class="ct-finding-sev ct-finding-sev-${escapeHtml(f.severity)}">${escapeHtml((f.severity || "info").toUpperCase())}</span>
+      <span class="ct-finding-title">${escapeHtml(f.title)}</span>
+      ${pagesChip}
+      ${url}
+    </div>
+  `;
+}
+
+function _ctScoreDelta(scan, comparison) {
+  if (comparison.status !== "comparable") return null;
+  const prev = comparison.previous_scan;
+  if (!prev) return null;
+  const previousFindings = [
+    ...(comparison.recurring_findings || []),
+    ...(comparison.resolved_findings || []),
+  ];
+  const currentFindings = [
+    ...(comparison.recurring_findings || []),
+    ...(comparison.new_findings || []),
+  ];
+  const dummySummary = { severity_counts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 } };
+  const prevScore = computeSecurityScore(previousFindings, dummySummary, { status: "completed", report: { tool_outputs: [] }, pages: [] });
+  const currScore = computeSecurityScore(currentFindings, dummySummary, scan);
+  const delta = currScore.overall.score - prevScore.overall.score;
+  return { delta, prevScore: prevScore.overall.score, currScore: currScore.overall.score };
+}
+
+function renderChangeTrackingSection(scan, comparison) {
+  if (scan.status !== "completed") return "";
+
+  const status = comparison.status;
+  const prev = comparison.previous_scan;
+  const prevLabel = prev
+    ? `Scan #${prev.id} · ${formatDate(prev.completed_at)}`
+    : "a previous scan";
+
+  const newFindings       = comparison.new_findings       || [];
+  const recurringFindings = comparison.recurring_findings || [];
+  const resolvedFindings  = comparison.resolved_findings  || [];
+  const notRechecked      = comparison.not_rechecked_findings || [];
+  const newCount       = comparison.new_count       ?? newFindings.length;
+  const recurringCount = comparison.recurring_count ?? recurringFindings.length;
+  const resolvedCount  = comparison.resolved_count  ?? resolvedFindings.length;
+  const notRecheckedCount = comparison.not_rechecked_count ?? notRechecked.length;
+
+  // ── Baseline required ──────────────────────────────────────────────────────
+  if (status === "baseline_required" || status === "legacy_scan") {
+    const isLegacy = status === "legacy_scan";
+    return `
+      <div class="ct-block ct-block-baseline">
+        <div class="ct-header">
+          <div class="ct-eyebrow">Change Tracking</div>
+          <div class="ct-title">${isLegacy ? "Legacy scan — comparison unavailable" : "First scan of this type"}</div>
+          ${prev ? `<div class="ct-ref">compared to: ${escapeHtml(prevLabel)}</div>` : ""}
+        </div>
+        <div class="ct-baseline-note">
+          <span class="ct-baseline-icon">📋</span>
+          <div>
+            <p class="ct-baseline-text">${escapeHtml(comparison.reason || (isLegacy
+              ? "This assessment predates the comparison contract. Run a new scan to establish a baseline."
+              : "This establishes the baseline for this scanner and mode. Future scans will compare against this result."))}</p>
+            ${!isLegacy ? `<p class="ct-baseline-hint">Run another scan of the same type to start tracking changes over time.</p>` : ""}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // ── Comparable ─────────────────────────────────────────────────────────────
+  const hasChanges = newCount > 0 || resolvedCount > 0;
+  const scoreDelta = _ctScoreDelta(scan, comparison);
+
+  const scoreDeltaHtml = (() => {
+    if (!scoreDelta) return "";
+    const { delta } = scoreDelta;
+    if (delta === 0) return `<span class="ct-score-delta ct-score-delta-flat">score unchanged</span>`;
+    if (delta > 0)   return `<span class="ct-score-delta ct-score-delta-up">score ▲${delta} pts</span>`;
+    return             `<span class="ct-score-delta ct-score-delta-down">score ▼${Math.abs(delta)} pts</span>`;
+  })();
+
+  // Summary chips
+  const summaryChips = [
+    newCount > 0        ? `<span class="ct-chip ct-chip-new">▲ ${newCount} new</span>` : "",
+    recurringCount > 0  ? `<span class="ct-chip ct-chip-recurring">${recurringCount} still present</span>` : "",
+    resolvedCount > 0   ? `<span class="ct-chip ct-chip-resolved">▼ ${resolvedCount} resolved</span>` : "",
+    notRecheckedCount > 0 ? `<span class="ct-chip ct-chip-notchecked">${notRecheckedCount} not rechecked</span>` : "",
+  ].filter(Boolean).join("");
+
+  // Status banner
+  let statusBanner = "";
+  if (!hasChanges && recurringCount === 0 && notRecheckedCount === 0) {
+    statusBanner = `<div class="ct-no-change-banner">✓ No findings detected in this scan or the previous one.</div>`;
+  } else if (!hasChanges) {
+    statusBanner = `<div class="ct-no-change-banner">✓ No changes — same ${recurringCount} finding${recurringCount !== 1 ? "s" : ""} as last scan. Nothing new, nothing resolved.</div>`;
+  } else if (newCount > 0 && resolvedCount === 0) {
+    statusBanner = `<div class="ct-change-banner ct-change-banner-worse">⚠ ${newCount} new issue${newCount !== 1 ? "s" : ""} appeared since the last scan${resolvedCount > 0 ? ` — ${resolvedCount} resolved` : ""}.</div>`;
+  } else if (newCount > 0 && resolvedCount > 0) {
+    statusBanner = `<div class="ct-change-banner ct-change-banner-mixed">⚠ ${newCount} new, ${resolvedCount} resolved — posture is shifting.</div>`;
+  } else if (resolvedCount > 0 && newCount === 0) {
+    statusBanner = `<div class="ct-change-banner ct-change-banner-better">▼ ${resolvedCount} issue${resolvedCount !== 1 ? "s" : ""} resolved. ${recurringCount > 0 ? `${recurringCount} still present.` : "All clear."}</div>`;
+  }
+
+  // New findings block
+  const newFindingsBlock = newCount > 0 ? `
+    <div class="ct-group ct-group-new">
+      <div class="ct-group-header">
+        <span class="ct-group-icon">⚠</span>
+        <span class="ct-group-label">New issues</span>
+        <span class="ct-group-subtext">require attention — not present in ${escapeHtml(prevLabel)}</span>
+        <span class="ct-group-count ct-group-count-new">${newCount}</span>
+      </div>
+      <div class="ct-finding-list">
+        ${newFindings.slice(0, 20).map((f) => _ctFindingRow(f, "new")).join("")}
+        ${newFindings.length > 20 ? `<p class="ct-truncate">+ ${newFindings.length - 20} more new findings</p>` : ""}
+      </div>
+    </div>
+  ` : "";
+
+  // Resolved findings block
+  const resolvedBlock = resolvedCount > 0 ? `
+    <div class="ct-group ct-group-resolved">
+      <div class="ct-group-header">
+        <span class="ct-group-icon">✓</span>
+        <span class="ct-group-label">Resolved</span>
+        <span class="ct-group-subtext">no longer detected — confirmed fixed or out of scope</span>
+        <span class="ct-group-count ct-group-count-resolved">${resolvedCount}</span>
+      </div>
+      <div class="ct-finding-list">
+        ${resolvedFindings.slice(0, 10).map((f) => _ctFindingRow(f, "resolved")).join("")}
+        ${resolvedFindings.length > 10 ? `<p class="ct-truncate">+ ${resolvedFindings.length - 10} more</p>` : ""}
+      </div>
+    </div>
+  ` : "";
+
+  // Persistent findings summary (no full list — just a chip in the header)
+  const persistentNote = recurringCount > 0 ? `
+    <div class="ct-persistent-note">
+      <span class="ct-persistent-icon">↺</span>
+      <span><strong>${recurringCount}</strong> finding${recurringCount !== 1 ? "s" : ""} carried over from the previous scan unchanged.</span>
+    </div>
+  ` : "";
+
+  const notRecheckedNote = notRecheckedCount > 0 ? `
+    <div class="ct-notchecked-note">
+      <span class="ct-notchecked-icon">?</span>
+      <span><strong>${notRecheckedCount}</strong> finding${notRecheckedCount !== 1 ? "s" : ""} from the previous scan were not rechecked in this run.</span>
+    </div>
+  ` : "";
+
+  return `
+    <div class="ct-block">
+      <div class="ct-header">
+        <div class="ct-header-left">
+          <div class="ct-eyebrow">Change Tracking</div>
+          <div class="ct-title">What changed since last scan</div>
+          <div class="ct-ref">vs ${escapeHtml(prevLabel)}</div>
+        </div>
+        <div class="ct-header-right">
+          ${summaryChips}
+          ${scoreDeltaHtml}
+        </div>
+      </div>
+
+      ${statusBanner}
+      ${newFindingsBlock}
+      ${resolvedBlock}
+      ${persistentNote}
+      ${notRecheckedNote}
+    </div>
+  `;
+}
+
 function renderComparison(scan) {
   const comparison = scan.comparison || {};
   const status = comparison.status;
@@ -3611,6 +3802,7 @@ function renderScanDetail() {
 
   const execRiskBlockHtml = renderExecutiveRiskBlock(scan, findings, summary, comparison, confidence, overallRisk);
   const secScoreBlockHtml = renderSecurityScoreBlock(secScore, scan);
+  const changeTrackingHtml = renderChangeTrackingSection(scan, comparison);
 
   detailEl.innerHTML = `
     ${internal(progressBanner)}
@@ -3618,6 +3810,7 @@ function renderScanDetail() {
 
     ${execRiskBlockHtml}
     ${secScoreBlockHtml}
+    ${changeTrackingHtml}
 
     <div class="report-mode-toggle-row no-print">
       <button type="button" id="report-mode-btn" class="report-mode-btn">

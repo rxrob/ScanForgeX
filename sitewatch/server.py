@@ -210,6 +210,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_response({"findings": findings})
             return
 
+        if parsed_url.path == "/api/first-scan-discovery":
+            data = self.server.state.database.get_first_scan_discovery()
+            self._json_response(data)
+            return
+
         if parsed_url.path == "/api/attack-surface":
             params = parse_qs(parsed_url.query)
             asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None

@@ -524,6 +524,162 @@ function renderTestTarget() {
   });
 }
 
+async function renderFirstScanDiscovery() {
+  const el = document.getElementById("first-scan-discovery");
+  if (!el) return;
+
+  const completedScans = state.scans.filter((s) => s.status === "completed");
+  if (completedScans.length === 0) {
+    el.style.display = "none";
+    return;
+  }
+
+  const dismissed = localStorage.getItem("sw_fsd_dismissed");
+  if (dismissed) {
+    el.style.display = "none";
+    return;
+  }
+
+  let d;
+  try {
+    d = await api("/api/first-scan-discovery");
+  } catch (_) {
+    el.style.display = "none";
+    return;
+  }
+
+  if (!d || !d.has_first_scan) {
+    el.style.display = "none";
+    return;
+  }
+
+  const sev = d.severity_counts || {};
+  const crit = sev.critical || 0;
+  const high = sev.high || 0;
+  const med  = sev.medium || 0;
+  const low  = sev.low || 0;
+
+  const sevHtml = [
+    crit > 0 ? `<span class="fsd-sev sev-critical">${crit} critical</span>` : "",
+    high > 0 ? `<span class="fsd-sev sev-high">${high} high</span>` : "",
+    med  > 0 ? `<span class="fsd-sev sev-medium">${med} medium</span>` : "",
+    low  > 0 ? `<span class="fsd-sev sev-low">${low} low</span>` : "",
+  ].filter(Boolean).join("");
+
+  const topFindings = (d.top_critical_high || []);
+  let findingsHtml = "";
+  if (topFindings.length === 0 && d.total_findings === 0) {
+    findingsHtml = `<div class="fsd-no-findings">✓ No security issues detected</div>`;
+  } else if (topFindings.length === 0 && d.total_findings > 0) {
+    findingsHtml = `
+      <div class="fsd-sev-row">${sevHtml || `<span class="fsd-sev sev-low">${d.total_findings} findings</span>`}</div>
+      <div style="font-size:0.8rem;color:var(--muted)">No critical or high-severity issues found.</div>
+    `;
+  } else {
+    const topRows = topFindings.map((f) => `
+      <div class="fsd-finding">
+        <span class="fsd-finding-badge fb-${escapeHtml(f.severity)}">${escapeHtml(f.severity)}</span>
+        <span class="fsd-finding-title">${escapeHtml(f.title)}</span>
+      </div>
+    `).join("");
+    const remaining = d.total_findings - topFindings.length;
+    const moreHint = remaining > 0
+      ? `<div style="font-size:0.74rem;color:var(--muted);margin-top:0.3rem">+${remaining} more finding${remaining !== 1 ? "s" : ""}</div>`
+      : "";
+    findingsHtml = `
+      <div class="fsd-sev-row">${sevHtml}</div>
+      <div class="fsd-top-findings">${topRows}${moreHint}</div>
+    `;
+  }
+
+  const frameworks = d.frameworks || [];
+  let surfaceChipsHtml = "";
+  if (d.endpoints_discovered > 0) {
+    surfaceChipsHtml += `<span class="fsd-chip">${d.endpoints_discovered} endpoint${d.endpoints_discovered !== 1 ? "s" : ""}</span>`;
+  }
+  if (d.pages_crawled > 0) {
+    surfaceChipsHtml += `<span class="fsd-chip">${d.pages_crawled} page${d.pages_crawled !== 1 ? "s" : ""} crawled</span>`;
+  }
+  if (d.js_api_routes > 0) {
+    surfaceChipsHtml += `<span class="fsd-chip">${d.js_api_routes} API route${d.js_api_routes !== 1 ? "s" : ""}</span>`;
+  }
+  if (d.js_forms > 0) {
+    surfaceChipsHtml += `<span class="fsd-chip">${d.js_forms} form${d.js_forms !== 1 ? "s" : ""}</span>`;
+  }
+  if (d.external_scripts > 0) {
+    surfaceChipsHtml += `<span class="fsd-chip">${d.external_scripts} external script${d.external_scripts !== 1 ? "s" : ""}</span>`;
+  }
+
+  const frameworkChips = frameworks.length > 0
+    ? frameworks.map((f) => `<span class="fsd-chip chip-framework">${escapeHtml(f)}</span>`).join("")
+    : `<span style="font-size:0.78rem;color:var(--muted)">No frameworks identified</span>`;
+
+  const hasSurface = surfaceChipsHtml.length > 0;
+
+  const coverageNote = d.coverage_percent > 0
+    ? `<span class="fsd-coverage-line">Coverage: ${d.coverage_percent}% of discovered pages</span>`
+    : "";
+
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="fsd-card">
+      <div class="fsd-header">
+        <div class="fsd-headline">
+          <div class="fsd-eyebrow">First scan complete</div>
+          <h2>What we discovered about your system</h2>
+          <div class="fsd-asset-line">${escapeHtml(d.asset_name)} · ${escapeHtml(d.scanner)} · ${formatDate(d.completed_at)}</div>
+        </div>
+        <button type="button" class="fsd-dismiss" id="fsd-dismiss-btn">Dismiss</button>
+      </div>
+
+      <div class="fsd-body">
+        <div class="fsd-panel">
+          <div class="fsd-panel-title">Attack surface</div>
+          ${hasSurface ? `
+            <div class="fsd-stat-row">
+              <span class="fsd-stat-num">${d.endpoints_discovered || d.pages_crawled || "—"}</span>
+              <span class="fsd-stat-label">endpoints mapped</span>
+            </div>
+            <div class="fsd-surface-chips">${surfaceChipsHtml}</div>
+          ` : `<div style="font-size:0.82rem;color:var(--muted)">No endpoint data available for this scan type.</div>`}
+          <div class="fsd-panel-title" style="margin-top:0.75rem">Detected technologies</div>
+          <div class="fsd-surface-chips">${frameworkChips}</div>
+        </div>
+
+        <div class="fsd-panel">
+          <div class="fsd-panel-title">Security findings · ${d.total_findings} total</div>
+          ${findingsHtml}
+        </div>
+      </div>
+
+      <div class="fsd-footer">
+        <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap">
+          <span class="fsd-next-label">Next steps</span>
+          ${coverageNote}
+        </div>
+        <div class="fsd-actions">
+          ${d.total_findings > 0 ? `<button type="button" id="fsd-fix-btn" class="secondary">Fix highest risk issues</button>` : ""}
+          <button type="button" id="fsd-report-btn">Review your report</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  el.querySelector("#fsd-dismiss-btn")?.addEventListener("click", () => {
+    localStorage.setItem("sw_fsd_dismissed", "1");
+    el.style.display = "none";
+  });
+
+  el.querySelector("#fsd-report-btn")?.addEventListener("click", () => {
+    loadScanDetail(d.scan_id);
+    navigateTo("section-report");
+  });
+
+  el.querySelector("#fsd-fix-btn")?.addEventListener("click", () => {
+    navigateTo("section-findings");
+  });
+}
+
 function renderSecuritySummaryStatement() {
   const el = document.getElementById("security-summary-statement");
   if (!el) return;
@@ -1144,6 +1300,7 @@ function renderDashboard(summary) {
     card.classList.add("metric-clickable");
   });
   renderSecuritySummaryStatement();
+  renderFirstScanDiscovery();
   renderOnboardingStrip();
   renderFirstRunPath();
   renderWorkspaceSummary();

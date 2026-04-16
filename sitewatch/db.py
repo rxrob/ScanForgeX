@@ -2340,6 +2340,140 @@ class Database:
             "open_ports": open_ports,
         }
 
+    def get_first_scan_discovery(self) -> dict[str, Any]:
+        """
+        Returns discovery data from the first completed scan for onboarding impact.
+        Pulls real endpoint inventory, frameworks, and findings — no placeholders.
+        """
+        with self._connect() as conn:
+            scan_row = conn.execute(
+                """
+                SELECT s.id, s.asset_id, s.scanner, s.mode, s.completed_at,
+                       a.name AS asset_name, a.root_hostname AS asset_hostname
+                FROM scans s
+                JOIN assets a ON a.id = s.asset_id
+                WHERE s.status = 'completed'
+                ORDER BY s.completed_at ASC
+                LIMIT 1
+                """
+            ).fetchone()
+
+            if not scan_row:
+                return {"has_first_scan": False}
+
+            scan_id = scan_row["id"]
+            asset_name = scan_row["asset_name"] or scan_row["asset_hostname"] or "Unknown"
+            scanner = scan_row["scanner"] or ""
+            completed_at = scan_row["completed_at"] or ""
+
+            sev_rows = conn.execute(
+                """
+                SELECT severity, COUNT(*) AS cnt
+                FROM findings
+                WHERE scan_id = ? AND severity IN ('critical','high','medium','low','info')
+                GROUP BY severity
+                """,
+                (scan_id,),
+            ).fetchall()
+            sev_counts: dict[str, int] = {r["severity"]: r["cnt"] for r in sev_rows}
+            total_findings = sum(sev_counts.values())
+
+            top_findings = conn.execute(
+                """
+                SELECT title, severity, rule_id, description
+                FROM findings
+                WHERE scan_id = ? AND severity IN ('critical','high')
+                ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 END,
+                         id ASC
+                LIMIT 4
+                """,
+                (scan_id,),
+            ).fetchall()
+
+            inv_art = conn.execute(
+                """
+                SELECT metadata_json
+                FROM scan_artifacts
+                WHERE scan_id = ? AND artifact_type = 'endpoint-inventory'
+                LIMIT 1
+                """,
+                (scan_id,),
+            ).fetchone()
+
+            cov_art = conn.execute(
+                """
+                SELECT metadata_json
+                FROM scan_artifacts
+                WHERE scan_id = ? AND artifact_type = 'coverage'
+                LIMIT 1
+                """,
+                (scan_id,),
+            ).fetchone()
+
+            total_completed = conn.execute(
+                "SELECT COUNT(*) AS n FROM scans WHERE status = 'completed'"
+            ).fetchone()["n"]
+
+        inv: dict[str, Any] = {}
+        if inv_art:
+            try:
+                inv = json.loads(inv_art["metadata_json"] or "{}")
+            except Exception:
+                pass
+
+        cov: dict[str, Any] = {}
+        if cov_art:
+            try:
+                cov = json.loads(cov_art["metadata_json"] or "{}")
+            except Exception:
+                pass
+
+        frameworks = inv.get("js_frameworks_detected") or []
+        js_api_routes = inv.get("js_api_route_count") or 0
+        js_forms = inv.get("js_form_count") or 0
+        js_scripts = inv.get("js_script_count") or 0
+        static_endpoints = inv.get("static_endpoint_count") or 0
+        js_api_route_count = inv.get("js_api_route_count") or 0
+
+        pages_visited = cov.get("pages_visited") or 0
+        pages_discovered = cov.get("pages_discovered") or 0
+        coverage_pct = cov.get("coverage_percent") or (100 if pages_visited > 0 else 0)
+        cov_endpoints = cov.get("endpoints") or []
+        total_endpoints = max(static_endpoints, len(cov_endpoints), pages_visited)
+
+        return {
+            "has_first_scan": True,
+            "total_completed_scans": total_completed,
+            "scan_id": scan_id,
+            "asset_name": asset_name,
+            "scanner": scanner,
+            "completed_at": completed_at,
+            "total_findings": total_findings,
+            "severity_counts": {
+                "critical": sev_counts.get("critical", 0),
+                "high": sev_counts.get("high", 0),
+                "medium": sev_counts.get("medium", 0),
+                "low": sev_counts.get("low", 0),
+                "info": sev_counts.get("info", 0),
+            },
+            "top_critical_high": [
+                {
+                    "title": r["title"],
+                    "severity": r["severity"],
+                    "rule_id": r["rule_id"] or "",
+                }
+                for r in top_findings
+            ],
+            "endpoints_discovered": total_endpoints,
+            "pages_crawled": pages_visited,
+            "pages_discovered": pages_discovered,
+            "coverage_percent": coverage_pct,
+            "frameworks": frameworks,
+            "js_api_routes": js_api_route_count,
+            "js_forms": js_forms,
+            "external_scripts": js_scripts,
+        }
+
     @staticmethod
     def _service_category(rule_id: str) -> str:
         rule = (rule_id or "").lower()

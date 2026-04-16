@@ -7296,6 +7296,7 @@ async function rehydrateOnboardingContext() {
 function hideOnboardingOverlay() {
   const root = document.getElementById("onboarding-root");
   if (root) { root.hidden = true; root.innerHTML = ""; }
+  document.body.style.overflow = "";
 }
 
 function mountOnboarding(startStep) {
@@ -7303,6 +7304,8 @@ function mountOnboarding(startStep) {
   if (!root) return;
   _onboardingState = _onboardingState || { asset: null, scan: null, findings: [], pollTimer: null };
   root.hidden = false;
+  document.body.style.overflow = "hidden";
+  try { window.scrollTo({ top: 0, behavior: "instant" }); } catch (_) { window.scrollTo(0, 0); }
   root.innerHTML = `
     <div class="onb-backdrop">
       <div class="onb-card" role="dialog" aria-modal="true" aria-labelledby="onb-title">
@@ -8022,7 +8025,11 @@ function openConnectSiteWizard(opts) {
     </div>
   `;
   document.body.appendChild(overlay);
-  const close = () => overlay.remove();
+  // Snap the wizard to the top of the viewport — on mobile, users shouldn't
+  // have to scroll past the navigation to reach it.
+  try { overlay.scrollTop = 0; window.scrollTo({ top: 0, behavior: "instant" }); } catch (_) { window.scrollTo(0, 0); }
+  document.body.style.overflow = "hidden";
+  const close = () => { overlay.remove(); document.body.style.overflow = ""; };
   overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
   document.getElementById("connect-wizard-close").addEventListener("click", close);
   document.addEventListener("keydown", function escHandler(ev) {

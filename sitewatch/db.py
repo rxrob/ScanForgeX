@@ -547,6 +547,25 @@ class Database:
                 "UPDATE scans SET scan_reason = 'Requested from the SiteWatch interface.' WHERE scan_reason = ''"
             )
             self._migrate_auth_profiles(connection)
+            # Onboarding state — legacy users are auto-marked complete so
+            # they don't get punted into the wizard on next login.
+            users_pre_existed = bool(
+                connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+                ).fetchone()
+            )
+            had_users_before = users_pre_existed and bool(
+                connection.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+            )
+            self._ensure_column(connection, "users", "onboarding_step", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(connection, "users", "onboarding_complete", "INTEGER NOT NULL DEFAULT 0")
+            if had_users_before:
+                # All rows that existed before this migration ran get marked
+                # complete (they're either admins or pre-onboarding accounts).
+                connection.execute(
+                    "UPDATE users SET onboarding_complete = 1 "
+                    "WHERE onboarding_complete = 0 AND onboarding_step = 0"
+                )
             # Share-link scope expansion: legacy rows are scan-scoped.
             self._ensure_column(connection, "report_shares", "scope_type", "TEXT NOT NULL DEFAULT 'scan'")
             self._ensure_column(connection, "report_shares", "scope_id", "INTEGER NOT NULL DEFAULT 0")
@@ -3912,6 +3931,17 @@ class Database:
                 "role": row["role"],
             }
 
+    def get_user_by_id(self, user_id: int | str | None) -> dict[str, Any] | None:
+        if user_id in (None, ""):
+            return None
+        try:
+            uid = int(user_id)
+        except (TypeError, ValueError):
+            return None
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+            return self._safe_user(row) if row else None
+
     def delete_session(self, token: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM sessions WHERE id = ?", (token,))
@@ -4031,7 +4061,49 @@ class Database:
     def _safe_user(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
         d.pop("password_hash", None)
+        # Coerce onboarding flags to friendlier types for the API.
+        if "onboarding_complete" in d:
+            d["onboarding_complete"] = bool(d.get("onboarding_complete") or 0)
+        if "onboarding_step" in d:
+            try:
+                d["onboarding_step"] = int(d.get("onboarding_step") or 0)
+            except (TypeError, ValueError):
+                d["onboarding_step"] = 0
         return d
+
+    def set_user_onboarding_step(self, user_id: int, step: int) -> dict[str, Any] | None:
+        """Set the user's onboarding step. Monotonically increasing only — a
+        request to advance to a lower step is silently ignored."""
+        try:
+            step = max(0, min(6, int(step)))
+        except (TypeError, ValueError):
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT onboarding_step, onboarding_complete FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if not row:
+                return None
+            current = int(row["onboarding_step"] or 0)
+            if step > current:
+                conn.execute(
+                    "UPDATE users SET onboarding_step = ?, updated_at = ? WHERE id = ?",
+                    (step, utc_now(), user_id),
+                )
+                conn.commit()
+            updated = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._safe_user(updated) if updated else None
+
+    def complete_user_onboarding(self, user_id: int) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET onboarding_complete = 1, onboarding_step = 6, updated_at = ? WHERE id = ?",
+                (utc_now(), user_id),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._safe_user(row) if row else None
 
     def log_audit(
         self,

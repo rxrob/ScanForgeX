@@ -7227,7 +7227,332 @@ async function doLogout() {
     await api("/api/auth/logout", { method: "POST" });
   } catch (e) {}
   state.currentUser = null;
+  // Clear any onboarding timers + state so the next user doesn't inherit them.
+  if (_onboardingState && _onboardingState.pollTimer) {
+    clearInterval(_onboardingState.pollTimer);
+  }
+  _onboardingState = null;
+  hideOnboardingOverlay();
   showAuthScreen();
+}
+
+// =====================================================================
+// Forced 6-step onboarding overlay (gates dashboard for first-time users)
+// =====================================================================
+const ONBOARDING_TOTAL = 6;
+let _onboardingState = null;
+
+async function routeAfterAuth() {
+  // Decide whether to show the dashboard or the onboarding overlay.
+  if (!state.currentUser) { showAuthScreen(); return; }
+  if (state.currentUser.onboarding_complete) {
+    hideOnboardingOverlay();
+    showApp();
+    bootApp();
+    startPolling();
+    return;
+  }
+  // First-time user — gate the dashboard behind the onboarding overlay.
+  document.getElementById("auth-screen").style.display = "none";
+  document.getElementById("workspace-nav").style.display = "none";
+  const shell = document.querySelector(".shell"); if (shell) shell.style.display = "none";
+  const startStep = Number(state.currentUser.onboarding_step || 0);
+  // If the user is mid-flow (>= step 2) and we have no in-memory context
+  // (page refresh), rehydrate from the existing assets/scans endpoints so
+  // the user isn't stuck on "We lost track of your asset".
+  if (startStep >= 2) {
+    try { await rehydrateOnboardingContext(); } catch (_) {}
+  }
+  mountOnboarding(startStep);
+}
+
+async function rehydrateOnboardingContext() {
+  _onboardingState = _onboardingState || { asset: null, scan: null, findings: [], pollTimer: null };
+  if (_onboardingState.asset && _onboardingState.scan) return;
+  try {
+    const assets = await api("/api/assets");
+    const list = Array.isArray(assets) ? assets : (assets.assets || assets.items || []);
+    if (list.length && !_onboardingState.asset) {
+      // Pick the most recently created asset as the onboarding subject.
+      _onboardingState.asset = list.slice().sort((a, b) =>
+        String(b.created_at || "").localeCompare(String(a.created_at || ""))
+      )[0];
+    }
+  } catch (_) {}
+  try {
+    const scans = await api("/api/scans");
+    const list = Array.isArray(scans) ? scans : (scans.scans || scans.items || []);
+    if (list.length && !_onboardingState.scan) {
+      const ourAsset = _onboardingState.asset?.id;
+      const match = ourAsset ? list.find((s) => Number(s.asset_id) === Number(ourAsset)) : list[0];
+      if (match) {
+        _onboardingState.scan = match;
+        _onboardingState.findings = Array.isArray(match.findings) ? match.findings : [];
+      }
+    }
+  } catch (_) {}
+}
+
+function hideOnboardingOverlay() {
+  const root = document.getElementById("onboarding-root");
+  if (root) { root.hidden = true; root.innerHTML = ""; }
+}
+
+function mountOnboarding(startStep) {
+  const root = document.getElementById("onboarding-root");
+  if (!root) return;
+  _onboardingState = _onboardingState || { asset: null, scan: null, findings: [], pollTimer: null };
+  root.hidden = false;
+  root.innerHTML = `
+    <div class="onb-backdrop">
+      <div class="onb-card" role="dialog" aria-modal="true" aria-labelledby="onb-title">
+        <header class="onb-head">
+          <div class="onb-progress">
+            <div class="onb-progress-bar"><div class="onb-progress-fill" id="onb-progress-fill"></div></div>
+            <div class="onb-progress-text" id="onb-progress-text">Step 1 of ${ONBOARDING_TOTAL}</div>
+          </div>
+          <a href="#" class="onb-skip" id="onb-skip">Skip onboarding</a>
+        </header>
+        <div class="onb-body" id="onb-body"></div>
+      </div>
+    </div>
+  `;
+  document.getElementById("onb-skip").addEventListener("click", async (e) => {
+    e.preventDefault();
+    if (!confirm("Skip the guided tour? You can always come back later from settings.")) return;
+    try {
+      await api("/api/onboarding/skip", { method: "POST" });
+      if (state.currentUser) state.currentUser.onboarding_complete = true;
+    } catch (_) {}
+    hideOnboardingOverlay();
+    showApp(); bootApp(); startPolling();
+  });
+  renderOnboardingStep(Math.max(0, Math.min(ONBOARDING_TOTAL, startStep || 0)));
+}
+
+function renderOnboardingStep(step) {
+  const body = document.getElementById("onb-body");
+  const fill = document.getElementById("onb-progress-fill");
+  const text = document.getElementById("onb-progress-text");
+  if (!body) return;
+  const human = Math.min(step + 1, ONBOARDING_TOTAL);
+  if (fill) fill.style.width = `${Math.round((human / ONBOARDING_TOTAL) * 100)}%`;
+  if (text) text.textContent = `Step ${human} of ${ONBOARDING_TOTAL}`;
+
+  switch (step) {
+    case 0: return renderOnbWelcome(body);
+    case 1: return renderOnbConnect(body);
+    case 2: return renderOnbScan(body);
+    case 3: return renderOnbFindings(body);
+    case 4: return renderOnbRemediation(body);
+    case 5: return renderOnbShare(body);
+    case 6:
+    default: return renderOnbDone(body);
+  }
+}
+
+async function advanceOnboarding(step) {
+  try {
+    const res = await api("/api/onboarding/advance", {
+      method: "POST",
+      body: JSON.stringify({ step }),
+    });
+    if (state.currentUser) {
+      state.currentUser.onboarding_step = res.step;
+      state.currentUser.onboarding_complete = !!res.complete;
+    }
+  } catch (_) {}
+  renderOnboardingStep(step);
+}
+
+function renderOnbWelcome(body) {
+  body.innerHTML = `
+    <div class="onb-step onb-welcome">
+      <h2 id="onb-title">Welcome to SiteWatch</h2>
+      <p class="onb-lead">Let's get you set up in under 5 minutes. We'll connect your first site, run a quick scan, and show you how to share results.</p>
+      <ul class="onb-checklist">
+        <li>Connect a site you own</li>
+        <li>Run a passive security scan</li>
+        <li>Review findings and AI guidance</li>
+        <li>Share or export the report</li>
+      </ul>
+      <div class="onb-actions"><button type="button" class="primary-cta" id="onb-welcome-next">Get started →</button></div>
+    </div>`;
+  document.getElementById("onb-welcome-next").addEventListener("click", () => advanceOnboarding(1));
+}
+
+function renderOnbConnect(body) {
+  body.innerHTML = `
+    <div class="onb-step">
+      <h2 id="onb-title">Step 1 — Connect a site</h2>
+      <p class="onb-lead">Add a site you own and are authorized to test. We'll walk you through ownership verification.</p>
+      <div class="onb-actions">
+        <button type="button" class="primary-cta" id="onb-connect-open">Open the connect wizard →</button>
+      </div>
+      <p class="onb-hint">The wizard will pop up here. When you finish, we'll continue automatically.</p>
+    </div>`;
+  document.getElementById("onb-connect-open").addEventListener("click", () => {
+    openConnectSiteWizard({
+      onComplete: async (asset, info) => {
+        if (asset) _onboardingState.asset = asset;
+        // Only graduate to step 2 once the asset is verified — otherwise
+        // the passive scan launcher has nothing trustworthy to hit.
+        if (info && info.verified) {
+          await advanceOnboarding(2);
+        } else {
+          const hint = document.querySelector("#onb-body .onb-hint");
+          if (hint) hint.textContent = "Asset saved but not yet verified — finish ownership verification, then reopen the wizard to continue.";
+        }
+      },
+    });
+  });
+}
+
+function renderOnbScan(body) {
+  const asset = _onboardingState.asset;
+  body.innerHTML = `
+    <div class="onb-step">
+      <h2 id="onb-title">Step 2 — Run your first scan</h2>
+      <p class="onb-lead">We'll launch a safe passive scan against <strong>${escapeHtml(asset?.name || asset?.root_hostname || "your site")}</strong>. Passive scans only inspect responses — no probing.</p>
+      <div id="onb-scan-status" class="onb-scan-status">Ready when you are.</div>
+      <div class="onb-actions">
+        <button type="button" class="primary-cta" id="onb-scan-launch">Launch passive scan</button>
+      </div>
+    </div>`;
+  const btn = document.getElementById("onb-scan-launch");
+  const status = document.getElementById("onb-scan-status");
+  btn.addEventListener("click", async () => {
+    if (!asset?.id) { status.textContent = "We lost track of your asset. Please go back and reconnect."; return; }
+    btn.disabled = true; status.textContent = "Queueing scan…";
+    try {
+      const scan = await api("/api/scans", {
+        method: "POST",
+        body: JSON.stringify({
+          asset_id: Number(asset.id),
+          scanner: "builtin-passive",
+          mode: "quick",
+          scan_reason: "First scan from onboarding wizard.",
+        }),
+      });
+      _onboardingState.scan = scan;
+      status.textContent = `Scan #${scan.id} queued — waiting for results…`;
+      pollOnbScan(scan.id, status);
+    } catch (err) {
+      status.textContent = `Couldn't start the scan: ${err.message}`;
+      btn.disabled = false;
+    }
+  });
+}
+
+function pollOnbScan(scanId, statusEl) {
+  if (_onboardingState.pollTimer) clearInterval(_onboardingState.pollTimer);
+  let ticks = 0;
+  _onboardingState.pollTimer = setInterval(async () => {
+    ticks += 1;
+    try {
+      const detail = await api(`/api/scans/${scanId}`);
+      const s = (detail.status || "").toLowerCase();
+      if (statusEl) statusEl.textContent = `Scan #${scanId} — ${s || "running"}…`;
+      if (["completed", "failed", "errored", "cancelled"].includes(s)) {
+        clearInterval(_onboardingState.pollTimer);
+        _onboardingState.pollTimer = null;
+        _onboardingState.scan = detail;
+        _onboardingState.findings = Array.isArray(detail.findings) ? detail.findings : [];
+        await advanceOnboarding(3);
+      }
+    } catch (_) {}
+    if (ticks > 60) { // ~2 min hard cap
+      clearInterval(_onboardingState.pollTimer);
+      _onboardingState.pollTimer = null;
+      if (statusEl) statusEl.innerHTML = `Scan is taking longer than expected. <a href="#" id="onb-scan-skip">Continue anyway →</a>`;
+      document.getElementById("onb-scan-skip")?.addEventListener("click", (e) => { e.preventDefault(); advanceOnboarding(3); });
+    }
+  }, 2000);
+}
+
+function renderOnbFindings(body) {
+  const scan = _onboardingState.scan || {};
+  const findings = (_onboardingState.findings || []).slice().sort((a, b) => {
+    const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+    return (order[(a.severity || "").toLowerCase()] ?? 9) - (order[(b.severity || "").toLowerCase()] ?? 9);
+  });
+  const top = findings.slice(0, 3);
+  const rows = top.length
+    ? top.map((f) => `
+        <li class="onb-finding sev-${escapeHtml((f.severity || "info").toLowerCase())}">
+          <span class="onb-sev">${escapeHtml((f.severity || "info").toUpperCase())}</span>
+          <span class="onb-finding-title">${escapeHtml(f.title || f.rule_id || "Untitled finding")}</span>
+        </li>`).join("")
+    : `<li class="onb-finding sev-info"><span class="onb-sev">CLEAN</span><span class="onb-finding-title">No findings — great baseline!</span></li>`;
+  body.innerHTML = `
+    <div class="onb-step">
+      <h2 id="onb-title">Step 3 — Review the findings</h2>
+      <p class="onb-lead">Scan #${scan.id || ""} returned <strong>${findings.length}</strong> finding${findings.length === 1 ? "" : "s"}. Here are the top ${Math.min(top.length, 3) || 0}:</p>
+      <ul class="onb-findings-list">${rows}</ul>
+      <div class="onb-actions">
+        <button type="button" class="primary-cta" id="onb-findings-next">Continue →</button>
+      </div>
+    </div>`;
+  document.getElementById("onb-findings-next").addEventListener("click", () => advanceOnboarding(4));
+}
+
+function renderOnbRemediation(body) {
+  const scan = _onboardingState.scan || {};
+  const pdfHref = scan.id ? `/api/scans/${scan.id}/report.pdf` : "#";
+  body.innerHTML = `
+    <div class="onb-step">
+      <h2 id="onb-title">Step 4 — AI remediation & PDF report</h2>
+      <p class="onb-lead">Every finding can be expanded with AI-suggested remediation steps tailored to your stack. You'll find the "Generate AI suggestion" button on each finding's detail panel.</p>
+      <div class="onb-callout">
+        <div class="onb-callout-title">Download a polished PDF report</div>
+        <p>Branded, client-ready, and includes severity counts plus full evidence.</p>
+        <a class="primary-cta" href="${pdfHref}" target="_blank" rel="noreferrer" ${scan.id ? "" : "aria-disabled=\"true\""}>Download PDF report ↓</a>
+      </div>
+      <div class="onb-actions">
+        <button type="button" class="primary-cta" id="onb-rem-next">Continue →</button>
+      </div>
+    </div>`;
+  document.getElementById("onb-rem-next").addEventListener("click", () => advanceOnboarding(5));
+}
+
+function renderOnbShare(body) {
+  const scan = _onboardingState.scan || {};
+  body.innerHTML = `
+    <div class="onb-step">
+      <h2 id="onb-title">Step 5 — Share securely</h2>
+      <p class="onb-lead">Generate a scope-limited share link for clients or stakeholders — no login required, expiring on your terms.</p>
+      <div class="onb-actions">
+        ${scan.id ? `<button type="button" class="primary-cta" id="onb-share-open">Open share dialog</button>` : ""}
+        <button type="button" class="link-button" id="onb-share-skip">${scan.id ? "Skip for now" : "Continue →"}</button>
+      </div>
+    </div>`;
+  document.getElementById("onb-share-skip").addEventListener("click", () => advanceOnboarding(6));
+  if (scan.id) {
+    document.getElementById("onb-share-open").addEventListener("click", async () => {
+      try { await openShareModal(scan.id); } catch (_) {}
+      // Allow user to advance after they close the modal — don't block.
+      const btn = document.getElementById("onb-share-skip");
+      if (btn) btn.textContent = "I'm done — continue →";
+    });
+  }
+}
+
+function renderOnbDone(body) {
+  body.innerHTML = `
+    <div class="onb-step onb-done">
+      <div class="onb-done-icon">✓</div>
+      <h2 id="onb-title">You're all set!</h2>
+      <p class="onb-lead">SiteWatch is ready to go. Your dashboard is waiting with your first scan, asset, and findings.</p>
+      <div class="onb-actions"><button type="button" class="primary-cta" id="onb-done-finish">Open my dashboard →</button></div>
+    </div>`;
+  document.getElementById("onb-done-finish").addEventListener("click", async () => {
+    try {
+      await api("/api/onboarding/skip", { method: "POST" });
+    } catch (_) {}
+    if (state.currentUser) state.currentUser.onboarding_complete = true;
+    hideOnboardingOverlay();
+    showApp(); bootApp(); startPolling();
+  });
 }
 
 function setupAuthForms() {
@@ -7263,9 +7588,7 @@ function setupAuthForms() {
     const password = document.getElementById("auth-password").value;
     try {
       await doLogin(email, password);
-      showApp();
-      bootApp();
-      startPolling();
+      await routeAfterAuth();
     } catch (err) {
       authError.textContent = err.message;
       authError.style.display = "";
@@ -7280,9 +7603,7 @@ function setupAuthForms() {
     const password = document.getElementById("reg-password").value;
     try {
       await doRegister(name, email, password);
-      showApp();
-      bootApp();
-      startPolling();
+      await routeAfterAuth();
     } catch (err) {
       authError.textContent = err.message;
       authError.style.display = "";
@@ -7669,7 +7990,9 @@ function initClientBrandingControls() {
 // =====================================================================
 // Connect-a-site wizard (guided multi-step asset onboarding)
 // =====================================================================
-function openConnectSiteWizard() {
+function openConnectSiteWizard(opts) {
+  opts = opts || {};
+  const onComplete = typeof opts.onComplete === "function" ? opts.onComplete : null;
   const existing = document.getElementById("connect-wizard-overlay");
   if (existing) existing.remove();
 
@@ -8008,11 +8331,13 @@ function openConnectSiteWizard() {
     `;
     document.getElementById("connect-step4-close").addEventListener("click", async () => {
       close();
+      if (onComplete) { try { await onComplete(wiz.asset, { verified }); } catch (_) {} return; }
       try { await loadData(); } catch (_) {}
     });
     if (verified) {
       document.getElementById("connect-step4-scan").addEventListener("click", async () => {
         close();
+        if (onComplete) { try { await onComplete(wiz.asset, { verified, scanRequested: true }); } catch (_) {} return; }
         try {
           await loadData();
           state.selectedAssetId = assetId;
@@ -8062,9 +8387,7 @@ function openConnectSiteWizard() {
 (async () => {
   const authed = await checkAuth();
   if (authed) {
-    showApp();
-    bootApp();
-    startPolling();
+    await routeAfterAuth();
   } else {
     showAuthScreen();
   }

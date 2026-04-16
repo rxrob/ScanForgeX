@@ -6841,3 +6841,50 @@ a.badge-ticket:hover {
   .connect-wizard-row { grid-template-columns: 1fr; }
   .connect-wizard-card { padding: 1.2rem 1rem; max-height: 96vh; }
 }
+
+/* ========== Forced onboarding overlay ========== */
+.onb-backdrop{position:fixed;inset:0;background:rgba(8,12,24,.78);backdrop-filter:blur(4px);z-index:9999;display:flex;align-items:center;justify-content:center;padding:24px;overflow-y:auto}
+.onb-card{background:var(--surface,#fff);color:var(--text,#0f172a);border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,.4);width:min(680px,100%);max-height:calc(100vh - 48px);display:flex;flex-direction:column;overflow:hidden}
+.onb-head{display:flex;align-items:center;gap:16px;padding:20px 28px;border-bottom:1px solid rgba(0,0,0,.08)}
+.onb-progress{flex:1;display:flex;flex-direction:column;gap:6px}
+.onb-progress-bar{height:6px;border-radius:999px;background:rgba(99,102,241,.15);overflow:hidden}
+.onb-progress-fill{height:100%;background:linear-gradient(90deg,#6366f1,#8b5cf6);border-radius:999px;transition:width .35s ease}
+.onb-progress-text{font-size:12px;font-weight:600;color:var(--muted,#64748b);letter-spacing:.04em;text-transform:uppercase}
+.onb-skip{font-size:13px;color:var(--muted,#64748b);text-decoration:none;white-space:nowrap}
+.onb-skip:hover{color:var(--text,#0f172a);text-decoration:underline}
+.onb-body{padding:28px;overflow-y:auto}
+.onb-step h2{margin:0 0 8px;font-size:22px;line-height:1.25}
+.onb-lead{margin:0 0 18px;color:var(--muted,#475569);line-height:1.55}
+.onb-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:20px}
+.onb-actions .primary-cta{padding:10px 18px;border-radius:10px;border:0;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;font-weight:600;cursor:pointer;font-size:14px}
+.onb-actions .primary-cta:hover{filter:brightness(1.08)}
+.onb-actions .link-button{background:none;border:0;color:var(--muted,#64748b);cursor:pointer;font-size:13px;text-decoration:underline}
+.onb-checklist{margin:0 0 8px;padding-left:20px;color:var(--text,#0f172a)}
+.onb-checklist li{margin:6px 0}
+.onb-hint{margin-top:14px;font-size:12px;color:var(--muted,#64748b)}
+.onb-scan-status{padding:12px 14px;background:rgba(99,102,241,.08);border-radius:10px;font-size:14px;color:var(--text,#1e293b);margin-bottom:8px}
+.onb-findings-list{list-style:none;padding:0;margin:0 0 8px;display:flex;flex-direction:column;gap:8px}
+.onb-finding{display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:10px;background:rgba(15,23,42,.04)}
+.onb-sev{font-size:11px;font-weight:700;letter-spacing:.06em;padding:3px 8px;border-radius:999px;background:#94a3b8;color:#fff;min-width:64px;text-align:center}
+.onb-finding.sev-critical .onb-sev{background:#dc2626}
+.onb-finding.sev-high .onb-sev{background:#ea580c}
+.onb-finding.sev-medium .onb-sev{background:#d97706}
+.onb-finding.sev-low .onb-sev{background:#0891b2}
+.onb-finding.sev-info .onb-sev{background:#64748b}
+.onb-finding-title{font-size:14px;color:var(--text,#0f172a)}
+.onb-callout{margin:14px 0;padding:16px;border:1px solid rgba(99,102,241,.25);border-radius:12px;background:rgba(99,102,241,.06)}
+.onb-callout-title{font-weight:700;margin-bottom:6px}
+.onb-callout p{margin:0 0 12px;color:var(--muted,#475569);font-size:14px}
+.onb-callout .primary-cta{display:inline-block;text-decoration:none;padding:9px 16px;border-radius:9px;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;font-weight:600;font-size:13px}
+.onb-done{text-align:center}
+.onb-done-icon{display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;border-radius:999px;background:linear-gradient(135deg,#10b981,#059669);color:#fff;font-size:32px;margin-bottom:12px}
+.onb-done .onb-actions{justify-content:center}
+@media (max-width:640px){
+  .onb-backdrop{padding:0}
+  .onb-card{border-radius:0;max-height:100vh;height:100vh;width:100%}
+  .onb-head{padding:14px 16px}
+  .onb-body{padding:18px 16px}
+  .onb-step h2{font-size:19px}
+  .onb-actions{flex-direction:column;align-items:stretch}
+  .onb-actions .primary-cta{width:100%;text-align:center}
+}

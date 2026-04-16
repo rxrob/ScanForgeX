@@ -364,6 +364,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/auth/logout":
             self._auth_logout()
             return
+        if parsed.path == "/api/onboarding/advance":
+            self._onboarding_advance()
+            return
+        if parsed.path == "/api/onboarding/skip":
+            self._onboarding_skip()
+            return
         if parsed.path not in PUBLIC_PATHS:
             if not self._current_user:
                 self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
@@ -514,9 +520,30 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed_url.path == "/api/auth/me":
             user = self._current_user
             if user:
-                self._json_response({"authenticated": True, "user": user})
+                # Augment with onboarding state so the SPA can decide whether
+                # to show the dashboard or punt to the onboarding flow.
+                full = self.server.state.database.get_user_by_id(user.get("user_id")) if user.get("user_id") else None
+                payload = dict(user)
+                if full:
+                    payload["onboarding_step"] = full.get("onboarding_step", 0)
+                    payload["onboarding_complete"] = full.get("onboarding_complete", False)
+                self._json_response({"authenticated": True, "user": payload})
             else:
                 self._json_response({"authenticated": False, "user": None})
+            return
+
+        if parsed_url.path == "/api/onboarding/state":
+            user = self._current_user
+            if not user:
+                self._json_error("unauthorized", "Authentication required",
+                                 category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
+                return
+            full = self.server.state.database.get_user_by_id(user.get("user_id"))
+            self._json_response({
+                "ok": True,
+                "step": int((full or {}).get("onboarding_step") or 0),
+                "complete": bool((full or {}).get("onboarding_complete") or False),
+            })
             return
 
         if parsed_url.path == "/api/users":
@@ -3598,6 +3625,49 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={72*3600}",
             status=HTTPStatus.CREATED,
         )
+
+    # ---- Onboarding state endpoints ----
+
+    def _onboarding_advance(self) -> None:
+        user = self._current_user
+        if not user:
+            self._json_error("unauthorized", "Authentication required",
+                             category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
+            return
+        body = self._read_json_body() or {}
+        try:
+            step = int(body.get("step"))
+        except (TypeError, ValueError):
+            self._json_error("invalid_step", "step must be an integer 0..6",
+                             category="validation", phase="request")
+            return
+        updated = self.server.state.database.set_user_onboarding_step(user["user_id"], step)
+        if not updated:
+            self._json_error("invalid_step", "step must be an integer 0..6",
+                             category="validation", phase="request")
+            return
+        self._json_response({
+            "ok": True,
+            "step": int(updated.get("onboarding_step") or 0),
+            "complete": bool(updated.get("onboarding_complete") or False),
+        })
+
+    def _onboarding_skip(self) -> None:
+        user = self._current_user
+        if not user:
+            self._json_error("unauthorized", "Authentication required",
+                             category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
+            return
+        updated = self.server.state.database.complete_user_onboarding(user["user_id"])
+        self.server.state.database.log_audit(
+            "user.onboarding_skipped", "user", str(user["user_id"]),
+            actor_user_id=user["user_id"], actor_name=user.get("name", ""),
+        )
+        self._json_response({
+            "ok": True,
+            "step": int((updated or {}).get("onboarding_step") or 6),
+            "complete": True,
+        })
 
     def _auth_logout(self) -> None:
         cookie_header = self.headers.get("Cookie", "")

@@ -7666,6 +7666,399 @@ function initClientBrandingControls() {
   }
 }
 
+// =====================================================================
+// Connect-a-site wizard (guided multi-step asset onboarding)
+// =====================================================================
+function openConnectSiteWizard() {
+  const existing = document.getElementById("connect-wizard-overlay");
+  if (existing) existing.remove();
+
+  const wiz = {
+    step: 1,
+    asset: null,        // asset returned by POST /api/assets
+    detail: null,       // asset detail with verification instructions
+    verifyResult: null, // last /verify response
+  };
+
+  const overlay = document.createElement("div");
+  overlay.id = "connect-wizard-overlay";
+  overlay.className = "modal-overlay connect-wizard-overlay";
+  overlay.innerHTML = `
+    <div class="modal-card connect-wizard-card" role="dialog" aria-modal="true" aria-labelledby="connect-wizard-title">
+      <header class="connect-wizard-head">
+        <h2 id="connect-wizard-title">Connect your site</h2>
+        <button type="button" class="modal-close" id="connect-wizard-close" aria-label="Close">&times;</button>
+      </header>
+      <ol class="connect-wizard-steps" id="connect-wizard-steps">
+        <li data-step="1" class="active"><span>1</span> Site basics</li>
+        <li data-step="2"><span>2</span> Authorization</li>
+        <li data-step="3"><span>3</span> Prove ownership</li>
+        <li data-step="4"><span>4</span> Done</li>
+      </ol>
+      <div id="connect-wizard-body" class="connect-wizard-body"></div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  document.getElementById("connect-wizard-close").addEventListener("click", close);
+  document.addEventListener("keydown", function escHandler(ev) {
+    if (ev.key === "Escape" && document.body.contains(overlay)) {
+      close();
+      document.removeEventListener("keydown", escHandler);
+    }
+  });
+
+  function setActiveStep(n) {
+    wiz.step = n;
+    overlay.querySelectorAll("#connect-wizard-steps li").forEach((li) => {
+      const s = Number(li.dataset.step);
+      li.classList.toggle("active", s === n);
+      li.classList.toggle("done", s < n);
+    });
+    // Auto-focus the first interactive control on each step for keyboard users.
+    setTimeout(() => {
+      const body = document.getElementById("connect-wizard-body");
+      if (!body) return;
+      const target = body.querySelector("input:not([type=hidden]), button.primary-cta, [type=checkbox]");
+      if (target) target.focus();
+    }, 30);
+  }
+
+  function renderStep1(prefill = {}) {
+    setActiveStep(1);
+    const body = document.getElementById("connect-wizard-body");
+    body.innerHTML = `
+      <p class="connect-wizard-intro">Tell us where your site lives. Paste the full URL — we'll figure out the hostname for you.</p>
+      <form id="connect-step1-form" class="stack">
+        <label>
+          <span>Site URL</span>
+          <input type="url" name="site_url" placeholder="https://yourcompany.com" required
+                 value="${escapeHtml(prefill.site_url || "")}" autocomplete="off" />
+          <small class="muted">Example: <code>https://shop.acme.com</code></small>
+        </label>
+        <label>
+          <span>Friendly name</span>
+          <input type="text" name="name" placeholder="e.g. Marketing site" required
+                 value="${escapeHtml(prefill.name || "")}" />
+          <small class="muted">Just a label so you can recognize it in your dashboard.</small>
+        </label>
+        <div class="connect-wizard-row">
+          <label>
+            <span>Type</span>
+            <select name="asset_type">
+              <option value="website" selected>Website</option>
+              <option value="api">API</option>
+              <option value="admin">Admin</option>
+              <option value="marketing">Marketing</option>
+            </select>
+          </label>
+          <label>
+            <span>Environment</span>
+            <select name="environment">
+              <option value="production" selected>Production</option>
+              <option value="staging">Staging</option>
+              <option value="development">Development</option>
+              <option value="validation">Validation</option>
+            </select>
+          </label>
+        </div>
+        <div class="connect-wizard-error" id="connect-step1-error"></div>
+        <div class="connect-wizard-actions">
+          <span></span>
+          <button type="submit" class="primary-cta">Continue →</button>
+        </div>
+      </form>
+    `;
+    const form = document.getElementById("connect-step1-form");
+    const urlInput = form.querySelector('[name="site_url"]');
+    const nameInput = form.querySelector('[name="name"]');
+    // Auto-suggest a friendly name from the URL hostname when name is empty
+    urlInput.addEventListener("input", () => {
+      if (nameInput.value.trim()) return;
+      try {
+        const u = new URL(urlInput.value.trim());
+        const host = u.hostname.replace(/^www\./, "");
+        if (host) nameInput.placeholder = host;
+      } catch (_) { /* ignore */ }
+    });
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const errEl = document.getElementById("connect-step1-error");
+      errEl.textContent = "";
+      let parsedHost = "";
+      try {
+        const u = new URL(urlInput.value.trim());
+        if (!/^https?:$/.test(u.protocol)) throw new Error("URL must start with http:// or https://");
+        parsedHost = u.hostname;
+      } catch (e) {
+        errEl.textContent = "That doesn't look like a valid URL — include https:// at the start.";
+        return;
+      }
+      const name = nameInput.value.trim() || parsedHost.replace(/^www\./, "");
+      wiz.draft = {
+        name,
+        root_hostname: parsedHost,
+        site_url: urlInput.value.trim(),
+        asset_type: form.querySelector('[name="asset_type"]').value,
+        environment: form.querySelector('[name="environment"]').value,
+      };
+      renderStep2();
+    });
+  }
+
+  function renderStep2() {
+    setActiveStep(2);
+    const body = document.getElementById("connect-wizard-body");
+    const host = escapeHtml(wiz.draft?.root_hostname || "this site");
+    body.innerHTML = `
+      <p class="connect-wizard-intro">
+        SiteWatch only scans sites you're allowed to assess. Please confirm you own
+        <strong>${host}</strong> or have written permission from the owner before we continue.
+      </p>
+      <article class="connect-wizard-callout">
+        <h3>Why we ask</h3>
+        <p>Running security scans against systems you don't own can violate computer-misuse laws.
+           This confirmation is recorded with the asset's audit trail.</p>
+      </article>
+      <label class="connect-wizard-confirm">
+        <input type="checkbox" id="connect-step2-auth" />
+        <span>I own <strong>${host}</strong>, or I have explicit written authorization from its owner to assess it.</span>
+      </label>
+      <div class="connect-wizard-error" id="connect-step2-error"></div>
+      <div class="connect-wizard-actions">
+        <button type="button" class="link-button" id="connect-step2-back">← Back</button>
+        <button type="button" class="primary-cta" id="connect-step2-next" disabled>Create asset →</button>
+      </div>
+    `;
+    const cb = document.getElementById("connect-step2-auth");
+    const nextBtn = document.getElementById("connect-step2-next");
+    cb.addEventListener("change", () => { nextBtn.disabled = !cb.checked; });
+    document.getElementById("connect-step2-back").addEventListener("click", () => renderStep1(wiz.draft));
+    nextBtn.addEventListener("click", async () => {
+      nextBtn.disabled = true;
+      nextBtn.textContent = "Creating…";
+      const errEl = document.getElementById("connect-step2-error");
+      errEl.textContent = "";
+      try {
+        const res = await api("/api/assets", {
+          method: "POST",
+          body: JSON.stringify({
+            name: wiz.draft.name,
+            root_hostname: wiz.draft.root_hostname,
+            asset_type: wiz.draft.asset_type,
+            environment: wiz.draft.environment,
+            authorized: true,
+          }),
+        });
+        wiz.asset = res.asset || res;
+        // Fetch full detail so we can render verification instructions.
+        const detail = await api(`/api/assets/${wiz.asset.id}`);
+        wiz.detail = detail;
+        await renderStep3();
+      } catch (e) {
+        nextBtn.disabled = false;
+        nextBtn.textContent = "Create asset →";
+        if (e.structured?.code === "host_not_allowlisted") {
+          errEl.innerHTML = `<strong>${escapeHtml(wiz.draft.root_hostname)}</strong> isn't in the platform allowlist yet. ` +
+            `Ask an admin to add it to <code>config.json</code>, then try again.`;
+        } else {
+          errEl.textContent = e.message || "Could not create the asset.";
+        }
+      }
+    });
+  }
+
+  async function renderStep3() {
+    setActiveStep(3);
+    const body = document.getElementById("connect-wizard-body");
+    const v = wiz.detail?.verification || {};
+    const methods = v.instructions?.methods || {};
+    const dnsName = methods.dns_txt?.record_name || "";
+    const dnsValue = methods.dns_txt?.record_value || "";
+    const fileUrl = methods.file?.url || "";
+    const fileBody = methods.file?.body || "";
+    const isVerified = (v.status || wiz.asset?.verification_status) === "verified";
+
+    body.innerHTML = `
+      <p class="connect-wizard-intro">
+        Pick <strong>one</strong> of these to prove you control <strong>${escapeHtml(wiz.draft.root_hostname)}</strong>.
+        DNS is most common; the file option is great if you can't change DNS quickly.
+      </p>
+
+      <details class="connect-wizard-method" open>
+        <summary><strong>Option A — Add a DNS TXT record</strong> <span class="muted">(recommended)</span></summary>
+        <ol class="connect-wizard-howto">
+          <li>Open your DNS provider (Cloudflare, GoDaddy, Route 53, etc.).</li>
+          <li>Create a new <strong>TXT</strong> record on this name:
+            <div class="copy-row"><code id="dns-name">${escapeHtml(dnsName)}</code><button type="button" class="copy-btn" data-copy="dns-name">Copy</button></div>
+          </li>
+          <li>Set the value to:
+            <div class="copy-row"><code id="dns-value">${escapeHtml(dnsValue)}</code><button type="button" class="copy-btn" data-copy="dns-value">Copy</button></div>
+          </li>
+          <li>Save. DNS usually propagates within a few minutes.</li>
+        </ol>
+      </details>
+
+      <details class="connect-wizard-method">
+        <summary><strong>Option B — Host a small file</strong></summary>
+        <ol class="connect-wizard-howto">
+          <li>Create a file at this URL on your site:
+            <div class="copy-row"><code id="file-url">${escapeHtml(fileUrl)}</code><button type="button" class="copy-btn" data-copy="file-url">Copy</button></div>
+          </li>
+          <li>The file's contents must be exactly:
+            <div class="copy-row"><code id="file-body">${escapeHtml(fileBody)}</code><button type="button" class="copy-btn" data-copy="file-body">Copy</button></div>
+          </li>
+          <li>The file must be reachable over HTTPS without authentication.</li>
+        </ol>
+      </details>
+
+      <div id="connect-step3-result" class="connect-wizard-result" ${isVerified ? "" : "hidden"}>
+        ${isVerified ? "<strong>✓ Verified.</strong> Your site is connected." : ""}
+      </div>
+
+      <div class="connect-wizard-actions">
+        <button type="button" class="link-button" id="connect-step3-skip">Skip for now</button>
+        <button type="button" class="primary-cta" id="connect-step3-verify">Verify now</button>
+      </div>
+    `;
+
+    body.querySelectorAll(".copy-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const target = document.getElementById(btn.dataset.copy);
+        if (!target) return;
+        try {
+          await navigator.clipboard.writeText(target.textContent);
+          const orig = btn.textContent;
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = orig; }, 1500);
+        } catch (_) {
+          // Fallback: select text
+          const range = document.createRange();
+          range.selectNodeContents(target);
+          window.getSelection().removeAllRanges();
+          window.getSelection().addRange(range);
+        }
+      });
+    });
+
+    document.getElementById("connect-step3-skip").addEventListener("click", () => {
+      renderStep4(false);
+    });
+
+    document.getElementById("connect-step3-verify").addEventListener("click", async () => {
+      const btn = document.getElementById("connect-step3-verify");
+      const resultEl = document.getElementById("connect-step3-result");
+      btn.disabled = true;
+      btn.textContent = "Checking…";
+      resultEl.hidden = false;
+      resultEl.className = "connect-wizard-result pending";
+      resultEl.innerHTML = "Checking your DNS record and file URL…";
+      try {
+        const r = await api(`/api/assets/${wiz.asset.id}/verify`, {
+          method: "POST",
+          body: JSON.stringify({ method: "auto" }),
+        });
+        wiz.verifyResult = r;
+        wiz.detail = r;
+        const status = r.verification?.status;
+        if (status === "verified") {
+          resultEl.className = "connect-wizard-result success";
+          resultEl.innerHTML = "<strong>✓ Verified.</strong> Your site is connected and ready to scan.";
+          setTimeout(() => renderStep4(true), 800);
+        } else {
+          resultEl.className = "connect-wizard-result fail";
+          const checks = r.verification?.last_check?.checks || [];
+          const reasons = checks.filter((c) => !c.success).map((c) => `<li><strong>${escapeHtml(c.method)}:</strong> ${escapeHtml(c.message)}</li>`).join("");
+          resultEl.innerHTML = `
+            <strong>Not verified yet.</strong> Make sure the DNS record has propagated, or that the file is reachable over HTTPS, then try again.
+            ${reasons ? `<ul class="connect-wizard-failreasons">${reasons}</ul>` : ""}
+          `;
+          btn.disabled = false;
+          btn.textContent = "Verify now";
+        }
+      } catch (e) {
+        resultEl.className = "connect-wizard-result fail";
+        resultEl.textContent = e.message || "Verification request failed.";
+        btn.disabled = false;
+        btn.textContent = "Verify now";
+      }
+    });
+  }
+
+  function renderStep4(verified) {
+    setActiveStep(4);
+    const body = document.getElementById("connect-wizard-body");
+    const assetId = wiz.asset?.id;
+    body.innerHTML = `
+      <div class="connect-wizard-done ${verified ? "ok" : "pending"}">
+        <div class="connect-wizard-done-icon">${verified ? "✓" : "•"}</div>
+        <h3>${verified ? "You're all set!" : "Asset added — verification pending"}</h3>
+        <p>${verified
+          ? `<strong>${escapeHtml(wiz.draft.root_hostname)}</strong> is verified. You can now run quick and full security scans against it.`
+          : `<strong>${escapeHtml(wiz.draft.root_hostname)}</strong> was added to your dashboard but isn't verified yet. You can finish verification any time from the asset's detail page.`}
+        </p>
+      </div>
+      <div class="connect-wizard-actions">
+        <button type="button" class="link-button" id="connect-step4-close">Close</button>
+        ${verified
+          ? `<button type="button" class="primary-cta" id="connect-step4-scan">Run first scan →</button>`
+          : `<button type="button" class="primary-cta" id="connect-step4-view">Open asset</button>`}
+      </div>
+    `;
+    document.getElementById("connect-step4-close").addEventListener("click", async () => {
+      close();
+      try { await loadData(); } catch (_) {}
+    });
+    if (verified) {
+      document.getElementById("connect-step4-scan").addEventListener("click", async () => {
+        close();
+        try {
+          await loadData();
+          state.selectedAssetId = assetId;
+          const select = document.getElementById("scan-asset-id");
+          if (select) {
+            select.value = String(assetId);
+            select.dispatchEvent(new Event("change"));
+          }
+          navigateTo("section-register");
+          flash("Asset verified — choose a scanner and queue your first scan.");
+        } catch (_) {}
+      });
+    } else {
+      document.getElementById("connect-step4-view").addEventListener("click", async () => {
+        close();
+        try {
+          await loadData();
+          state.selectedAssetId = assetId;
+          renderAssets();
+          renderAssetDetail();
+          navigateTo("section-assets");
+        } catch (_) {}
+      });
+    }
+  }
+
+  renderStep1();
+}
+
+// Wire up the "Connect a site" CTA + advanced-form toggle (added to dashboard).
+(function wireConnectSiteCta() {
+  document.addEventListener("click", (e) => {
+    const target = e.target;
+    if (target && target.id === "connect-site-btn") {
+      openConnectSiteWizard();
+    } else if (target && target.id === "connect-site-toggle-advanced") {
+      const card = document.getElementById("register-advanced-card");
+      if (!card) return;
+      const willShow = card.hasAttribute("hidden");
+      if (willShow) card.removeAttribute("hidden"); else card.setAttribute("hidden", "");
+      target.setAttribute("aria-expanded", willShow ? "true" : "false");
+      target.textContent = willShow ? "Hide advanced form" : "Show advanced form";
+    }
+  });
+})();
+
 (async () => {
   const authed = await checkAuth();
   if (authed) {

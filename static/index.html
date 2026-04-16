@@ -112,12 +112,31 @@
       <div id="attack-surface-card" style="display:none"></div>
 
       <section class="grid" id="section-register">
-        <article class="card">
+        <article class="card connect-site-card">
           <header class="section-head">
             <div>
-              <p class="eyebrow">Register Asset</p>
+              <p class="eyebrow">Get started</p>
+              <h2>Let's connect your site to the platform</h2>
+              <p class="section-why">A short three-step guide: tell us your site, confirm you're authorized, prove ownership. Then you can scan.</p>
+            </div>
+          </header>
+          <div class="connect-site-cta-row">
+            <button type="button" id="connect-site-btn" class="primary-cta">Connect a site →</button>
+            <button type="button" id="connect-site-toggle-advanced" class="link-button" aria-expanded="false">Show advanced form</button>
+          </div>
+          <ol class="connect-site-mini-steps" aria-label="What happens next">
+            <li><span>1</span> Paste your site URL and give it a name</li>
+            <li><span>2</span> Confirm you're authorized to assess it</li>
+            <li><span>3</span> Add a DNS record or upload a small file to prove ownership</li>
+          </ol>
+        </article>
+
+        <article class="card" id="register-advanced-card" hidden>
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">Advanced · Register Asset</p>
               <h2>Add a hostname you are authorized to assess</h2>
-              <p class="section-why">Defines the authorized target scope and unlocks scan eligibility for that hostname.</p>
+              <p class="section-why">Use this if you prefer the classic form with all fields exposed at once.</p>
             </div>
           </header>
           <form id="asset-form" class="stack">

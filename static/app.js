@@ -2288,6 +2288,39 @@ function _bizInsightChips(insight) {
   ].join("");
 }
 
+// Determine whether a finding represents a deduplicated group of items
+// (e.g. the passive scanner emits one "cookie.missing_secure" finding that
+// covers N cookies). Returns the dedup-aware title, full item list, and the
+// noun to use in the expandable summary. Falls back to {count: 1, items: []}
+// for non-grouped findings.
+function computeDedupInfo(finding) {
+  const meta = finding?.metadata || {};
+  let items = Array.isArray(meta.evidence_items) ? meta.evidence_items.filter(Boolean).map(String) : [];
+  // Backstop for older scans that don't have evidence_items in metadata:
+  // try to recover the list from the truncated evidence string.
+  if (!items.length && typeof finding.evidence === "string") {
+    const cleaned = finding.evidence.replace(/\s+…\s+\(\+\d+\s+more\)\s*$/i, "").trim();
+    if (cleaned) {
+      items = cleaned.split(",").map((s) => s.trim()).filter(Boolean);
+    }
+  }
+  const count = Number(meta.evidence_count) || items.length || 1;
+  const ruleId = String(finding.rule_id || "");
+  const isCookie = ruleId.startsWith("cookie.");
+  let dedupTitle = "";
+  let noun = "items";
+  if (isCookie && count >= 2) {
+    noun = "cookies";
+    if (ruleId === "cookie.missing_secure") dedupTitle = `${count} cookies missing Secure flag`;
+    else if (ruleId === "cookie.missing_httponly") dedupTitle = `${count} cookies missing HttpOnly flag`;
+    else if (ruleId === "cookie.missing_samesite") dedupTitle = `${count} cookies missing SameSite attribute`;
+    else dedupTitle = `${count} cookies — ${finding.title}`;
+  } else if (count >= 2) {
+    noun = "items";
+  }
+  return { title: dedupTitle, count, items, noun };
+}
+
 function renderFindingCards(findings, emptyText) {
   if (!findings.length) {
     return `<p class="empty">${escapeHtml(emptyText)}</p>`;
@@ -2339,6 +2372,21 @@ function renderFindingCards(findings, emptyText) {
       const pagesChip = pageCount > 1
         ? `<span class="finding-pages-chip">${pageCount} pages</span>`
         : "";
+      // Dedup grouping: if the backend collapsed multiple items (e.g. cookies)
+      // into one finding, surface the count in the title and offer a
+      // collapsible list of every affected item.
+      const dedupInfo = computeDedupInfo(finding);
+      const titleHtml = dedupInfo.title
+        ? `<h3>${escapeHtml(dedupInfo.title)} <span class="finding-dedup-count">×${dedupInfo.count}</span></h3>`
+        : `<h3>${escapeHtml(finding.title)}</h3>`;
+      const affectedItemsHtml = dedupInfo.items.length > 1
+        ? `<details class="finding-affected-items">
+            <summary>Affected ${dedupInfo.noun} (${dedupInfo.count}) — show full list</summary>
+            <ul class="finding-affected-list">
+              ${dedupInfo.items.map((it) => `<li><code>${escapeHtml(it)}</code></li>`).join("")}
+            </ul>
+          </details>`
+        : "";
       const evidenceCaptures = meta.evidence_captures || [];
       const evidenceCaptureHtml = evidenceCaptures.length > 0
         ? `<div class="finding-field">
@@ -2365,7 +2413,7 @@ function renderFindingCards(findings, emptyText) {
       <article class="artifact ${stateClass}">
         <div class="finding-head">
           <div>
-            <h3>${escapeHtml(finding.title)}</h3>
+            ${titleHtml}
             <p class="muted finding-url">${escapeHtml(finding.url)}${pagesChip}</p>
           </div>
           <div class="badge-stack">
@@ -2391,6 +2439,7 @@ function renderFindingCards(findings, emptyText) {
           <div class="finding-field">
             <span class="finding-field-label">Evidence</span>
             <pre class="finding-field-evidence">${escapeHtml(evidenceText)}</pre>
+            ${affectedItemsHtml}
           </div>
           ${evidenceCaptureHtml}
           <div class="finding-field">

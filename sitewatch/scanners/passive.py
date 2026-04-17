@@ -1332,6 +1332,11 @@ class PassiveScanner(Scanner):
                 **f.metadata,
                 "page_count_affected": count,
                 "pages_affected": urls[:10],
+                # Full deduplicated evidence list + count, used by the UI to
+                # render dedup-aware titles ("3 cookies missing Secure flag")
+                # and an expandable "show all" panel.
+                "evidence_items": list(parts),
+                "evidence_count": len(parts),
             }
 
             if evidence_map:

@@ -3211,6 +3211,12 @@ article.scan.scan-priority-high {
   border-radius: var(--radius);
   box-shadow: 0 4px 24px rgba(85, 69, 44, 0.06);
 }
+.first-run-card--solo {
+  justify-content: flex-start;
+}
+.first-run-card--solo .first-run-hero {
+  max-width: 720px;
+}
 
 .first-run-hero {
   flex: 1;

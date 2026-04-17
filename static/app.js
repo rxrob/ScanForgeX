@@ -1143,7 +1143,7 @@ function renderFirstRunCard() {
 
   el.style.display = "";
   el.innerHTML = `
-    <div class="first-run-card">
+    <div class="first-run-card first-run-card--solo">
       <div class="first-run-hero">
         <h2>Start your first assessment</h2>
         <p>Register an asset you are authorized to assess, verify ownership, then queue a scan. SiteWatch guides you through the whole workflow — registration to client-ready report.</p>
@@ -1151,36 +1151,6 @@ function renderFirstRunCard() {
           <button type="button" data-goto="section-register">Register first asset</button>
           <button type="button" class="secondary" data-goto="section-assets">Verify ownership</button>
           <button type="button" class="secondary" data-goto="section-register">Run a passive scan</button>
-        </div>
-      </div>
-
-      <div class="first-run-preview">
-        <div class="preview-label">Example output — what a completed assessment looks like</div>
-        <div class="preview-card">
-          <div class="preview-card-header">
-            <span class="preview-card-title">example.com · builtin-passive · Quick</span>
-            <span class="badge badge-completed">completed</span>
-          </div>
-          <div class="preview-comparison-row">
-            <span class="preview-comp-chip prev-new">3 new</span>
-            <span class="preview-comp-chip prev-recurring">12 recurring</span>
-            <span class="preview-comp-chip prev-resolved">2 resolved</span>
-          </div>
-          <div class="preview-severity-row">
-            <span class="preview-sev ps-critical">0 critical</span>
-            <span class="preview-sev ps-high">2 high</span>
-            <span class="preview-sev ps-medium">8 medium</span>
-            <span class="preview-sev ps-low">15 low</span>
-          </div>
-          <div class="preview-findings">
-            <div class="preview-finding"><span class="badge badge-high">high</span> Missing security headers on main domain</div>
-            <div class="preview-finding"><span class="badge badge-medium">medium</span> Insecure cross-origin resource sharing policy</div>
-            <div class="preview-finding preview-finding-more">+ 13 more findings across 3 severity groups</div>
-          </div>
-          <div class="preview-footer-row">
-            <span class="preview-foot-chip">Client report available</span>
-            <span class="preview-foot-chip">PDF / share link ready</span>
-          </div>
         </div>
       </div>
     </div>

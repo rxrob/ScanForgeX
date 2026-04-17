@@ -18,8 +18,100 @@ const state = {
   teamUsers: [],
 };
 
+const PAGE_SECTIONS = [
+  "section-register", "section-zap", "section-assets", "section-auth",
+  "section-findings", "section-detail", "section-schedules", "section-alerts",
+  "section-integrations", "section-team", "section-clients", "section-jobs",
+];
+const DASHBOARD_NODES = [
+  "section-welcome", "summary-cards", "live-queue", "attention-panel",
+  "activity-timeline", "attack-surface-card", "first-scan-discovery",
+  "workspace-summary", "first-run-card", "system-status", "next-action-panel",
+  "security-summary-statement", "remediation-summary-bar",
+  "first-run-dashboard", "onboarding-strip", "first-run-path",
+  "demo-banner",
+];
+let _currentView = "section-welcome";
+
 function navigateTo(sectionId) {
-  document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (!sectionId) return;
+  const isDashboard = sectionId === "section-welcome";
+  PAGE_SECTIONS.forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.hidden = (id !== sectionId);
+  });
+  DASHBOARD_NODES.forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.hidden = !isDashboard;
+  });
+  document.querySelectorAll("[data-nav-target]").forEach((tab) => {
+    tab.classList.toggle("is-active", tab.dataset.navTarget === sectionId);
+  });
+  _currentView = sectionId;
+  const target = document.getElementById(sectionId);
+  if (target && !isDashboard) {
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  } else {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+}
+
+function isDemoAsset(a) {
+  if (!a) return false;
+  const name = String(a.name || "");
+  return name.startsWith("Demo · ") ||
+    String(a.host || "") === "example.com" ||
+    String(a.base_url || "") === "https://example.com";
+}
+function isDemoScan(s) {
+  if (!s) return false;
+  const a = (state.assets || []).find((x) => Number(x.id) === Number(s.asset_id));
+  return isDemoAsset(a) || String(s.target || "").includes("example.com");
+}
+function demoBadgeHtml() {
+  return `<span class="demo-badge" title="Sample data — not a real asset">DEMO</span>`;
+}
+
+function renderDemoBanner() {
+  let el = document.getElementById("demo-banner");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "demo-banner";
+    const shell = document.querySelector(".shell");
+    if (shell) shell.insertBefore(el, shell.firstChild);
+  }
+  const demo = (state.assets || []).find(isDemoAsset);
+  if (!demo) {
+    el.style.display = "none";
+    el.innerHTML = "";
+    return;
+  }
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="demo-banner-inner">
+      <span class="demo-badge">DEMO</span>
+      <span class="demo-banner-text">Sample data is loaded in this workspace
+        (asset <strong>${escapeHtml(demo.name)}</strong>). It's not a real scan.</span>
+      <button type="button" class="btn-sm secondary" id="demo-banner-remove">Remove sample data</button>
+    </div>
+  `;
+  document.getElementById("demo-banner-remove").addEventListener("click", async (ev) => {
+    if (!confirm("Delete the sample asset and all its scans/findings? This cannot be undone.")) return;
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Removing…";
+    try {
+      await api("/api/demo/unseed", { method: "POST", body: "{}" });
+      flash("Sample data removed.");
+      await Promise.all([loadAssets(), loadData()]);
+    } catch (err) {
+      flash((err && err.message) || "Could not remove sample data.", true);
+      btn.disabled = false;
+      btn.textContent = "Remove sample data";
+    }
+  });
 }
 
 function applyAssetFilter(assets) {
@@ -1230,10 +1322,12 @@ function renderOnboardingStrip() {
 
   const completedScans = state.scans.filter((s) => s.status === "completed");
   const dismissed = localStorage.getItem("sw_onboarding_dismissed") === "1";
+  const hasDemo = (state.assets || []).some(isDemoAsset);
 
   // Hide once the user has reached the "first value" milestone (a completed
-  // scan), or if they dismissed the strip manually.
-  if (dismissed || completedScans.length > 0) {
+  // scan), or if they dismissed the strip manually — but only when there
+  // is no demo data left, so a returning user always has a way to clean up.
+  if (!hasDemo && (dismissed || completedScans.length > 0)) {
     el.innerHTML = "";
     el.style.display = "none";
     return;
@@ -1269,7 +1363,9 @@ function renderOnboardingStrip() {
           <span class="onboarding-progress-text">${doneCount} of ${steps.length} done</span>
         </div>
         <div class="onboarding-actions">
-          <button type="button" class="btn-sm primary" id="onboarding-demo">Try with sample data</button>
+          ${hasDemo
+            ? `<button type="button" class="btn-sm secondary" id="onboarding-demo-remove">Remove sample data</button>`
+            : `<button type="button" class="btn-sm primary" id="onboarding-demo">Try with sample data</button>`}
           <button type="button" class="onboarding-dismiss" id="onboarding-dismiss" title="Hide onboarding">&times;</button>
         </div>
       </div>
@@ -1307,6 +1403,23 @@ function renderOnboardingStrip() {
     dismissBtn.addEventListener("click", () => {
       localStorage.setItem("sw_onboarding_dismissed", "1");
       renderOnboardingStrip();
+    });
+  }
+  const removeBtn = document.getElementById("onboarding-demo-remove");
+  if (removeBtn) {
+    removeBtn.addEventListener("click", async () => {
+      if (!confirm("Delete the sample asset and all its scans/findings? This cannot be undone.")) return;
+      removeBtn.disabled = true;
+      removeBtn.textContent = "Removing…";
+      try {
+        await api("/api/demo/unseed", { method: "POST", body: "{}" });
+        flash("Sample data removed.");
+        await Promise.all([loadAssets(), loadData()]);
+      } catch (err) {
+        flash((err && err.message) || "Could not remove sample data.", true);
+        removeBtn.disabled = false;
+        removeBtn.textContent = "Remove sample data";
+      }
     });
   }
   const demoBtn = document.getElementById("onboarding-demo");
@@ -1475,6 +1588,7 @@ function renderDashboard(summary) {
   document.querySelectorAll(".card.metric[data-nav]").forEach((card) => {
     card.classList.add("metric-clickable");
   });
+  renderDemoBanner();
   renderSecuritySummaryStatement();
   renderFirstScanDiscovery();
   renderOnboardingStrip();
@@ -1625,13 +1739,14 @@ function renderAssets() {
           : `<span class="cap-pill cap-pill-dim" title="No auth profile attached">no auth</span>`,
       ].join("");
 
+      const demoTag = isDemoAsset(asset) ? ` ${demoBadgeHtml()}` : "";
       return `
       <tr
-        class="asset-row ${Number(asset.id) === Number(state.selectedAssetId) ? "is-active" : ""}"
+        class="asset-row ${Number(asset.id) === Number(state.selectedAssetId) ? "is-active" : ""}${isDemoAsset(asset) ? " is-demo-row" : ""}"
         data-asset-id="${asset.id}"
       >
         <td>
-          <strong>${escapeHtml(asset.name)}</strong>
+          <strong>${escapeHtml(asset.name)}</strong>${demoTag}
           <div class="muted">${escapeHtml(asset.host)}</div>
           <div class="asset-workflow-track">
             <span class="wf-step wf-done" title="Asset registered">Registered</span>
@@ -7672,6 +7787,9 @@ function showApp() {
   updateUserNav();
   applyRoleRestrictions();
   applyAppMode();
+  // Default to the Dashboard view so the workspace doesn't render every
+  // section on one giant scroll.  navigateTo handles section visibility.
+  navigateTo("section-welcome");
 }
 
 // =====================================================================

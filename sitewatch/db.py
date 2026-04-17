@@ -5219,3 +5219,73 @@ class Database:
             if not row or row["client_id"] is None:
                 return None
             return int(row["client_id"])
+
+    def find_demo_assets(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM assets WHERE name LIKE 'Demo · %' "
+                "OR base_url = 'https://example.com' OR host = 'example.com'"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_demo_workspace(self) -> dict[str, int]:
+        """Cascade-delete every asset that looks like sample/demo data plus
+        all of its scans, findings, and related rows.  Returns a count map.
+        """
+        counts = {"assets": 0, "scans": 0, "findings": 0,
+                  "pages": 0, "scan_artifacts": 0, "scan_events": 0,
+                  "report_branding": 0, "alerts": 0, "report_shares": 0,
+                  "scan_schedules": 0}
+        with self._lock, self._connect() as connection:
+            asset_rows = connection.execute(
+                "SELECT id FROM assets WHERE name LIKE 'Demo · %' "
+                "OR base_url = 'https://example.com' OR host = 'example.com'"
+            ).fetchall()
+            asset_ids = [int(r["id"]) for r in asset_rows]
+            if not asset_ids:
+                return counts
+            placeholders = ",".join("?" * len(asset_ids))
+            scan_rows = connection.execute(
+                f"SELECT id FROM scans WHERE asset_id IN ({placeholders})",
+                asset_ids,
+            ).fetchall()
+            scan_ids = [int(r["id"]) for r in scan_rows]
+            if scan_ids:
+                sph = ",".join("?" * len(scan_ids))
+                for tbl in ("pages", "findings", "scan_artifacts",
+                            "scan_events", "report_branding",
+                            "alerts", "report_shares"):
+                    try:
+                        cur = connection.execute(
+                            f"DELETE FROM {tbl} WHERE scan_id IN ({sph})",
+                            scan_ids,
+                        )
+                        counts[tbl] = cur.rowcount or 0
+                    except sqlite3.OperationalError:
+                        pass
+                cur = connection.execute(
+                    f"DELETE FROM scans WHERE id IN ({sph})", scan_ids,
+                )
+                counts["scans"] = cur.rowcount or 0
+            try:
+                cur = connection.execute(
+                    f"DELETE FROM scan_schedules WHERE asset_id IN ({placeholders})",
+                    asset_ids,
+                )
+                counts["scan_schedules"] = cur.rowcount or 0
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cur = connection.execute(
+                    f"DELETE FROM findings WHERE asset_id IN ({placeholders})",
+                    asset_ids,
+                )
+                counts["findings"] = (counts["findings"] or 0) + (cur.rowcount or 0)
+            except sqlite3.OperationalError:
+                pass
+            cur = connection.execute(
+                f"DELETE FROM assets WHERE id IN ({placeholders})", asset_ids,
+            )
+            counts["assets"] = cur.rowcount or 0
+            connection.commit()
+        return counts

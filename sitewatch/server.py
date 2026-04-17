@@ -459,6 +459,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/demo/seed":
             self._seed_demo_workspace()
             return
+        if parsed.path == "/api/demo/unseed":
+            self._unseed_demo_workspace()
+            return
         if parsed.path.startswith("/api/shares/") and parsed.path.endswith("/revoke"):
             self._revoke_share_generic(parsed.path)
             return
@@ -2579,6 +2582,17 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._audit("demo.seed", "asset", str(asset["id"]),
                     {"scan_id": scan_id, "findings": len(sample_findings)})
         self._json_response({"ok": True, "asset": asset, "scan_id": scan_id})
+
+    def _unseed_demo_workspace(self) -> None:
+        """Cascade-delete the seeded demo asset(s) plus any example.com
+        sample data left behind from earlier sessions.  Admin-only.
+        """
+        if not self._require_permission("asset.manage"):
+            return
+        db = self.server.state.database
+        counts = db.delete_demo_workspace()
+        self._audit("demo.unseed", "asset", "*", counts)
+        self._json_response({"ok": True, "removed": counts})
 
     # =====================================================================
     # Public share surface (no login required)

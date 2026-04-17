@@ -7,6 +7,7 @@ import mimetypes
 import re
 import secrets
 import threading
+import uuid
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -389,6 +390,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/scans":
             self._queue_scan()
             return
+        if parsed.path.startswith("/api/scans/") and parsed.path.endswith("/retry"):
+            self._retry_scan(parsed.path)
+            return
+        if parsed.path.startswith("/api/scan-groups/") and parsed.path.endswith("/retry-affected"):
+            self._retry_scan_group_affected(parsed.path)
+            return
         if parsed.path == "/api/test-target":
             self._queue_test_target_scan()
             return
@@ -671,6 +678,24 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             params = parse_qs(parsed_url.query)
             asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
             self._json_response({"scans": self.server.state.database.list_scans(asset_id)})
+            return
+
+        if parsed_url.path.startswith("/api/scan-groups/"):
+            try:
+                group_id = parsed_url.path.split("/")[3]
+            except IndexError:
+                self._json_error("invalid_group_id", "Invalid scan group id", category="validation", phase="request")
+                return
+            if not group_id:
+                self._json_error("invalid_group_id", "Invalid scan group id", category="validation", phase="request")
+                return
+            self._json_response(self._scan_group_payload(group_id))
+            return
+
+        if parsed_url.path == "/api/admin/scanner-diagnostics":
+            if not self._require_admin():
+                return
+            self._json_response(self._scanner_diagnostics_payload())
             return
 
         if parsed_url.path.startswith("/api/scans/"):
@@ -1066,6 +1091,184 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         response_payload["verification"]["last_check"] = result
         self._json_response(response_payload)
 
+    def _require_admin(self) -> dict[str, Any] | None:
+        user = self._require_auth()
+        if not user:
+            return None
+        if user.get("role") != "admin":
+            self._json_error("forbidden", "Admin access required.", category="auth", phase="request", status=HTTPStatus.FORBIDDEN)
+            return None
+        return user
+
+    _GROUP_AGGREGATE_PRIORITY = ["failed", "partial_complete", "completed_with_partial_artifacts", "completed_with_skips", "completed", "running", "queued"]
+
+    def _scan_group_payload(self, group_id: str) -> dict[str, Any]:
+        db = self.server.state.database
+        members = db.list_scans_by_group(group_id)
+        member_views: list[dict[str, Any]] = []
+        statuses = {"completed": 0, "partial_complete": 0, "skipped": 0, "failed": 0, "running": 0, "queued": 0}
+        scanner_outcomes: list[dict[str, Any]] = []
+        for scan in members:
+            status = str(scan.get("status") or "queued")
+            statuses[status] = statuses.get(status, 0) + 1
+            scanner_outcomes.append({
+                "scan_id": scan.get("id"),
+                "scanner": scan.get("scanner"),
+                "mode": scan.get("mode"),
+                "status": status,
+                "partial_error_count": scan.get("partial_error_count") or 0,
+                "error_summary": scan.get("error_summary") or "",
+                "error": scan.get("error") or "",
+                "completed_at": scan.get("completed_at"),
+            })
+            member_views.append({
+                "id": scan.get("id"),
+                "scanner": scan.get("scanner"),
+                "mode": scan.get("mode"),
+                "status": status,
+                "partial_error_count": scan.get("partial_error_count") or 0,
+                "error_summary": scan.get("error_summary") or "",
+                "error": scan.get("error") or "",
+                "asset_id": scan.get("asset_id"),
+                "asset_name": scan.get("asset_name"),
+                "requested_at": scan.get("requested_at"),
+                "completed_at": scan.get("completed_at"),
+            })
+        # Determine aggregate state.
+        aggregate = "completed"
+        if statuses.get("running", 0) or statuses.get("queued", 0):
+            aggregate = "running"
+        elif statuses.get("failed", 0) and statuses.get("failed", 0) == len(members):
+            aggregate = "failed"
+        elif statuses.get("failed", 0):
+            aggregate = "partial_complete"
+        elif statuses.get("partial_complete", 0):
+            aggregate = "completed_with_partial_artifacts"
+        elif statuses.get("skipped", 0):
+            aggregate = "completed_with_skips"
+        return {
+            "scan_group_id": group_id,
+            "aggregate_state": aggregate,
+            "status_counts": statuses,
+            "scanner_outcomes": scanner_outcomes,
+            "members": member_views,
+        }
+
+    def _scanner_diagnostics_payload(self) -> dict[str, Any]:
+        db = self.server.state.database
+        manager = self.server.state.scan_manager
+        scanners_meta = manager.list_scanners()
+        runtime_stats = db.get_scanner_runtime_stats()
+        out: list[dict[str, Any]] = []
+        for meta in scanners_meta:
+            sid = meta.get("id")
+            stats = runtime_stats.get(sid, {})
+            entry = {
+                "id": sid,
+                "available": meta.get("available"),
+                "path_hint": meta.get("path_hint"),
+                "installed_path": meta.get("installed_path"),
+                "missing_dependencies": meta.get("missing_dependencies", []),
+                "supported_modes": meta.get("supported_modes", []),
+                "stats": {
+                    "total_runs": stats.get("total_runs", 0),
+                    "completed": stats.get("completed", 0),
+                    "partial": stats.get("partial", 0),
+                    "skipped": stats.get("skipped", 0),
+                    "failed": stats.get("failed", 0),
+                    "avg_duration_ms": stats.get("avg_duration_ms"),
+                    "last_failure": stats.get("last_failure"),
+                    "last_partial": stats.get("last_partial"),
+                    "last_run_at": stats.get("last_run_at"),
+                },
+            }
+            if sid == "nuclei":
+                entry["templates"] = manager.nuclei_template_diagnostics() if hasattr(manager, "nuclei_template_diagnostics") else None
+            out.append(entry)
+        return {"scanners": out, "generated_at": utc_now()}
+
+    def _retry_scan(self, path: str) -> None:
+        if not self._require_permission("scan.create"):
+            return
+        try:
+            scan_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
+            return
+        db = self.server.state.database
+        original = db.get_scan(scan_id)
+        if not original:
+            self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
+            return
+        asset = db.get_asset(int(original["asset_id"]))
+        if not asset:
+            self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+        if not self.server.state.config.is_host_allowed(asset.get("host")):
+            self._json_error("host_not_allowlisted", f"{asset.get('host')} is no longer in the allowlist.", category="gating", phase="request")
+            return
+        request_context = self._scan_request_context({
+            "scan_reason": f"Retry of scan #{scan_id}",
+        })
+        scanner_id = original["scanner"]
+        mode = original.get("mode", "quick")
+        # Retry preserves group membership so the parallel-run UI keeps grouping it.
+        scan, validation_error = self.server.state.scan_manager.submit_scan(
+            asset,
+            scanner_id,
+            mode,
+            request_context=request_context,
+            scan_group_id=original.get("scan_group_id"),
+        )
+        if validation_error:
+            self._json_response({"ok": False, "error": validation_error}, response_status_for_error(validation_error))
+            return
+        self._audit("scan.retry", "scan", str(scan_id), metadata={"retry_scan_id": scan["id"], "scanner": scanner_id})
+        self._json_response({"ok": True, "scan": scan, "retry_of": scan_id}, HTTPStatus.CREATED)
+
+    def _retry_scan_group_affected(self, path: str) -> None:
+        if not self._require_permission("scan.create"):
+            return
+        try:
+            group_id = path.split("/")[3]
+        except IndexError:
+            self._json_error("invalid_group_id", "Invalid scan group id", category="validation", phase="request")
+            return
+        db = self.server.state.database
+        members = db.list_scans_by_group(group_id)
+        if not members:
+            self._json_error("group_not_found", "Scan group not found", category="not_found", phase="request")
+            return
+        affected_statuses = {"failed", "skipped", "partial_complete"}
+        retried: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        request_context = self._scan_request_context({
+            "scan_reason": f"Retry affected scanners in group {group_id}",
+        })
+        for member in members:
+            if str(member.get("status")) not in affected_statuses:
+                continue
+            asset = db.get_asset(int(member["asset_id"]))
+            if not asset:
+                errors.append({"scanner": member.get("scanner"), "code": "asset_not_found", "message": "Asset removed"})
+                continue
+            if not self.server.state.config.is_host_allowed(asset.get("host")):
+                errors.append({"scanner": member.get("scanner"), "code": "host_not_allowlisted", "message": "Host no longer allowlisted"})
+                continue
+            scan, validation_error = self.server.state.scan_manager.submit_scan(
+                asset,
+                member["scanner"],
+                member.get("mode", "quick"),
+                request_context=request_context,
+                scan_group_id=group_id,
+            )
+            if validation_error:
+                errors.append({"scanner": member.get("scanner"), **validation_error})
+                continue
+            retried.append(scan)
+        self._audit("scan.retry_group", "scan_group", group_id, metadata={"retried_count": len(retried)})
+        self._json_response({"ok": True, "scan_group_id": group_id, "scans": retried, "errors": errors}, HTTPStatus.CREATED)
+
     def _queue_scan(self) -> None:
         if not self._require_permission("scan.create"):
             return
@@ -1113,6 +1316,10 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
         is_fanout = len(scanner_ids) > 1
         request_context = self._scan_request_context(payload)
+        # Multi-scanner submissions share a scan_group_id so the UI can show
+        # a single grouped "parallel scan" card and the report can list
+        # per-scanner coverage honestly.
+        scan_group_id = uuid.uuid4().hex if is_fanout else None
         results: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
 
@@ -1141,6 +1348,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 scanner_id,
                 mode,
                 request_context=request_context,
+                scan_group_id=scan_group_id,
             )
             if validation_error:
                 errors.append({"scanner": scanner_id, **validation_error})

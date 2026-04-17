@@ -1326,7 +1326,7 @@ function renderOnboardingStrip() {
         flash(r && r.already_seeded
           ? "Sample workspace already exists — opening it."
           : "Sample asset and scan created.");
-        await Promise.all([loadAssets(), loadScans()]);
+        await Promise.all([loadAssets(), loadData()]);
         renderOnboardingStrip();
         navigateTo("section-findings");
       } catch (err) {
@@ -1757,8 +1757,87 @@ function renderScans() {
     return;
   }
 
-  list.innerHTML = filtered
-    .map((scan) => {
+  const grouped = [];
+  let i = 0;
+  while (i < filtered.length) {
+    const scan = filtered[i];
+    if (scan.scan_group_id) {
+      const groupId = scan.scan_group_id;
+      const members = [scan];
+      let j = i + 1;
+      while (j < filtered.length && filtered[j].scan_group_id === groupId) {
+        members.push(filtered[j]);
+        j++;
+      }
+      if (members.length > 1) {
+        grouped.push({ kind: "group", groupId, members });
+      } else {
+        grouped.push({ kind: "single", scan });
+      }
+      i = j;
+    } else {
+      grouped.push({ kind: "single", scan });
+      i++;
+    }
+  }
+
+  list.innerHTML = grouped
+    .map((entry) => entry.kind === "group" ? renderGroupedScanCard(entry) : renderSingleScanCard(entry.scan))
+    .join("");
+
+  bindScanDetailClicks(list);
+  if (typeof applyAppMode === "function") applyAppMode();
+}
+
+function renderGroupedScanCard(entry) {
+  const { groupId, members } = entry;
+  const first = members[0];
+  const statuses = members.map((m) => m.status);
+  const hasFail = statuses.includes("failed");
+  const hasPartial = statuses.includes("partial_complete");
+  const hasSkip = statuses.includes("skipped");
+  const allDone = statuses.every((s) => ["completed", "partial_complete", "failed", "skipped"].includes(s));
+  let aggLabel, aggClass;
+  if (!allDone) { aggLabel = "running"; aggClass = "agg-running"; }
+  else if (statuses.every((s) => s === "completed")) { aggLabel = "all clean"; aggClass = "agg-ok"; }
+  else if (hasPartial || hasSkip) { aggLabel = "partial coverage"; aggClass = "agg-partial"; }
+  else if (hasFail && statuses.every((s) => s === "failed")) { aggLabel = "all failed"; aggClass = "agg-fail"; }
+  else { aggLabel = "mixed"; aggClass = "agg-partial"; }
+
+  const totalFindings = members.reduce((sum, m) => sum + (m.finding_count || 0), 0);
+  const showRetry = hasFail || hasPartial || hasSkip;
+
+  const pills = members.map((m) => {
+    const s = m.status;
+    const label = s === "partial_complete" ? "partial" : s;
+    return `<button type="button" class="scanner-status-row scanner-status-${s}" data-failed-open-scan="${m.id}" title="Open scan #${m.id}">
+      <span class="ssr-name">${escapeHtml(scannerLabel(m.scanner))}</span>
+      <span class="ssr-status badge badge-${s}">${escapeHtml(label)}</span>
+      <span class="ssr-meta muted">${m.finding_count || 0} finding${m.finding_count === 1 ? "" : "s"}</span>
+    </button>`;
+  }).join("");
+
+  return `
+    <article class="scan scan-group scan-group-${aggClass}">
+      <div class="finding-head">
+        <div>
+          <h3>Parallel scan · ${escapeHtml(first.asset_name)}</h3>
+          <p class="muted">${members.length} scanners · <span title="${escapeHtml(formatDate(first.requested_at))}">${escapeHtml(timeAgo(first.requested_at) || formatDate(first.requested_at))}</span></p>
+        </div>
+        <div class="scan-item-badges">
+          <span class="badge badge-group ${aggClass}">${escapeHtml(aggLabel)}</span>
+          ${totalFindings ? `<span class="badge badge-high">${totalFindings} findings</span>` : ""}
+          <button type="button" class="btn-sm secondary" data-asset-jump-id="${first.asset_id}" title="Go to asset detail">↑ Asset</button>
+        </div>
+      </div>
+      <p class="muted scan-item-target">${escapeHtml(first.asset_base_url)}</p>
+      <div class="scanner-status-list">${pills}</div>
+      ${showRetry && allDone ? `<div class="failed-scan-actions"><button type="button" class="btn-sm primary" data-retry-group-id="${escapeHtml(groupId)}">Retry affected scanners</button></div>` : ""}
+    </article>
+  `;
+}
+
+function renderSingleScanCard(scan) {
       const isSelected = state.selectedScanId === scan.id;
       const isActive = scan.status === "queued" || scan.status === "running";
       const findingBadge = scan.finding_count > 0
@@ -1773,6 +1852,9 @@ function renderScans() {
       } else if (scan.status === "completed" && scan.finding_count === 0) {
         priorityClass = "scan-priority-low";
         priorityTag = `<span class="scan-priority-tag priority-low">clean</span>`;
+      } else if (scan.status === "partial_complete") {
+        priorityClass = "scan-priority-medium";
+        priorityTag = `<span class="scan-priority-tag priority-medium">partial</span>`;
       } else if (scan.status === "failed") {
         priorityClass = "scan-priority-high";
         priorityTag = `<span class="scan-priority-tag priority-high">failed</span>`;
@@ -1793,6 +1875,12 @@ function renderScans() {
         storyLine = `${scan.finding_count} finding${scan.finding_count !== 1 ? "s" : ""} detected — review recommended.`;
         storyClass = "story-findings";
         nextAction = "Review report · generate client deliverable";
+      } else if (scan.status === "partial_complete") {
+        const errCount = scan.partial_error_count || 0;
+        storyLine = `Partial coverage — ${scan.finding_count || 0} finding${scan.finding_count === 1 ? "" : "s"} salvaged, ${errCount} step${errCount === 1 ? "" : "s"} did not complete.`;
+        storyClass = "story-partial";
+        failureHint = scan.error_summary || "Some scanner steps did not finish — results below reflect what was successfully collected.";
+        nextAction = "Review what was collected · retry the partial scan";
       } else if (scan.status === "failed") {
         storyLine = scanFailureLabel(scan);
         storyClass = "story-failed";
@@ -1836,17 +1924,14 @@ function renderScans() {
         ${storyLine ? `<p class="scan-item-story ${storyClass}">${escapeHtml(storyLine)}</p>` : ""}
         ${hintBlock}
         ${nextHint ? `<p class="scan-next-action">${nextHint}</p>` : ""}
-        ${scan.status === "failed" || scan.status === "skipped" ? `
+        ${scan.status === "failed" || scan.status === "skipped" || scan.status === "partial_complete" ? `
           <div class="failed-scan-actions">
-            <button type="button" class="btn-sm secondary" data-failed-open-scan="${scan.id}">Review tool errors</button>
+            <button type="button" class="btn-sm secondary" data-failed-open-scan="${scan.id}">Review details</button>
+            <button type="button" class="btn-sm primary" data-retry-scan-id="${scan.id}" data-retry-scanner="${escapeHtml(scan.scanner)}">Retry ${escapeHtml(scan.scanner)}</button>
           </div>
         ` : ""}
       </article>
-    `; })
-    .join("");
-
-  bindScanDetailClicks(list);
-  if (typeof applyAppMode === "function") applyAppMode();
+    `;
 }
 
 function comparisonFindingList(items, emptyLabel) {
@@ -3003,6 +3088,57 @@ function bindScanDetailClicks(root) {
       state.selectedScanId = scanId;
       await loadScanDetail(scanId);
       navigateTo("section-detail");
+    });
+  });
+  root.querySelectorAll("[data-retry-scan-id]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const scanId = Number(btn.dataset.retryScanId);
+      const scannerName = btn.dataset.retryScanner || "scanner";
+      btn.disabled = true;
+      btn.textContent = "Retrying…";
+      try {
+        const resp = await fetch(`/api/scans/${scanId}/retry`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const data = await resp.json();
+        if (!resp.ok || data.ok === false) {
+          alert(data?.error?.message || `Retry failed (HTTP ${resp.status})`);
+          btn.disabled = false;
+          btn.textContent = `Retry ${scannerName}`;
+          return;
+        }
+        btn.textContent = `Queued #${data.scan?.id}`;
+        try { await loadData(); } catch (_) {}
+      } catch (err) {
+        alert(`Retry failed: ${err.message || err}`);
+        btn.disabled = false;
+        btn.textContent = `Retry ${scannerName}`;
+      }
+    });
+  });
+  root.querySelectorAll("[data-retry-group-id]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const groupId = btn.dataset.retryGroupId;
+      btn.disabled = true;
+      const original = btn.textContent;
+      btn.textContent = "Retrying affected…";
+      try {
+        const resp = await fetch(`/api/scan-groups/${encodeURIComponent(groupId)}/retry-affected`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const data = await resp.json();
+        if (!resp.ok || data.ok === false) {
+          alert(data?.error?.message || `Retry failed (HTTP ${resp.status})`);
+          btn.disabled = false;
+          btn.textContent = original;
+          return;
+        }
+        const count = (data.scans || []).length;
+        btn.textContent = count ? `Re-queued ${count}` : "Nothing to retry";
+        try { await loadData(); } catch (_) {}
+      } catch (err) {
+        alert(`Retry failed: ${err.message || err}`);
+        btn.disabled = false;
+        btn.textContent = original;
+      }
     });
   });
   root.querySelectorAll("[data-asset-jump-id]").forEach((btn) => {
@@ -5393,9 +5529,29 @@ function renderScanDetail() {
         <span class="sss-text">${escapeHtml(scanStatement)}</span>
       </div>
     `;
+  } else if (scan.status === "partial_complete") {
+    const errCount = scan.partial_error_count || 0;
+    riskSummaryLine = `
+      <div class="security-summary-stmt sss-medium sss-scan sss-partial">
+        <span class="sss-icon">◐</span>
+        <span class="sss-text">Partial coverage — results below reflect what was successfully collected. ${errCount} step${errCount === 1 ? "" : "s"} did not complete.</span>
+      </div>
+    `;
   } else if (scan.status === "failed") {
     riskSummaryLine = `<div class="risk-summary risk-failed">Scan did not complete — results may be incomplete.</div>`;
   }
+  const partialBanner = scan.status === "partial_complete"
+    ? `<div class="partial-coverage-banner">
+        <strong>Partial coverage notice.</strong>
+        <p>${escapeHtml(scan.error_summary || "One or more scanner steps did not complete. Findings shown below are accurate but coverage was reduced.")}</p>
+        <button type="button" class="btn-sm primary" data-retry-scan-id="${scan.id}" data-retry-scanner="${escapeHtml(scan.scanner)}">Retry ${escapeHtml(scan.scanner)}</button>
+      </div>`
+    : "";
+  const groupCoveragePlaceholder = scan.scan_group_id
+    ? `<div class="coverage-note" data-coverage-group-id="${escapeHtml(scan.scan_group_id)}" data-coverage-current-scan="${scan.id}">
+        <p class="muted" style="margin:0">Loading coverage note for parallel scan group…</p>
+      </div>`
+    : "";
 
   const secScore = computeSecurityScore(findings, summary, scan);
   const confidence = { score: secScore.overall.score, label: secScore.overall.label };
@@ -5585,10 +5741,12 @@ function renderScanDetail() {
             ${trustHtml}
           </div>
           <div class="report-header-badges">
-            <span class="badge badge-${scan.status}">${escapeHtml(scan.status)}</span>
+            <span class="badge badge-${scan.status}">${escapeHtml(scan.status === "partial_complete" ? "partial" : scan.status)}</span>
             ${verificationBadge(verificationStatus)}
           </div>
         </div>
+        ${partialBanner}
+        ${groupCoveragePlaceholder}
 
         ${comparisonSummaryHtml}
         ${renderPriorityBlock(findings, summary, comparisonStatus)}
@@ -5801,6 +5959,87 @@ function renderScanDetail() {
 
   bindScanDetailClicks(detailEl);
   bindCollapseToggles(detailEl);
+  loadCoverageNoteForDetail(detailEl);
+}
+
+const SCANNER_LABEL = {
+  "builtin-passive": "Passive checks",
+  "nuclei": "Nuclei active scanner",
+  "testssl": "TLS/SSL scanner",
+  "zap-report": "ZAP report import",
+};
+
+function scannerLabel(id) {
+  return SCANNER_LABEL[id] || id || "scanner";
+}
+
+function coverageOutcomeLabel(status) {
+  switch (status) {
+    case "completed": return { label: "Completed", className: "cov-ok" };
+    case "partial_complete": return { label: "Partial", className: "cov-partial" };
+    case "skipped": return { label: "Skipped", className: "cov-skipped" };
+    case "failed": return { label: "Failed", className: "cov-failed" };
+    case "running": return { label: "Running", className: "cov-running" };
+    case "queued": return { label: "Queued", className: "cov-queued" };
+    default: return { label: status || "unknown", className: "cov-unknown" };
+  }
+}
+
+function coverageNoteHtml(group) {
+  const outcomes = group.scanner_outcomes || [];
+  const aggregate = group.aggregate_state || "completed";
+  const aggregateMap = {
+    "completed": { tone: "ok", title: "All scanners completed.", desc: "All scanners in this parallel run finished without issues." },
+    "completed_with_skips": { tone: "warn", title: "Completed with one or more skipped scanners.", desc: "Findings shown reflect only the scanners that were able to run. Skipped scanners had unmet prerequisites." },
+    "completed_with_partial_artifacts": { tone: "warn", title: "Completed with partial coverage in one or more scanners.", desc: "Findings shown are accurate, but at least one scanner produced partial output (e.g. a batch timed out and was salvaged)." },
+    "partial_complete": { tone: "warn", title: "Partial coverage — at least one scanner did not complete.", desc: "Some scanners failed entirely while others succeeded. The findings below reflect what was successfully collected." },
+    "failed": { tone: "fail", title: "All scanners failed.", desc: "No scanner in this run produced usable output. Re-run after addressing the underlying issue." },
+    "running": { tone: "info", title: "Parallel run still in progress.", desc: "Coverage will be finalized once all scanners complete." },
+  };
+  const meta = aggregateMap[aggregate] || aggregateMap["completed"];
+  const rows = outcomes.map((o) => {
+    const outcome = coverageOutcomeLabel(o.status);
+    const detail = (o.error_summary || o.error || "").trim();
+    return `
+      <li class="cov-row cov-row-${outcome.className}">
+        <span class="cov-scanner">${escapeHtml(scannerLabel(o.scanner))}</span>
+        <span class="cov-outcome ${outcome.className}">${outcome.label}</span>
+        ${detail ? `<span class="cov-detail">${escapeHtml(detail)}</span>` : ""}
+      </li>
+    `;
+  }).join("");
+  const showRetry = ["partial_complete", "completed_with_skips", "completed_with_partial_artifacts", "failed"].includes(aggregate);
+  return `
+    <div class="coverage-note coverage-tone-${meta.tone}">
+      <div class="coverage-note-head">
+        <strong>Coverage note</strong>
+        <span class="coverage-aggregate">${escapeHtml(meta.title)}</span>
+      </div>
+      <p class="coverage-desc">${escapeHtml(meta.desc)}</p>
+      <ul class="coverage-list">${rows || `<li class="muted">No member scanners recorded.</li>`}</ul>
+      ${showRetry ? `<button type="button" class="btn-sm primary" data-retry-group-id="${escapeHtml(group.scan_group_id)}">Retry affected scanners</button>` : ""}
+    </div>
+  `;
+}
+
+async function loadCoverageNoteForDetail(root) {
+  const placeholder = root.querySelector("[data-coverage-group-id]");
+  if (!placeholder) return;
+  const groupId = placeholder.dataset.coverageGroupId;
+  if (!groupId) return;
+  try {
+    const group = await api(`/api/scan-groups/${encodeURIComponent(groupId)}`);
+    if (!group || (group.members || []).length <= 1) {
+      // A "group of one" isn't a parallel run — hide the placeholder.
+      placeholder.remove();
+      return;
+    }
+    placeholder.outerHTML = coverageNoteHtml(group);
+    // Re-bind in case retry-group button was inserted.
+    bindScanDetailClicks(root);
+  } catch (err) {
+    placeholder.innerHTML = `<p class="muted">Could not load coverage note (${escapeHtml(err.message || String(err))}).</p>`;
+  }
 }
 
 function bindCollapseToggles(root) {
@@ -5849,10 +6088,14 @@ function startScanPoll(scanId) {
       renderScanDetail();
       renderScans();
       renderLiveQueue();
-      if (scan.status === "completed" || scan.status === "failed") {
+      if (scan.status === "completed" || scan.status === "failed" || scan.status === "partial_complete" || scan.status === "skipped") {
         stopScanPoll();
-        const statusLabel = scan.status === "completed" ? "completed" : "failed";
-        flash(`Scan #${scanId} ${statusLabel}. ${scan.finding_count ? `${scan.finding_count} finding(s) found.` : "No new findings."}`);
+        const statusLabel = scan.status === "partial_complete" ? "completed with partial coverage"
+          : scan.status === "completed" ? "completed"
+          : scan.status === "skipped" ? "skipped"
+          : "failed";
+        const findingNote = scan.finding_count ? `${scan.finding_count} finding(s) found.` : "No new findings.";
+        flash(`Scan #${scanId} ${statusLabel}. ${scan.status === "completed" || scan.status === "partial_complete" ? findingNote : ""}`);
         await loadData();
       }
     } catch (_) {
@@ -7302,6 +7545,17 @@ function applyRoleRestrictions() {
   if (teamUsersSection) {
     teamUsersSection.style.display = hasPermission("user.manage") ? "" : "none";
   }
+  const diagSection = document.getElementById("scanner-diagnostics-section");
+  if (diagSection) {
+    const isAdminUser = String(state.currentUser?.role || "").toLowerCase() === "admin";
+    diagSection.style.display = isAdminUser ? "" : "none";
+    if (isAdminUser && !window._scannerDiagInit) {
+      window._scannerDiagInit = true;
+      const btn = document.getElementById("refresh-scanner-diag-btn");
+      if (btn) btn.addEventListener("click", () => loadScannerDiagnostics());
+      loadScannerDiagnostics();
+    }
+  }
   const clientsTab = document.querySelector('[data-nav-target="section-clients"]');
   const clientsSection = document.getElementById("section-clients");
   const canManageClients = hasPermission("client.manage");
@@ -8232,6 +8486,57 @@ async function loadTeamUsers() {
     state.teamUsers = data.users || [];
     renderTeamUsers();
   } catch (e) {}
+}
+
+async function loadScannerDiagnostics() {
+  const list = document.getElementById("scanner-diagnostics-list");
+  if (!list) return;
+  list.innerHTML = '<p class="muted" style="font-size:0.78rem">Loading scanner diagnostics…</p>';
+  try {
+    const data = await api("/api/admin/scanner-diagnostics");
+    const scanners = data.scanners || [];
+    if (!scanners.length) {
+      list.innerHTML = '<p class="muted" style="font-size:0.78rem">No scanner data available yet.</p>';
+      return;
+    }
+    list.innerHTML = scanners.map((s) => {
+      const avail = s.available
+        ? `<span class="diag-pill diag-ok">available</span>`
+        : `<span class="diag-pill diag-fail">unavailable</span>`;
+      const partialPct = (s.partial_rate != null) ? `${(s.partial_rate * 100).toFixed(1)}%` : "—";
+      const avg = s.avg_duration_ms != null ? `${Math.round(s.avg_duration_ms)} ms` : "—";
+      const fail = s.last_failure
+        ? `<div class="diag-row"><span>Last failure</span><code>${escapeHtml(s.last_failure.message || "")}</code><span class="muted" style="font-size:0.7rem">${escapeHtml(s.last_failure.timestamp || "")}</span></div>`
+        : `<div class="diag-row"><span>Last failure</span><span class="muted">none recorded</span></div>`;
+      const nucleiExtra = s.nuclei
+        ? `<div class="diag-row"><span>Templates loaded</span><strong>${s.nuclei.templates_loaded ?? 0}</strong></div>
+           <div class="diag-row"><span>Last bootstrap</span><span>${escapeHtml(s.nuclei.last_bootstrap_attempt || "—")} · ${escapeHtml(s.nuclei.last_bootstrap_result || "—")}</span></div>
+           ${(s.nuclei.excluded_patterns || []).length ? `<div class="diag-row"><span>Excluded</span><span class="muted">${escapeHtml((s.nuclei.excluded_patterns || []).join(", "))}</span></div>` : ""}
+           ${s.nuclei.batch_size ? `<div class="diag-row"><span>Batch size</span><span>${s.nuclei.batch_size}</span></div>` : ""}`
+        : "";
+      const missing = (s.missing_deps || []).length
+        ? `<div class="diag-row"><span>Missing deps</span><span class="diag-pill diag-fail">${escapeHtml((s.missing_deps || []).join(", "))}</span></div>`
+        : "";
+      return `
+        <article class="diag-card">
+          <div class="diag-head">
+            <strong>${escapeHtml(scannerLabel(s.id))}</strong>
+            ${avail}
+          </div>
+          <div class="diag-grid">
+            <div class="diag-row"><span>Installed path</span><code>${escapeHtml(s.installed_path || "—")}</code></div>
+            <div class="diag-row"><span>Avg duration (last 50)</span><strong>${avg}</strong></div>
+            <div class="diag-row"><span>Partial rate</span><strong>${partialPct}</strong></div>
+            ${missing}
+            ${nucleiExtra}
+            ${fail}
+          </div>
+        </article>
+      `;
+    }).join("");
+  } catch (err) {
+    list.innerHTML = `<p class="muted" style="font-size:0.78rem">Could not load diagnostics: ${escapeHtml(err.message || String(err))}</p>`;
+  }
 }
 
 function renderTeamUsers() {

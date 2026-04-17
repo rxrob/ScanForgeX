@@ -84,6 +84,38 @@ class ScanManager:
     def list_scanners(self) -> list[dict[str, Any]]:
         return [asdict(item) for item in self.scanner_registry.list_infos()]
 
+    def nuclei_template_diagnostics(self) -> dict[str, Any]:
+        """Snapshot of Nuclei template state for the admin diagnostics panel."""
+        nuclei_scanner = self.scanner_registry.get("nuclei")
+        templates_root = (self.config.base_dir / "tools" / "nuclei-templates")
+        try:
+            template_count = sum(1 for _ in templates_root.rglob("*.yaml")) if templates_root.exists() else 0
+        except Exception:
+            template_count = 0
+        configured = list(self.config.scanner_tools.nuclei_templates)
+        configured_full = list(self.config.scanner_tools.nuclei_full_templates)
+        excluded = list(self.config.scanner_tools.nuclei_excluded_template_patterns or [])
+        last_bootstrap = None
+        try:
+            stamp = templates_root / ".sitewatch-bootstrap-stamp"
+            if stamp.exists():
+                last_bootstrap = {
+                    "at": datetime.fromtimestamp(stamp.stat().st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "result": stamp.read_text(encoding="utf-8").strip()[:200] or "ok",
+                }
+        except Exception:
+            last_bootstrap = None
+        return {
+            "templates_root": str(templates_root),
+            "templates_loaded": template_count,
+            "configured_quick_categories": configured,
+            "configured_full_categories": configured_full,
+            "excluded_patterns": excluded,
+            "batch_size": self.config.scanner_tools.nuclei_batch_size,
+            "last_bootstrap": last_bootstrap,
+            "available": bool(nuclei_scanner and nuclei_scanner.info().available),
+        }
+
     def get_scanner(self, scanner_id: str) -> dict[str, Any] | None:
         scanner = self.scanner_registry.get(scanner_id)
         return asdict(scanner.info()) if scanner else None
@@ -286,6 +318,7 @@ class ScanManager:
         mode: str,
         *,
         request_context: dict[str, Any] | None = None,
+        scan_group_id: str | None = None,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         with self._submission_lock:
             normalized_context = self.normalize_request_context(request_context)
@@ -310,6 +343,7 @@ class ScanManager:
                 scan_reason=normalized_context["scan_reason"],
                 auth_profile_id=int(asset["auth_profile_id"]) if asset.get("auth_profile_id") else None,
                 max_runtime_seconds=max_runtime_seconds,
+                scan_group_id=scan_group_id,
             )
             self.enqueue_scan(scan["id"], asset, scanner_id, mode, max_runtime_seconds)
             return scan, None
@@ -514,7 +548,16 @@ class ScanManager:
             try:
                 result = self._execute_scan_job(scanner, asset, mode, max_runtime_seconds)
                 self._persist_result(scan_id, int(asset["id"]), result)
-                self.database.mark_scan_completed(scan_id)
+                partial_errors = list(getattr(result, "errors", None) or [])
+                if partial_errors:
+                    summary = self._summarize_partial_errors(partial_errors)
+                    self.database.mark_scan_partial_complete(
+                        scan_id,
+                        error_count=len(partial_errors),
+                        error_summary=summary,
+                    )
+                else:
+                    self.database.mark_scan_completed(scan_id)
                 try:
                     alert_ids = self.database.generate_scan_alerts(scan_id)
                     if alert_ids:
@@ -751,6 +794,25 @@ class ScanManager:
         normalized = normalize_scan_result(result, scanner=scanner_id, mode=mode)
         normalized.errors.append(scan_error)
         return normalize_scan_result(normalized, scanner=scanner_id, mode=mode)
+
+    @staticmethod
+    def _summarize_partial_errors(errors: list[ScanError]) -> str:
+        """Build a short human-readable one-liner across partial errors."""
+        if not errors:
+            return ""
+        codes: list[str] = []
+        seen: set[str] = set()
+        for err in errors:
+            code = getattr(err, "code", None) or "error"
+            if code not in seen:
+                codes.append(code)
+                seen.add(code)
+            if len(codes) >= 4:
+                break
+        first_msg = (errors[0].message or "").strip().split("\n")[0]
+        if len(first_msg) > 160:
+            first_msg = first_msg[:157] + "…"
+        return f"{len(errors)} partial issue(s): {', '.join(codes)} — {first_msg}"
 
     def _fail_scan_with_error(self, scan_id: int, *, scanner_id: str, mode: str, error: ScanError) -> None:
         self.database.add_scan_artifacts(

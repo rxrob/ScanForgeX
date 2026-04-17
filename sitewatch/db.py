@@ -448,6 +448,10 @@ class Database:
             self._ensure_column(connection, "scans", "auth_profile_id", "INTEGER")
             self._ensure_column(connection, "scans", "contract_version", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "scans", "max_runtime_seconds", "INTEGER NOT NULL DEFAULT 300")
+            self._ensure_column(connection, "scans", "scan_group_id", "TEXT")
+            self._ensure_column(connection, "scans", "partial_error_count", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(connection, "scans", "error_summary", "TEXT NOT NULL DEFAULT ''")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_scans_group ON scans(scan_group_id)")
             self._ensure_column(connection, "findings", "scanner", "TEXT NOT NULL DEFAULT 'builtin-passive'")
             self._ensure_column(connection, "findings", "category", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "confidence", "TEXT NOT NULL DEFAULT 'medium'")
@@ -844,6 +848,7 @@ class Database:
         scan_reason: str = "",
         auth_profile_id: int | None = None,
         max_runtime_seconds: int = 300,
+        scan_group_id: str | None = None,
     ) -> dict[str, Any]:
         scan: dict[str, Any] | None = None
         with self._lock, self._connect() as connection:
@@ -862,9 +867,10 @@ class Database:
                     status,
                     contract_version,
                     requested_at,
-                    max_runtime_seconds
+                    max_runtime_seconds,
+                    scan_group_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
                 """,
                 (
                     asset_id,
@@ -879,6 +885,7 @@ class Database:
                     CONTRACT_VERSION,
                     utc_now(),
                     max_runtime_seconds,
+                    scan_group_id,
                 ),
             )
             connection.commit()
@@ -937,6 +944,96 @@ class Database:
                 (scan_id,),
             ).fetchone()
             return self._normalize_scan_row(dict(row)) if row else None
+
+    def list_scans_by_group(self, group_id: str) -> list[dict[str, Any]]:
+        if not group_id:
+            return []
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT s.*, a.name AS asset_name, a.base_url AS asset_base_url
+                FROM scans AS s
+                JOIN assets AS a ON a.id = s.asset_id
+                WHERE s.scan_group_id = ?
+                ORDER BY s.id ASC
+                """,
+                (group_id,),
+            ).fetchall()
+            return [self._normalize_scan_row(dict(row)) for row in rows]
+
+    def get_scanner_runtime_stats(self, sample_size: int = 50) -> dict[str, dict[str, Any]]:
+        """Per-scanner aggregates from the most recent runs.
+
+        Returns a dict keyed by scanner id with totals, status counts, an
+        average duration over the sample window, and last failure / partial
+        / run timestamps.
+        """
+        with self._connect() as connection:
+            scanners = [
+                str(row["scanner"])
+                for row in connection.execute(
+                    "SELECT DISTINCT scanner FROM scans"
+                ).fetchall()
+            ]
+            stats: dict[str, dict[str, Any]] = {}
+            for scanner_id in scanners:
+                rows = connection.execute(
+                    """
+                    SELECT id, status, started_at, completed_at, error, error_summary, requested_at
+                    FROM scans
+                    WHERE scanner = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (scanner_id, int(sample_size)),
+                ).fetchall()
+                durations: list[int] = []
+                counts = {"completed": 0, "partial": 0, "skipped": 0, "failed": 0, "queued": 0, "running": 0}
+                last_failure = None
+                last_partial = None
+                last_run_at = None
+                for r in rows:
+                    status = str(r["status"] or "")
+                    if status == "partial_complete":
+                        counts["partial"] += 1
+                        if last_partial is None:
+                            last_partial = {
+                                "scan_id": int(r["id"]),
+                                "at": r["completed_at"],
+                                "summary": r["error_summary"] or "",
+                            }
+                    elif status in counts:
+                        counts[status] += 1
+                    if status == "failed" and last_failure is None:
+                        last_failure = {
+                            "scan_id": int(r["id"]),
+                            "at": r["completed_at"],
+                            "message": r["error"] or "",
+                        }
+                    if last_run_at is None and (r["completed_at"] or r["started_at"] or r["requested_at"]):
+                        last_run_at = r["completed_at"] or r["started_at"] or r["requested_at"]
+                    if r["started_at"] and r["completed_at"]:
+                        try:
+                            start = datetime.fromisoformat(r["started_at"].replace("Z", "+00:00"))
+                            end = datetime.fromisoformat(r["completed_at"].replace("Z", "+00:00"))
+                            ms = int((end - start).total_seconds() * 1000)
+                            if ms >= 0:
+                                durations.append(ms)
+                        except Exception:
+                            pass
+                avg_duration_ms = int(sum(durations) / len(durations)) if durations else None
+                stats[scanner_id] = {
+                    "total_runs": len(rows),
+                    "completed": counts["completed"],
+                    "partial": counts["partial"],
+                    "skipped": counts["skipped"],
+                    "failed": counts["failed"],
+                    "avg_duration_ms": avg_duration_ms,
+                    "last_failure": last_failure,
+                    "last_partial": last_partial,
+                    "last_run_at": last_run_at,
+                }
+            return stats
 
     def list_scans(self, asset_id: int | None = None) -> list[dict[str, Any]]:
         query = """
@@ -1140,6 +1237,38 @@ class Database:
             )
             connection.commit()
         self.add_scan_event(scan_id, "completed", "Security assessment completed.", created_at=completed_at)
+
+    def mark_scan_partial_complete(
+        self,
+        scan_id: int,
+        *,
+        error_count: int,
+        error_summary: str,
+    ) -> None:
+        """Scan produced findings/artifacts but at least one batch or sub-step
+        failed or was skipped. Distinct from `completed` so the UI and reports
+        can be honest about coverage."""
+        with self._lock, self._connect() as connection:
+            completed_at = utc_now()
+            connection.execute(
+                """
+                UPDATE scans
+                SET status = 'partial_complete',
+                    completed_at = ?,
+                    partial_error_count = ?,
+                    error_summary = ?
+                WHERE id = ?
+                """,
+                (completed_at, int(error_count), error_summary[:500], scan_id),
+            )
+            connection.commit()
+        self.add_scan_event(
+            scan_id,
+            "partial_complete",
+            "Security assessment completed with partial coverage.",
+            metadata={"error_count": int(error_count), "error_summary": error_summary[:500]},
+            created_at=completed_at,
+        )
 
     def mark_scan_skipped(self, scan_id: int, reason: str) -> None:
         with self._lock, self._connect() as connection:

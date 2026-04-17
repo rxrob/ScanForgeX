@@ -652,6 +652,80 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
     story.append(stmt_tbl)
     story.append(Spacer(1, 8))
 
+    scan_status = str(scan.get("status") or "")
+    err_details_art = None
+    for _a in tool_outputs:
+        if isinstance(_a, dict) and _a.get("artifact_type") == "error-details":
+            err_details_art = _a
+            break
+    if scan_status in ("partial_complete", "failed", "skipped") or err_details_art:
+        cov_title = "Coverage Note"
+        if scan_status == "partial_complete":
+            cov_intro = (
+                f"This assessment completed with partial coverage. "
+                f"{int(scan.get('partial_error_count') or 0)} scanner step(s) did not finish successfully. "
+                f"Findings shown reflect only what was successfully collected; absence of a finding in a "
+                f"specific area is not proof that the area is clean."
+            )
+            cov_bg = colors.HexColor("#fffbeb")
+            cov_color = colors.HexColor("#78350f")
+        elif scan_status == "failed":
+            cov_intro = (
+                "This assessment did not complete. Findings (if any) below should be considered "
+                "incomplete and the scan should be re-run before drawing conclusions."
+            )
+            cov_bg = colors.HexColor("#fef2f2")
+            cov_color = colors.HexColor("#7f1d1d")
+        elif scan_status == "skipped":
+            cov_intro = (
+                "This assessment was skipped because a prerequisite was not satisfied. "
+                "No coverage was achieved."
+            )
+            cov_bg = colors.HexColor("#f3f4f6")
+            cov_color = colors.HexColor("#374151")
+        else:
+            cov_intro = "One or more scanner steps reported errors during execution."
+            cov_bg = colors.HexColor("#fffbeb")
+            cov_color = colors.HexColor("#78350f")
+        err_summary_text = str(scan.get("error_summary") or "").strip()
+        cov_lines = [cov_intro]
+        if err_summary_text:
+            cov_lines.append(f"Summary: {err_summary_text}")
+        if err_details_art:
+            ed_meta = err_details_art.get("metadata") or {}
+            samples = ed_meta.get("samples") or ed_meta.get("errors") or []
+            if isinstance(samples, list) and samples:
+                shown = samples[:3]
+                cov_lines.append("Examples of steps that did not complete:")
+                for s in shown:
+                    if isinstance(s, dict):
+                        msg = str(s.get("message") or s.get("error") or s)[:180]
+                    else:
+                        msg = str(s)[:180]
+                    cov_lines.append(f"• {msg}")
+        cov_style = ParagraphStyle(
+            "cov", parent=sty["body"], fontSize=9, leading=12,
+            textColor=cov_color, spaceBefore=2, spaceAfter=4,
+        )
+        cov_title_style = ParagraphStyle(
+            "cov_title", parent=sty["body"], fontSize=10, leading=13,
+            textColor=cov_color, fontName="Helvetica-Bold", spaceAfter=4,
+        )
+        cov_body = [Paragraph(_esc(cov_title), cov_title_style)]
+        for line in cov_lines:
+            cov_body.append(Paragraph(_esc(line), cov_style))
+        cov_tbl = Table([[cov_body]], colWidths=[PAGE_W - 2 * MARGIN])
+        cov_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), cov_bg),
+            ("TOPPADDING", (0, 0), (-1, -1), 8),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+            ("LEFTPADDING", (0, 0), (-1, -1), 12),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+            ("ROUNDEDCORNERS", [6, 6, 6, 6]),
+        ]))
+        story.append(cov_tbl)
+        story.append(Spacer(1, 10))
+
     for para_text in textwrap.wrap(exec_summary, width=120):
         story.append(Paragraph(_esc(para_text), sty["body"]))
     story.append(Spacer(1, 12))

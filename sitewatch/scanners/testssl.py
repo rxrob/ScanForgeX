@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -12,12 +13,21 @@ from sitewatch.scanners.models import (
     ScanError,
     ScanResult,
     ScannerExecutionError,
+    ScannerSkippedError,
     UnifiedFinding,
     finding_fingerprint,
     normalize_scan_result,
 )
+
+
 from sitewatch.scanners.subprocess_runner import SafeSubprocessRunner, SubprocessExecutionError
 from sitewatch.scanners.tooling import resolve_configured_tool
+
+
+# testssl.sh shells out to these utilities. If any are missing we cannot
+# produce a meaningful scan, so we surface a structured `skipped` result
+# instead of letting testssl emit a cryptic error mid-run.
+_TESTSSL_REQUIRED_BINARIES = ("hexdump", "dig", "openssl")
 
 
 class TestsslScanner(Scanner):
@@ -76,7 +86,27 @@ class TestsslScanner(Scanner):
     def run(self, asset: dict[str, Any], mode: str = "quick") -> ScanResult:
         executable = self._resolved_executable()
         if not executable:
-            raise RuntimeError("testssl.sh is not installed or not available at the configured path.")
+            raise ScannerSkippedError(
+                "testssl.sh is not installed or not available at the configured path.",
+                code="binary_missing",
+                category="prerequisite",
+                phase="preflight",
+                details={"path_hint": self.config.scanner_tools.testssl_path},
+            )
+
+        missing = self._missing_dependencies()
+        if missing:
+            raise ScannerSkippedError(
+                (
+                    "testssl.sh requires the following system utilities which are not "
+                    f"installed: {', '.join(missing)}. Install them on the host (e.g. "
+                    "util-linux for `hexdump`, dnsutils/bind for `dig`)."
+                ),
+                code="dependency_missing",
+                category="prerequisite",
+                phase="preflight",
+                details={"missing": list(missing)},
+            )
 
         with TemporaryDirectory(prefix="sitewatch-testssl-") as tmpdir:
             output_path = Path(tmpdir) / "testssl.json"
@@ -190,6 +220,10 @@ class TestsslScanner(Scanner):
 
     def _resolved_executable(self) -> str | None:
         return resolve_configured_tool(self.config.scanner_tools.testssl_path, self.config.base_dir)
+
+    @staticmethod
+    def _missing_dependencies() -> list[str]:
+        return [name for name in _TESTSSL_REQUIRED_BINARIES if shutil.which(name) is None]
 
     def _build_artifacts(
         self,

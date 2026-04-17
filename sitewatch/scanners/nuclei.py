@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -12,6 +13,7 @@ from sitewatch.scanners.models import (
     ScanError,
     ScanResult,
     ScannerExecutionError,
+    ScannerSkippedError,
     UnifiedFinding,
     finding_fingerprint,
     normalize_scan_result,
@@ -20,7 +22,15 @@ from sitewatch.scanners.subprocess_runner import SafeSubprocessRunner, Subproces
 from sitewatch.scanners.tooling import resolve_configured_tool
 
 
+_TEMPLATE_BOOTSTRAP_TIMEOUT_SECONDS = 120
+
+
 class NucleiScanner(Scanner):
+    # Process-wide cache so we only attempt the (slow) template download
+    # once per running process. Keyed by templates root path so test
+    # isolation with different base_dirs still works.
+    _bootstrap_lock = threading.Lock()
+    _bootstrap_state: dict[str, tuple[bool, str]] = {}
     scanner_id = "nuclei"
     display_name = "Nuclei"
     description = "Run conservative Nuclei templates and normalize JSONL findings."
@@ -75,7 +85,15 @@ class NucleiScanner(Scanner):
     def run(self, asset: dict[str, Any], mode: str = "quick") -> ScanResult:
         executable = self._resolved_executable()
         if not executable:
-            raise RuntimeError("Nuclei is not installed or not available at the configured path.")
+            raise ScannerSkippedError(
+                "Nuclei binary is not installed or not available at the configured path.",
+                code="binary_missing",
+                category="prerequisite",
+                phase="preflight",
+                details={"path_hint": self.config.scanner_tools.nuclei_path},
+            )
+
+        self._ensure_templates_available(executable)
 
         discovered_urls = asset.get("discovered_urls") or []
 
@@ -198,6 +216,110 @@ class NucleiScanner(Scanner):
             mode=mode,
         )
 
+    def _templates_root(self) -> Path:
+        return self.config.base_dir / ".sitewatch-runtime" / "nuclei" / "home" / "nuclei-templates"
+
+    @staticmethod
+    def _templates_root_has_yaml(root: Path) -> bool:
+        if not root.exists():
+            return False
+        try:
+            for entry in root.rglob("*.yaml"):
+                if entry.is_file():
+                    return True
+        except OSError:
+            return False
+        return False
+
+    def _ensure_templates_available(self, executable: str) -> None:
+        """Ensure the nuclei template bundle is present locally. If missing,
+        run `nuclei -update-templates` once per process. Raises
+        `ScannerSkippedError` if templates remain unavailable so the scan is
+        recorded as `skipped` (not `failed`) with a clear, structured reason.
+        """
+        templates_root = self._templates_root()
+        cache_key = str(templates_root)
+
+        with self._bootstrap_lock:
+            cached = self._bootstrap_state.get(cache_key)
+            if cached is not None:
+                ok, reason = cached
+                if ok:
+                    return
+                raise ScannerSkippedError(
+                    reason,
+                    code="templates_unavailable",
+                    category="prerequisite",
+                    phase="preflight",
+                    details={"templates_root": cache_key},
+                )
+
+            if self._templates_root_has_yaml(templates_root):
+                self._bootstrap_state[cache_key] = (True, "")
+                return
+
+            templates_root.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                execution = self.runner.run(
+                    [
+                        executable,
+                        "-update-templates",
+                        "-duc",
+                        "-silent",
+                    ],
+                    timeout_seconds=_TEMPLATE_BOOTSTRAP_TIMEOUT_SECONDS,
+                    env=self._runtime_env(),
+                )
+            except SubprocessExecutionError as exc:
+                reason = (
+                    "Nuclei template bootstrap timed out after "
+                    f"{_TEMPLATE_BOOTSTRAP_TIMEOUT_SECONDS}s. "
+                    "Run `nuclei -update-templates` manually on the host."
+                )
+                self._bootstrap_state[cache_key] = (False, reason)
+                raise ScannerSkippedError(
+                    reason,
+                    code="templates_unavailable",
+                    category="prerequisite",
+                    phase="preflight",
+                    details={
+                        "templates_root": cache_key,
+                        "stderr_tail": (exc.stderr or "")[-200:],
+                    },
+                ) from exc
+            except RuntimeError as exc:
+                reason = f"Nuclei template bootstrap could not start: {exc}"
+                self._bootstrap_state[cache_key] = (False, reason)
+                raise ScannerSkippedError(
+                    reason,
+                    code="templates_unavailable",
+                    category="prerequisite",
+                    phase="preflight",
+                    details={"templates_root": cache_key},
+                ) from exc
+
+            if not self._templates_root_has_yaml(templates_root):
+                stderr_tail = (execution.stderr or "")[-200:]
+                stdout_tail = (execution.stdout or "")[-200:]
+                reason = (
+                    "Nuclei template bootstrap completed but no templates were found at "
+                    f"{templates_root}. Run `nuclei -update-templates` manually. "
+                    f"stderr={stderr_tail} stdout={stdout_tail}"
+                )
+                self._bootstrap_state[cache_key] = (False, reason)
+                raise ScannerSkippedError(
+                    reason,
+                    code="templates_unavailable",
+                    category="prerequisite",
+                    phase="preflight",
+                    details={
+                        "templates_root": cache_key,
+                        "returncode": execution.returncode,
+                    },
+                )
+
+            self._bootstrap_state[cache_key] = (True, "")
+
     def _resolved_executable(self) -> str | None:
         return resolve_configured_tool(self.config.scanner_tools.nuclei_path, self.config.base_dir)
 
@@ -260,10 +382,10 @@ class NucleiScanner(Scanner):
         # `-timeout` in nuclei is the PER-REQUEST timeout (default 10s), not
         # the overall scan budget. Previously we were passing the entire scan
         # budget (300-480s), which let a single slow template hang the whole
-        # scan and trigger our outer SafeSubprocessRunner timeout. Cap it at
-        # a reasonable per-request value; the overall scan runtime is bounded
-        # by the runner's `timeout_seconds` (max_runtime_seconds(mode)).
-        per_request_timeout = max(5, min(15, self.max_runtime_seconds(mode) // 30 or 10))
+        # scan and trigger our outer SafeSubprocessRunner timeout. Use a
+        # fixed sensible per-request value; the overall scan runtime is
+        # bounded by the runner's `timeout_seconds` (max_runtime_seconds(mode)).
+        per_request_timeout = 10
         args.extend([
             "-jle",
             str(output_path),

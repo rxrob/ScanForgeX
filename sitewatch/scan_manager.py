@@ -19,6 +19,7 @@ from sitewatch.scanners.models import (
     ScanError,
     ScanResult,
     ScannerExecutionError,
+    ScannerSkippedError,
     UnifiedFinding,
     error_artifact,
     normalize_scan_result,
@@ -528,6 +529,23 @@ class ScanManager:
                     len(result.findings),
                     len(result.artifacts),
                 )
+            except ScannerSkippedError as exc:
+                skip_result = self._result_from_error(
+                    scanner_id,
+                    mode,
+                    exc,
+                    existing_result=exc.result,
+                )
+                self._persist_result(scan_id, int(asset["id"]), skip_result)
+                self.logger.warning(
+                    "scan skipped id=%s scanner=%s mode=%s code=%s reason=%s",
+                    scan_id,
+                    scanner_id,
+                    mode,
+                    exc.code,
+                    exc,
+                )
+                self.database.mark_scan_skipped(scan_id, str(exc))
             except ScannerExecutionError as exc:
                 failure_result = self._result_from_error(
                     scanner_id,
@@ -711,6 +729,15 @@ class ScanManager:
                 category=exc.category,
                 phase=exc.phase,
                 retryable=exc.retryable,
+                details=exc.details,
+            )
+        elif isinstance(exc, ScannerSkippedError):
+            scan_error = ScanError(
+                code=exc.code,
+                message=str(exc),
+                category=exc.category,
+                phase=exc.phase,
+                retryable=False,
                 details=exc.details,
             )
         else:

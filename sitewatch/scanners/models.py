@@ -267,3 +267,27 @@ class ScannerExecutionError(RuntimeError):
         self.phase = phase
         self.retryable = retryable
         self.details = dict(details or {})
+
+
+class ScannerSkippedError(RuntimeError):
+    """Raised when a scanner cannot run due to a missing prerequisite
+    (e.g. system dependency, template bundle) and should be reported as
+    `skipped` rather than `failed`. Skipped scans do not generate failure
+    alerts but must still record a clear, structured reason."""
+
+    def __init__(
+        self,
+        message: str,
+        result: ScanResult | None = None,
+        *,
+        code: str = "scanner_skipped",
+        category: str = "prerequisite",
+        phase: str = "preflight",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.result = result
+        self.code = code
+        self.category = category
+        self.phase = phase
+        self.details = dict(details or {})

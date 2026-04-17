@@ -49,10 +49,10 @@
   "scanner_tools": {
     "nuclei_path": "tools/nuclei/nuclei",
     "testssl_path": "tools/testssl.sh/testssl.sh",
-    "nuclei_timeout_seconds": 300,
-    "nuclei_full_timeout_seconds": 480,
-    "testssl_timeout_seconds": 300,
-    "testssl_full_timeout_seconds": 600,
+    "nuclei_timeout_seconds": 60,
+    "nuclei_full_timeout_seconds": 60,
+    "testssl_timeout_seconds": 60,
+    "testssl_full_timeout_seconds": 90,
     "nuclei_templates": [
       "ssl/deprecated-tls.yaml",
       "ssl/detect-ssl-issuer.yaml",

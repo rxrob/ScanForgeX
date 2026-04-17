@@ -1141,6 +1141,26 @@ class Database:
             connection.commit()
         self.add_scan_event(scan_id, "completed", "Security assessment completed.", created_at=completed_at)
 
+    def mark_scan_skipped(self, scan_id: int, reason: str) -> None:
+        with self._lock, self._connect() as connection:
+            completed_at = utc_now()
+            connection.execute(
+                """
+                UPDATE scans
+                SET status = 'skipped', completed_at = ?, error = ?
+                WHERE id = ?
+                """,
+                (completed_at, reason, scan_id),
+            )
+            connection.commit()
+        self.add_scan_event(
+            scan_id,
+            "skipped",
+            "Security assessment skipped.",
+            metadata={"reason": reason},
+            created_at=completed_at,
+        )
+
     def mark_scan_failed(self, scan_id: int, error: str) -> None:
         with self._lock, self._connect() as connection:
             completed_at = utc_now()

@@ -1,5 +1,6 @@
 {pkgs}: {
   deps = [
+    pkgs.util-linux
     pkgs.chromium
     pkgs.systemd
     pkgs.gtk3

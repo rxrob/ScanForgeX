@@ -257,6 +257,13 @@ class NucleiScanner(Scanner):
             args.extend(["-l", str(url_list_path)])
         else:
             args.extend(["-u", str(target_url)])
+        # `-timeout` in nuclei is the PER-REQUEST timeout (default 10s), not
+        # the overall scan budget. Previously we were passing the entire scan
+        # budget (300-480s), which let a single slow template hang the whole
+        # scan and trigger our outer SafeSubprocessRunner timeout. Cap it at
+        # a reasonable per-request value; the overall scan runtime is bounded
+        # by the runner's `timeout_seconds` (max_runtime_seconds(mode)).
+        per_request_timeout = max(5, min(15, self.max_runtime_seconds(mode) // 30 or 10))
         args.extend([
             "-jle",
             str(output_path),
@@ -270,7 +277,7 @@ class NucleiScanner(Scanner):
             "-bs",
             str(self.config.scanner_tools.nuclei_bulk_size),
             "-timeout",
-            str(self.max_runtime_seconds(mode)),
+            str(per_request_timeout),
             "-retries",
             "0",
             "-nc",

@@ -83,15 +83,20 @@
       "ssl/ssl-dns-names.yaml",
       "ssl/untrusted-root-certificate.yaml",
       "ssl/wildcard-tls.yaml",
-      "http/cves/2021",
-      "http/cves/2022",
       "http/cves/2023",
       "http/cves/2024",
-      "http/vulnerabilities",
-      "http/technologies"
+      "http/vulnerabilities/generic",
+      "http/vulnerabilities/wordpress",
+      "http/vulnerabilities/other"
     ],
     "nuclei_rate_limit": 10,
     "nuclei_concurrency": 4,
-    "nuclei_bulk_size": 1
+    "nuclei_bulk_size": 1,
+    "nuclei_excluded_template_patterns": [
+      "origin-ip",
+      "/technologies/",
+      "technologies.yaml"
+    ],
+    "nuclei_batch_size": 6
   }
 }

@@ -253,5 +253,9 @@ def load_config(base_dir: Path) -> AppConfig:
             nuclei_rate_limit=int(merged["scanner_tools"]["nuclei_rate_limit"]),
             nuclei_concurrency=int(merged["scanner_tools"]["nuclei_concurrency"]),
             nuclei_bulk_size=int(merged["scanner_tools"]["nuclei_bulk_size"]),
+            nuclei_excluded_template_patterns=[
+                str(item) for item in merged["scanner_tools"].get("nuclei_excluded_template_patterns", [])
+            ],
+            nuclei_batch_size=max(1, int(merged["scanner_tools"].get("nuclei_batch_size", 6))),
         ),
     )

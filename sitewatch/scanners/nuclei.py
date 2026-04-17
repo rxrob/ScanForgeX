@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -23,6 +25,9 @@ from sitewatch.scanners.tooling import resolve_configured_tool
 
 
 _TEMPLATE_BOOTSTRAP_TIMEOUT_SECONDS = 120
+_MIN_BATCH_BUDGET_SECONDS = 8
+
+_logger = logging.getLogger("sitewatch.scanners.nuclei")
 
 
 class NucleiScanner(Scanner):
@@ -96,69 +101,172 @@ class NucleiScanner(Scanner):
         self._ensure_templates_available(executable)
 
         discovered_urls = asset.get("discovered_urls") or []
+        templates = self._templates_for_mode(mode)
+        if not templates:
+            return normalize_scan_result(
+                ScanResult(
+                    scanner=self.scanner_id,
+                    mode=mode,
+                    findings=[],
+                    artifacts=[],
+                    errors=[
+                        ScanError(
+                            code="no_templates_configured",
+                            message="No Nuclei templates remained after applying the exclusion filter.",
+                            category="scanner",
+                            phase="preflight",
+                        )
+                    ],
+                ),
+                scanner=self.scanner_id,
+                mode=mode,
+            )
+
+        batch_size = max(1, self.config.scanner_tools.nuclei_batch_size)
+        batches = [templates[i:i + batch_size] for i in range(0, len(templates), batch_size)]
+        total_budget = self.max_runtime_seconds(mode)
+        per_batch_cap = max(_MIN_BATCH_BUDGET_SECONDS, total_budget // max(1, len(batches)))
+
+        combined_jsonl: list[str] = []
+        combined_stdout: list[str] = []
+        combined_stderr: list[str] = []
+        combined_args: list[str] = []
+        last_returncode: int | None = None
+        partial_errors: list[ScanError] = []
+        first_args: list[str] = []
+        started = time.monotonic()
+        completed_batches = 0
+        skipped_batches = 0
 
         with TemporaryDirectory(prefix="sitewatch-nuclei-") as tmpdir:
-            output_path = Path(tmpdir) / "nuclei.jsonl"
-            url_list_path = None
+            url_list_path: Path | None = None
             if discovered_urls:
                 url_list_path = Path(tmpdir) / "targets.txt"
                 url_list_path.write_text("\n".join(discovered_urls), encoding="utf-8")
-            args = self._build_args(executable, asset["base_url"], output_path, mode, url_list_path=url_list_path)
-            try:
-                execution = self.runner.run(
-                    args,
-                    timeout_seconds=self.max_runtime_seconds(mode),
-                    env=self._runtime_env(),
+
+            for batch_index, batch in enumerate(batches):
+                elapsed = time.monotonic() - started
+                remaining = total_budget - elapsed
+                if remaining < _MIN_BATCH_BUDGET_SECONDS:
+                    skipped_batches = len(batches) - batch_index
+                    partial_errors.append(
+                        ScanError(
+                            code="batch_budget_exhausted",
+                            message=(
+                                f"Stopped after {batch_index}/{len(batches)} batches — "
+                                f"only {remaining:.1f}s remained of {total_budget}s scan budget."
+                            ),
+                            category="scanner",
+                            phase="execution",
+                            details={
+                                "completed_batches": batch_index,
+                                "total_batches": len(batches),
+                                "skipped_batches": skipped_batches,
+                            },
+                        )
+                    )
+                    _logger.info(
+                        "nuclei batch budget exhausted: %d/%d batches done, %d skipped",
+                        batch_index, len(batches), skipped_batches,
+                    )
+                    break
+
+                batch_budget = max(_MIN_BATCH_BUDGET_SECONDS, min(per_batch_cap, int(remaining)))
+                batch_output_path = Path(tmpdir) / f"nuclei-batch-{batch_index}.jsonl"
+                args = self._build_args(
+                    executable,
+                    asset["base_url"],
+                    batch_output_path,
+                    templates=batch,
+                    url_list_path=url_list_path,
                 )
-            except SubprocessExecutionError as exc:
-                raw_output = output_path.read_text(encoding="utf-8") if output_path.exists() else ""
-                artifacts = self._build_artifacts(raw_output, exc.command, exc.stdout, exc.stderr, exc.returncode, exc.duration_ms)
-                raise ScannerExecutionError(
-                    str(exc),
-                    normalize_scan_result(
-                        ScanResult(
-                            scanner=self.scanner_id,
-                            mode=mode,
-                            artifacts=artifacts,
-                            errors=[
+                if not first_args:
+                    first_args = list(args)
+
+                try:
+                    execution = self.runner.run(
+                        args,
+                        timeout_seconds=batch_budget,
+                        env=self._runtime_env(),
+                    )
+                    last_returncode = execution.returncode
+                    combined_args.extend(args)
+                    combined_stdout.append(f"--- batch {batch_index + 1}/{len(batches)} ({len(batch)} templates, {batch_budget}s budget) ---\n{execution.stdout}")
+                    if execution.stderr.strip():
+                        combined_stderr.append(f"--- batch {batch_index + 1}/{len(batches)} ---\n{execution.stderr}")
+                    if batch_output_path.exists():
+                        combined_jsonl.append(batch_output_path.read_text(encoding="utf-8"))
+                    if execution.returncode != 0:
+                        combined_text = f"{execution.stdout}\n{execution.stderr}".lower()
+                        if "no templates provided for scan" in combined_text:
+                            partial_errors.append(
                                 ScanError(
-                                    code="tool_timeout" if exc.timed_out else "tool_execution_failed",
-                                    message=str(exc),
+                                    code="non_zero_exit",
+                                    message=f"Batch {batch_index + 1}: templates not loaded.",
                                     category="scanner",
                                     phase="execution",
-                                    retryable=bool(exc.timed_out),
-                                    details={"returncode": exc.returncode, "duration_ms": exc.duration_ms},
+                                    details={"returncode": execution.returncode, "batch_index": batch_index},
                                 )
-                            ],
-                        ),
-                        scanner=self.scanner_id,
-                        mode=mode,
-                    ),
-                    code="tool_timeout" if exc.timed_out else "tool_execution_failed",
-                    category="scanner",
-                    phase="execution",
-                    retryable=bool(exc.timed_out),
-                ) from exc
-            raw_output = output_path.read_text(encoding="utf-8") if output_path.exists() else ""
+                            )
+                        else:
+                            partial_errors.append(
+                                ScanError(
+                                    code="non_zero_exit",
+                                    message=f"Batch {batch_index + 1} exited with code {execution.returncode}.",
+                                    category="scanner",
+                                    phase="execution",
+                                    details={"returncode": execution.returncode, "batch_index": batch_index},
+                                )
+                            )
+                    completed_batches += 1
+                except SubprocessExecutionError as exc:
+                    if batch_output_path.exists():
+                        # Salvage any findings emitted before the timeout.
+                        combined_jsonl.append(batch_output_path.read_text(encoding="utf-8"))
+                    combined_args.extend(exc.command or args)
+                    if exc.stdout:
+                        combined_stdout.append(f"--- batch {batch_index + 1}/{len(batches)} (TIMED OUT) ---\n{exc.stdout}")
+                    if exc.stderr:
+                        combined_stderr.append(f"--- batch {batch_index + 1}/{len(batches)} ---\n{exc.stderr}")
+                    last_returncode = exc.returncode
+                    partial_errors.append(
+                        ScanError(
+                            code="tool_timeout" if exc.timed_out else "tool_execution_failed",
+                            message=f"Batch {batch_index + 1}: {exc}",
+                            category="scanner",
+                            phase="execution",
+                            retryable=bool(exc.timed_out),
+                            details={
+                                "returncode": exc.returncode,
+                                "duration_ms": exc.duration_ms,
+                                "batch_index": batch_index,
+                                "batch_templates": list(batch),
+                            },
+                        )
+                    )
+                    _logger.warning(
+                        "nuclei batch %d/%d failed (%s) — continuing with remaining batches",
+                        batch_index + 1, len(batches),
+                        "timeout" if exc.timed_out else "error",
+                    )
+                    # Don't abort the scan — keep going with the next batch.
+                    continue
+
+        raw_output = "\n".join(combined_jsonl)
         artifacts = self._build_artifacts(
             raw_output,
-            execution.args,
-            execution.stdout,
-            execution.stderr,
-            execution.returncode,
-            execution.duration_ms,
+            combined_args or first_args,
+            "\n".join(combined_stdout),
+            "\n".join(combined_stderr),
+            last_returncode,
+            int((time.monotonic() - started) * 1000),
         )
 
-        if execution.returncode != 0:
-            combined_output = f"{execution.stdout}\n{execution.stderr}".lower()
-            if "no templates provided for scan" in combined_output:
-                message = "Nuclei templates are not installed locally. Run `nuclei -update-templates` once."
-            else:
-                message = (
-                    execution.stderr.strip()
-                    or execution.stdout.strip()
-                    or f"Nuclei exited with code {execution.returncode}."
-                )
+        # Hard failure only when nothing succeeded AND nothing was salvaged.
+        if completed_batches == 0 and not raw_output.strip():
+            message = "All Nuclei batches failed before producing any output."
+            if partial_errors:
+                message = partial_errors[0].message
             raise ScannerExecutionError(
                 message,
                 normalize_scan_result(
@@ -166,22 +274,22 @@ class NucleiScanner(Scanner):
                         scanner=self.scanner_id,
                         mode=mode,
                         artifacts=artifacts,
-                        errors=[
+                        errors=partial_errors or [
                             ScanError(
                                 code="non_zero_exit",
                                 message=message,
                                 category="scanner",
                                 phase="execution",
-                                details={"returncode": execution.returncode},
                             )
                         ],
                     ),
                     scanner=self.scanner_id,
                     mode=mode,
                 ),
-                code="non_zero_exit",
+                code=partial_errors[0].code if partial_errors else "non_zero_exit",
                 category="scanner",
                 phase="execution",
+                retryable=any(e.retryable for e in partial_errors),
             )
 
         try:
@@ -210,8 +318,20 @@ class NucleiScanner(Scanner):
                 category="parser",
                 phase="parse",
             ) from exc
+
+        _logger.info(
+            "nuclei scan complete: mode=%s templates=%d batches=%d/%d findings=%d duration=%.1fs",
+            mode, len(templates), completed_batches, len(batches), len(findings),
+            time.monotonic() - started,
+        )
         return normalize_scan_result(
-            ScanResult(scanner=self.scanner_id, mode=mode, findings=findings, artifacts=artifacts),
+            ScanResult(
+                scanner=self.scanner_id,
+                mode=mode,
+                findings=findings,
+                artifacts=artifacts,
+                errors=partial_errors,
+            ),
             scanner=self.scanner_id,
             mode=mode,
         )
@@ -368,8 +488,8 @@ class NucleiScanner(Scanner):
         executable: str,
         target_url: str,
         output_path: Path,
-        mode: str,
         *,
+        templates: list[str],
         url_list_path: Path | None = None,
     ) -> list[str]:
         args = [
@@ -380,11 +500,9 @@ class NucleiScanner(Scanner):
         else:
             args.extend(["-u", str(target_url)])
         # `-timeout` in nuclei is the PER-REQUEST timeout (default 10s), not
-        # the overall scan budget. Previously we were passing the entire scan
-        # budget (300-480s), which let a single slow template hang the whole
-        # scan and trigger our outer SafeSubprocessRunner timeout. Use a
-        # fixed sensible per-request value; the overall scan runtime is
-        # bounded by the runner's `timeout_seconds` (max_runtime_seconds(mode)).
+        # the overall scan budget. The overall scan runtime is bounded by
+        # the runner's `timeout_seconds` (per-batch budget, derived from the
+        # total scan budget).
         per_request_timeout = 10
         args.extend([
             "-jle",
@@ -405,17 +523,36 @@ class NucleiScanner(Scanner):
             "-nc",
             "-no-interactsh",
         ])
-        for template in self._templates_for_mode(mode):
+        for template in templates:
             args.extend(["-t", self._resolve_template_path(template)])
         return args
 
     def _templates_for_mode(self, mode: str) -> list[str]:
-        templates = list(self.config.scanner_tools.nuclei_templates)
-        if mode == "full":
-            for template in self.config.scanner_tools.nuclei_full_templates:
+        templates: list[str] = []
+        for source in (
+            self.config.scanner_tools.nuclei_templates,
+            self.config.scanner_tools.nuclei_full_templates if mode == "full" else (),
+        ):
+            for template in source:
                 if template not in templates:
                     templates.append(template)
-        return templates
+        return self._apply_exclusions(templates)
+
+    def _apply_exclusions(self, templates: list[str]) -> list[str]:
+        patterns = [p for p in (self.config.scanner_tools.nuclei_excluded_template_patterns or []) if p]
+        if not patterns:
+            return templates
+        kept: list[str] = []
+        dropped: list[str] = []
+        for template in templates:
+            normalized = template.replace("\\", "/")
+            if any(p in normalized for p in patterns):
+                dropped.append(template)
+                continue
+            kept.append(template)
+        if dropped:
+            _logger.info("nuclei excluded %d templates by pattern: %s", len(dropped), ", ".join(dropped))
+        return kept
 
     def _runtime_env(self) -> dict[str, str]:
         runtime_root = self.config.base_dir / ".sitewatch-runtime" / "nuclei"

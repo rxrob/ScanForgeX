@@ -3206,10 +3206,106 @@ article.scan.scan-priority-high {
   box-shadow: 0 4px 24px rgba(85, 69, 44, 0.06);
 }
 .first-run-card--solo {
-  justify-content: flex-start;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
 }
 .first-run-card--solo .first-run-hero {
-  max-width: 720px;
+  max-width: 520px;
+}
+
+.first-run-illustration {
+  margin: 0;
+  flex: 1 1 320px;
+  min-width: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.5rem;
+  padding: 0.75rem 0.25rem 0.25rem;
+}
+
+.fri-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.25rem 0.1rem;
+  background: linear-gradient(135deg, rgba(220, 196, 144, 0.12), rgba(120, 165, 140, 0.10));
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+.fri-step {
+  display: grid;
+  grid-template-columns: auto auto;
+  grid-template-rows: auto auto;
+  column-gap: 0.5rem;
+  align-items: center;
+  padding: 0.35rem 0.4rem;
+}
+
+.fri-icon {
+  grid-row: 1 / span 2;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  color: var(--accent, #2f6d52);
+  flex-shrink: 0;
+}
+
+.fri-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.fri-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.1;
+}
+
+.fri-hint {
+  font-size: 0.72rem;
+  color: var(--muted);
+  line-height: 1.1;
+}
+
+.fri-arrow {
+  grid-row: 1 / span 2;
+  margin: 0 0.15rem 0 0.35rem;
+  color: var(--border);
+  font-size: 1rem;
+  align-self: center;
+}
+
+.fri-step:last-child .fri-arrow {
+  display: none;
+}
+
+.fri-caption {
+  font-size: 0.7rem;
+  color: var(--muted);
+  text-align: center;
+  font-style: italic;
+}
+
+@media (max-width: 720px) {
+  .first-run-card--solo .first-run-hero {
+    max-width: none;
+  }
+  .first-run-illustration {
+    flex-basis: 100%;
+  }
 }
 
 .first-run-hero {

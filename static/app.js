@@ -1142,6 +1142,12 @@ function renderFirstRunCard() {
   }
 
   el.style.display = "";
+  const steps = [
+    { label: "Register", hint: "Add your asset", icon: "M4 7h16M4 12h16M4 17h10" },
+    { label: "Verify", hint: "Prove ownership", icon: "M5 12l4 4L19 6" },
+    { label: "Scan", hint: "Run passive checks", icon: "M11 4a7 7 0 105.2 11.7L21 20" },
+    { label: "Report", hint: "Share with client", icon: "M6 3h9l5 5v13H6zM14 3v6h6" },
+  ];
   el.innerHTML = `
     <div class="first-run-card first-run-card--solo">
       <div class="first-run-hero">
@@ -1153,6 +1159,23 @@ function renderFirstRunCard() {
           <button type="button" class="secondary" data-goto="section-register">Run a passive scan</button>
         </div>
       </div>
+      <figure class="first-run-illustration" aria-hidden="true">
+        <ol class="fri-steps">
+          ${steps.map((s, i) => `
+            <li class="fri-step">
+              <span class="fri-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="${s.icon}"></path>
+                </svg>
+              </span>
+              <span class="fri-label">${s.label}</span>
+              <span class="fri-hint">${s.hint}</span>
+              ${i < steps.length - 1 ? `<span class="fri-arrow">→</span>` : ""}
+            </li>
+          `).join("")}
+        </ol>
+        <figcaption class="fri-caption">Example workflow — no real scans yet</figcaption>
+      </figure>
     </div>
   `;
 

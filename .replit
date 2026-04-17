@@ -43,3 +43,7 @@ run = ["python3", "app.py"]
 
 [userenv.shared]
 PORT = "5000"
+
+[postMerge]
+path = "scripts/post-merge.sh"
+timeoutMs = 120000

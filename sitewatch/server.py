@@ -1093,50 +1093,87 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             )
             return
 
-        scanner_id = str(payload.get("scanner") or "builtin-passive")
-        mode = self.server.state.scan_manager.normalize_mode(scanner_id, payload.get("mode"))
-        scanner = self.server.state.scan_manager.get_scanner(scanner_id)
-        if not scanner:
-            self._json_error("unknown_scanner", f"Unknown scanner '{scanner_id}'.", category="validation", phase="request")
-            return
-        if not scanner["available"]:
-            self._json_error(
-                "scanner_unavailable",
-                (
-                    f"Scanner '{scanner_id}' is unavailable. "
-                    f"Expected binary: {scanner['path_hint'] or scanner_id}"
-                ),
-                category="validation",
-                phase="request",
-            )
-            return
-        if mode not in scanner.get("supported_modes", ["quick"]):
-            self._json_error(
-                "unsupported_mode",
-                f"Scanner '{scanner_id}' does not support mode '{mode}'.",
-                category="validation",
-                phase="request",
-            )
-            return
-        scan, validation_error = self.server.state.scan_manager.submit_scan(
-            asset,
-            scanner_id,
-            mode,
-            request_context=self._scan_request_context(payload),
-        )
-        if validation_error:
-            self._json_response({"ok": False, "error": validation_error}, response_status_for_error(validation_error))
+        scanner_field = payload.get("scanner")
+        # Fan-out: scanner can be "all" (every available scanner), a list of
+        # scanner ids, or a single id (legacy single-job submission).
+        scanner_ids: list[str]
+        if isinstance(scanner_field, list):
+            scanner_ids = [str(item) for item in scanner_field if str(item).strip()]
+        elif isinstance(scanner_field, str) and scanner_field.strip().lower() == "all":
+            scanner_ids = [
+                s["id"] for s in self.server.state.scan_manager.list_scanners()
+                if s.get("available") and s.get("id") != "zap-report"
+            ]
+        else:
+            scanner_ids = [str(scanner_field or "builtin-passive")]
+
+        if not scanner_ids:
+            self._json_error("unknown_scanner", "No scanner could be resolved.", category="validation", phase="request")
             return
 
-        if scan is None:
-            self._json_error(
-                "scan_queue_failed",
-                "Unable to queue the scan right now.",
-                category="scanner",
-                phase="submission",
+        is_fanout = len(scanner_ids) > 1
+        request_context = self._scan_request_context(payload)
+        results: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+
+        for scanner_id in scanner_ids:
+            mode = self.server.state.scan_manager.normalize_mode(scanner_id, payload.get("mode"))
+            scanner = self.server.state.scan_manager.get_scanner(scanner_id)
+            if not scanner:
+                errors.append({"scanner": scanner_id, "code": "unknown_scanner", "message": f"Unknown scanner '{scanner_id}'."})
+                continue
+            if not scanner["available"]:
+                errors.append({
+                    "scanner": scanner_id,
+                    "code": "scanner_unavailable",
+                    "message": f"Scanner '{scanner_id}' is unavailable. Expected binary: {scanner['path_hint'] or scanner_id}",
+                })
+                continue
+            if mode not in scanner.get("supported_modes", ["quick"]):
+                errors.append({
+                    "scanner": scanner_id,
+                    "code": "unsupported_mode",
+                    "message": f"Scanner '{scanner_id}' does not support mode '{mode}'.",
+                })
+                continue
+            scan, validation_error = self.server.state.scan_manager.submit_scan(
+                asset,
+                scanner_id,
+                mode,
+                request_context=request_context,
+            )
+            if validation_error:
+                errors.append({"scanner": scanner_id, **validation_error})
+                continue
+            if scan is None:
+                errors.append({
+                    "scanner": scanner_id,
+                    "code": "scan_queue_failed",
+                    "message": "Unable to queue the scan right now.",
+                })
+                continue
+            results.append(scan)
+
+        if not is_fanout:
+            # Preserve legacy single-scanner contract for older clients.
+            if results:
+                self._json_response(results[0], HTTPStatus.CREATED)
+                return
+            err = errors[0] if errors else {"code": "scan_queue_failed", "message": "Unable to queue the scan."}
+            self._json_response(
+                {"ok": False, "error": {k: v for k, v in err.items() if k != "scanner"}},
+                response_status_for_error(err),
             )
             return
-        self._json_response(scan, HTTPStatus.CREATED)
+
+        if not results:
+            self._json_response(
+                {"ok": False, "error": {"code": "scan_queue_failed", "message": "No scanners could be queued."}, "errors": errors},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+
+        self._json_response({"ok": True, "scans": results, "errors": errors}, HTTPStatus.CREATED)
 
     def _queue_test_target_scan(self) -> None:
         if not self._require_permission("scan.create"):

@@ -21,13 +21,13 @@
     "user_agent": "SiteWatch/0.1 (+authorized-security-assessment)"
   },
   "queue": {
-    "max_concurrent_scans": 1,
-    "max_queued_scans": 4,
+    "max_concurrent_scans": 3,
+    "max_queued_scans": 6,
     "per_asset_cooldown_seconds": 15,
     "per_asset_window_seconds": 600,
-    "per_asset_max_submissions": 4,
+    "per_asset_max_submissions": 9,
     "per_user_window_seconds": 600,
-    "per_user_max_submissions": 10,
+    "per_user_max_submissions": 18,
     "queued_scan_ttl_seconds": 900,
     "running_scan_grace_seconds": 20,
     "watchdog_interval_seconds": 10

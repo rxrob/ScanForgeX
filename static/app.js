@@ -3062,7 +3062,31 @@ function renderAssetScanActions(detail) {
     return `<p class="empty">No scanners are registered.</p>`;
   }
 
+  // Show "Run all scanners (parallel)" only if 2+ scanners are available
+  // and at least one non-passive mode is currently allowed for this asset.
+  const availableScanners = scanners.filter((s) => s.available);
+  const anyAllowed = availableScanners.some((scanner) => {
+    const modes = scanner.supported_modes?.length ? scanner.supported_modes : ["quick"];
+    return modes.some((mode) => evaluateScanEligibility(asset, scanner.id, mode).allowed);
+  });
+  const runAllBlock = (availableScanners.length >= 2 && anyAllowed)
+    ? `
+      <div class="scan-action-bulk">
+        <button
+          type="button"
+          class="primary"
+          data-run-all-scanners="${asset.id}"
+          title="Queue every available scanner in parallel — results stream in as each finishes."
+        >
+          Run all scanners (parallel)
+        </button>
+        <span class="muted">Runs ${availableScanners.length} scanners concurrently · partial results appear as each completes</span>
+      </div>
+    `
+    : "";
+
   return `
+    ${runAllBlock}
     <div class="scan-action-grid">
       ${scanners.map((scanner) => {
         const supportedModes = scanner.supported_modes?.length ? scanner.supported_modes : ["quick"];
@@ -3256,6 +3280,43 @@ function renderAssetDetail() {
         flash(error.message, true);
       } finally {
         button.disabled = false;
+      }
+    });
+  });
+
+  detailEl.querySelectorAll("[data-run-all-scanners]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const assetId = Number(button.dataset.runAllScanners);
+      button.disabled = true;
+      const originalText = button.textContent;
+      button.textContent = "Queueing parallel scans…";
+      try {
+        const result = await api("/api/scans", {
+          method: "POST",
+          body: JSON.stringify({
+            asset_id: assetId,
+            scanner: "all",
+            scan_reason: getCurrentScanReason() || "Parallel multi-scanner run from asset controls.",
+          }),
+        });
+        const queued = Array.isArray(result?.scans) ? result.scans : [];
+        const failed = Array.isArray(result?.errors) ? result.errors : [];
+        if (queued.length) {
+          state.selectedScanId = queued[0].id;
+          const names = queued.map((s) => getScanner(s.scanner)?.name || s.scanner).join(", ");
+          flash(`Queued ${queued.length} scanner${queued.length > 1 ? "s" : ""} in parallel: ${names}. Results will stream in as each completes.`);
+        }
+        if (failed.length) {
+          const detail = failed.map((e) => `${e.scanner}: ${e.message || e.code || "error"}`).join(" · ");
+          flash(`${failed.length} scanner${failed.length > 1 ? "s" : ""} could not be queued — ${detail}`, true);
+        }
+        await loadData();
+        queued.forEach((s) => startScanPoll(s.id));
+      } catch (error) {
+        flash(error.message, true);
+      } finally {
+        button.disabled = false;
+        button.textContent = originalText;
       }
     });
   });

@@ -459,6 +459,28 @@ th {
   gap: 1rem;
 }
 
+.scan-action-bulk {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.7rem 0.85rem;
+  margin-bottom: 0.9rem;
+  background: linear-gradient(135deg, rgba(58, 122, 254, 0.08), rgba(58, 122, 254, 0.02));
+  border: 1px solid rgba(58, 122, 254, 0.25);
+  border-radius: 8px;
+}
+
+.scan-action-bulk button.primary {
+  white-space: nowrap;
+}
+
+.scan-action-bulk .muted {
+  font-size: 0.82rem;
+  flex: 1;
+  min-width: 200px;
+}
+
 .scan-action-grid {
   display: grid;
   gap: 1rem;

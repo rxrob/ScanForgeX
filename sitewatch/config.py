@@ -28,6 +28,16 @@ class ScannerToolSettings:
     nuclei_rate_limit: int
     nuclei_concurrency: int
     nuclei_bulk_size: int
+    # Substring patterns; any template path that contains one of these
+    # is dropped from the effective template set. Used to keep noisy or
+    # privacy-sensitive checks (origin-ip, technology fingerprinting) out
+    # of routine scans.
+    nuclei_excluded_template_patterns: list[str]
+    # Max number of templates per nuclei invocation. The scanner splits the
+    # full template list into batches of this size and runs them
+    # sequentially against a shared time budget so a single slow template
+    # category cannot block the rest of the scan.
+    nuclei_batch_size: int
 
 
 @dataclass(slots=True)
@@ -172,6 +182,12 @@ def load_config(base_dir: Path) -> AppConfig:
             "nuclei_rate_limit": 10,
             "nuclei_concurrency": 4,
             "nuclei_bulk_size": 1,
+            "nuclei_excluded_template_patterns": [
+                "origin-ip",
+                "/technologies/",
+                "technologies.yaml",
+            ],
+            "nuclei_batch_size": 6,
         },
     }
     config_path = base_dir / "config.json"

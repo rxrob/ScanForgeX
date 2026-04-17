@@ -1,5 +1,7 @@
 {pkgs}: {
   deps = [
+    pkgs.dnsutils
+    pkgs.bind
     pkgs.util-linux
     pkgs.chromium
     pkgs.systemd

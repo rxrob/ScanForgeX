@@ -442,6 +442,11 @@ th {
   background: var(--high);
 }
 
+.badge-skipped {
+  background: var(--medium);
+  color: #1c1300;
+}
+
 .detail-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1877,10 +1882,27 @@ th {
 
 .story-failed {
   color: var(--high);
-  font-style: italic;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.story-skipped {
+  color: var(--medium);
+  font-weight: 600;
+}
+
+.scan-failure-hint {
+  margin: 0.3rem 0 0;
+  padding: 0.45rem 0.6rem;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.04);
+  border-left: 3px solid var(--medium);
+  border-radius: 4px;
+}
+
+.scan-failure-hint strong {
+  color: var(--brand-deep);
 }
 
 .scan-next-hint {

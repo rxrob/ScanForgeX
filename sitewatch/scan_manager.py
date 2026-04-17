@@ -545,7 +545,7 @@ class ScanManager:
                     exc.code,
                     exc,
                 )
-                self.database.mark_scan_skipped(scan_id, str(exc))
+                self.database.mark_scan_skipped(scan_id, f"[{exc.code}] {exc}")
             except ScannerExecutionError as exc:
                 failure_result = self._result_from_error(
                     scanner_id,
@@ -561,7 +561,7 @@ class ScanManager:
                     mode,
                     exc,
                 )
-                self.database.mark_scan_failed(scan_id, str(exc))
+                self.database.mark_scan_failed(scan_id, f"[{exc.code}] {exc}")
                 try:
                     self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))
                 except Exception:
@@ -580,7 +580,7 @@ class ScanManager:
                     mode,
                     exc,
                 )
-                self.database.mark_scan_failed(scan_id, str(exc))
+                self.database.mark_scan_failed(scan_id, f"[scanner_unhandled_exception] {exc}")
                 try:
                     self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))
                 except Exception:
@@ -757,7 +757,7 @@ class ScanManager:
             scan_id,
             [error_artifact(scanner_id, error)],
         )
-        self.database.mark_scan_failed(scan_id, error.message)
+        self.database.mark_scan_failed(scan_id, f"[{error.code}] {error.message}")
 
     _SCHEDULER_INTERVAL_SECONDS = 30
 

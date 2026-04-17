@@ -234,6 +234,113 @@ function modeLabel(mode, scannerId = "") {
   return mode === "full" ? "Full" : "Quick";
 }
 
+function scannerDisplayName(scannerId) {
+  if (scannerId === "testssl") return "TestSSL";
+  if (scannerId === "nuclei") return "Nuclei";
+  if (scannerId === "builtin-passive") return "Passive scan";
+  return scannerId || "Scanner";
+}
+
+// Pulls the structured `[code]` prefix out of an error/skip message that
+// scan_manager writes into the `scans.error` column. Returns
+// `{ code, message }`. If no code prefix is present, code is "".
+function parseScanFailureCode(scan) {
+  const raw = (scan && scan.error) ? String(scan.error) : "";
+  const match = raw.match(/^\[([a-z0-9_]+)\]\s*([\s\S]*)$/i);
+  if (match) {
+    return { code: match[1], message: match[2] || "" };
+  }
+  return { code: "", message: raw };
+}
+
+// Maps a scan + structured error code to a short, human label like
+// "TestSSL unavailable — missing dependency". Falls back to the raw
+// error text when the code is unrecognized.
+function scanFailureLabel(scan) {
+  const { code, message } = parseScanFailureCode(scan);
+  const tool = scannerDisplayName(scan && scan.scanner);
+  const status = scan && scan.status;
+
+  switch (code) {
+    case "binary_missing":
+      return `${tool} unavailable — not installed`;
+    case "dependency_missing":
+      return `${tool} unavailable — missing system dependency`;
+    case "templates_unavailable":
+      return "Nuclei templates not loaded";
+    case "tool_timeout": {
+      const cap = scan && scan.max_runtime_seconds;
+      return cap ? `Scan timed out after ${cap}s` : "Scan timed out";
+    }
+    case "runtime_limit_exceeded": {
+      const cap = scan && scan.max_runtime_seconds;
+      return cap ? `Scan exceeded ${cap}s runtime cap` : "Scan exceeded runtime cap";
+    }
+    case "tool_execution_failed":
+      return `${tool} execution failed`;
+    case "non_zero_exit":
+      return `${tool} reported a tool error`;
+    case "parse_failure":
+      return `${tool} produced output we could not parse`;
+    case "host_not_allowlisted":
+      return "Target host is no longer in the allowlist";
+    case "asset_scope_rejected":
+      return "Asset scope policy rejected this scan";
+    case "unknown_scanner":
+      return "Scanner is not registered";
+    case "unsupported_mode":
+      return `${tool} does not support this scan mode`;
+    case "scanner_unhandled_exception":
+      return `${tool} hit an unexpected error`;
+    default:
+      if (status === "skipped") return `${tool} skipped`;
+      return message || `${tool} did not complete successfully.`;
+  }
+}
+
+// What the operator should do to fix the failure. Empty string when there
+// is no actionable hint we can offer.
+function scanFailureHint(scan) {
+  const { code } = parseScanFailureCode(scan);
+  switch (code) {
+    case "binary_missing":
+      return "Install the scanner binary on the host or update its path in config.json.";
+    case "dependency_missing":
+      return "Install the missing system utilities (e.g. util-linux for hexdump, dnsutils/bind for dig), then re-run the scan.";
+    case "templates_unavailable":
+      return "Run `nuclei -update-templates` on the host. The next scan will retry the bootstrap automatically after a restart.";
+    case "tool_timeout":
+    case "runtime_limit_exceeded":
+      return "Re-run on a quieter target window, or raise the per-scanner timeout in config.json if this happens repeatedly.";
+    case "tool_execution_failed":
+    case "non_zero_exit":
+      return "Open the scan detail and review the captured stderr / tool error artifacts.";
+    case "parse_failure":
+      return "Open the scan detail to inspect the raw tool output captured as an artifact.";
+    case "host_not_allowlisted":
+      return "Re-add the host to the allowlist in config.json, then re-queue the scan.";
+    case "asset_scope_rejected":
+      return "Adjust the asset's scope policy or run a scanner that supports this mode.";
+    case "unknown_scanner":
+      return "Check that the scanner is registered in the scanner registry.";
+    case "unsupported_mode":
+      return "Pick a different scan mode for this scanner.";
+    case "scanner_unhandled_exception":
+      return "Check the application logs for a stack trace and re-run after addressing the cause.";
+    default:
+      return "Open the scan detail to review the captured tool errors.";
+  }
+}
+
+function scanStatusLabel(status) {
+  if (status === "skipped") return "skipped";
+  if (status === "failed") return "failed";
+  if (status === "completed") return "completed";
+  if (status === "running") return "running";
+  if (status === "queued") return "queued";
+  return status || "";
+}
+
 function policyNameForScan(scannerId, mode) {
   if (scannerId === "builtin-passive") {
     return "passive";
@@ -1627,6 +1734,7 @@ function renderScans() {
           <div class="shg-row"><span class="badge badge-running">running</span> Scanner actively probing the target</div>
           <div class="shg-row"><span class="badge badge-completed">completed</span> Report ready — findings normalized and grouped</div>
           <div class="shg-row"><span class="badge badge-failed">failed</span> Tool error — check scanner configuration</div>
+          <div class="shg-row"><span class="badge badge-skipped">skipped</span> Prerequisite missing (binary, dependency, or templates)</div>
           <p class="shg-tip">After two completed scans on the same asset, change tracking activates — new, recurring, and resolved findings are tracked across runs.</p>
         </div>
       </div>
@@ -1668,11 +1776,15 @@ function renderScans() {
       } else if (scan.status === "failed") {
         priorityClass = "scan-priority-high";
         priorityTag = `<span class="scan-priority-tag priority-high">failed</span>`;
+      } else if (scan.status === "skipped") {
+        priorityClass = "scan-priority-medium";
+        priorityTag = `<span class="scan-priority-tag priority-medium">skipped</span>`;
       }
 
       let storyLine = "";
       let storyClass = "";
       let nextAction = "";
+      let failureHint = "";
       if (scan.status === "completed" && scan.finding_count === 0) {
         storyLine = "No issues found — target passed all checks.";
         storyClass = "story-clean";
@@ -1682,13 +1794,22 @@ function renderScans() {
         storyClass = "story-findings";
         nextAction = "Review report · generate client deliverable";
       } else if (scan.status === "failed") {
-        storyLine = scan.error || "Scan did not complete successfully.";
+        storyLine = scanFailureLabel(scan);
         storyClass = "story-failed";
-        nextAction = "Check tool errors · re-run after fixing";
+        failureHint = scanFailureHint(scan);
+        nextAction = "Re-run after fixing · open scan for tool errors";
+      } else if (scan.status === "skipped") {
+        storyLine = scanFailureLabel(scan);
+        storyClass = "story-skipped";
+        failureHint = scanFailureHint(scan);
+        nextAction = "Resolve the prerequisite, then re-queue this scan";
       } else if (scan.status === "queued" || scan.status === "running") {
         nextAction = "Waiting for scanner output…";
       }
       const nextHint = nextAction ? `<span class="scan-next-hint">→ ${nextAction}</span>` : "";
+      const hintBlock = failureHint
+        ? `<p class="scan-failure-hint"><strong>What to do:</strong> ${escapeHtml(failureHint)}</p>`
+        : "";
 
       return `
       <article class="scan${isSelected ? " scan-selected" : ""}${isActive ? ` scan-active scan-status-${scan.status}` : ""} ${priorityClass}" data-scan-detail-id="${scan.id}">
@@ -1713,8 +1834,9 @@ function renderScans() {
           <span>cap ${scan.max_runtime_seconds || "?"}s</span>
         </div>
         ${storyLine ? `<p class="scan-item-story ${storyClass}">${escapeHtml(storyLine)}</p>` : ""}
+        ${hintBlock}
         ${nextHint ? `<p class="scan-next-action">${nextHint}</p>` : ""}
-        ${scan.status === "failed" ? `
+        ${scan.status === "failed" || scan.status === "skipped" ? `
           <div class="failed-scan-actions">
             <button type="button" class="btn-sm secondary" data-failed-open-scan="${scan.id}">Review tool errors</button>
           </div>

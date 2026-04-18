@@ -42,6 +42,10 @@ class ScanManager:
         self.database = database
         self.scanner_registry = scanner_registry or ScannerRegistry(config)
         self.logger = logging.getLogger("sitewatch.scan_manager")
+        from sitewatch.logging_setup import log_error, log_warn, log_info
+        self._log_error = log_error
+        self._log_warn = log_warn
+        self._log_info = log_info
         # Legacy in-process queue, used only when no JobQueue is wired in.
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self._stop_event = threading.Event()
@@ -459,7 +463,8 @@ class ScanManager:
             max_runtime_seconds = int(job.get("max_runtime_seconds") or 300)
             scanner = self.scanner_registry.get(scanner_id)
             if scanner is None:
-                self.logger.error("scan failed id=%s scanner=%s reason=unregistered_scanner", scan_id, scanner_id)
+                self._log_error(self.logger, "SCAN_ERROR", "unregistered scanner",
+                                scan_id=scan_id, scanner=scanner_id, code="unregistered_scanner")
                 self._fail_scan_with_error(
                     scan_id,
                     scanner_id=scanner_id,
@@ -473,12 +478,9 @@ class ScanManager:
                 )
                 return
             if mode not in scanner.supported_modes():
-                self.logger.error(
-                    "scan failed id=%s scanner=%s mode=%s reason=unsupported_mode",
-                    scan_id,
-                    scanner_id,
-                    mode,
-                )
+                self._log_error(self.logger, "SCAN_ERROR", "unsupported mode",
+                                scan_id=scan_id, scanner=scanner_id, mode=mode,
+                                code="unsupported_mode")
                 self._fail_scan_with_error(
                     scan_id,
                     scanner_id=scanner_id,
@@ -492,12 +494,9 @@ class ScanManager:
                 )
                 return
             if not self.config.is_host_allowed(asset.get("host")):
-                self.logger.error(
-                    "scan failed id=%s scanner=%s mode=%s reason=host_not_allowlisted",
-                    scan_id,
-                    scanner_id,
-                    mode,
-                )
+                self._log_error(self.logger, "SCAN_ERROR", "host not allowlisted",
+                                scan_id=scan_id, scanner=scanner_id, mode=mode,
+                                host=asset.get("host"), code="host_not_allowlisted")
                 self._fail_scan_with_error(
                     scan_id,
                     scanner_id=scanner_id,
@@ -512,13 +511,9 @@ class ScanManager:
                 return
             asset_scope_error = self.validate_asset_scope(asset, scanner_id, mode)
             if asset_scope_error:
-                self.logger.error(
-                    "scan failed id=%s scanner=%s mode=%s reason=asset_policy error=%s",
-                    scan_id,
-                    scanner_id,
-                    mode,
-                    asset_scope_error,
-                )
+                self._log_error(self.logger, "SCAN_ERROR", "asset policy violation",
+                                scan_id=scan_id, scanner=scanner_id, mode=mode,
+                                code="asset_policy", error=asset_scope_error)
                 self._fail_scan_with_error(
                     scan_id,
                     scanner_id=scanner_id,
@@ -597,13 +592,9 @@ class ScanManager:
                     existing_result=exc.result,
                 )
                 self._persist_result(scan_id, int(asset["id"]), failure_result)
-                self.logger.error(
-                    "scan failed id=%s scanner=%s mode=%s error=%s",
-                    scan_id,
-                    scanner_id,
-                    mode,
-                    exc,
-                )
+                self._log_error(self.logger, "SCAN_ERROR", "scanner execution error",
+                                scan_id=scan_id, scanner=scanner_id, mode=mode,
+                                code=exc.code, error=str(exc))
                 self.database.mark_scan_failed(scan_id, f"[{exc.code}] {exc}")
                 try:
                     self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))
@@ -616,13 +607,10 @@ class ScanManager:
                     exc,
                 )
                 self._persist_result(scan_id, int(asset["id"]), failure_result)
-                self.logger.exception(
-                    "scan failed id=%s scanner=%s mode=%s error=%s",
-                    scan_id,
-                    scanner_id,
-                    mode,
-                    exc,
-                )
+                self._log_error(self.logger, "SCAN_ERROR", "unhandled scanner exception",
+                                scan_id=scan_id, scanner=scanner_id, mode=mode,
+                                code="scanner_unhandled_exception", error=str(exc),
+                                exc_info=True)
                 self.database.mark_scan_failed(scan_id, f"[scanner_unhandled_exception] {exc}")
                 try:
                     self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))

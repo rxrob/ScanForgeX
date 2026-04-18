@@ -361,13 +361,13 @@ def deliver_to_channel(
             db.update_delivery_log(existing_log_id, "retrying", response_code=status_code, response_body=body, attempt_number=attempt, next_retry_at=next_retry)
         else:
             db.log_delivery(alert_id, channel_id, ch_type, "retrying", response_code=status_code, response_body=body, attempt_number=attempt, next_retry_at=next_retry)
-        logger.warning("alert %d delivery to channel %d failed (attempt %d), retry at %s", alert_id, channel_id, attempt, next_retry)
+        logger.warning("[NOTIFY_RETRY] alert %d delivery to channel %d failed (attempt %d), retry at %s", alert_id, channel_id, attempt, next_retry)
     else:
         if existing_log_id:
             db.update_delivery_log(existing_log_id, "failed", response_code=status_code, response_body=body, attempt_number=attempt)
         else:
             db.log_delivery(alert_id, channel_id, ch_type, "failed", response_code=status_code, response_body=body, attempt_number=attempt)
-        logger.error("alert %d delivery to channel %d permanently failed after %d attempts", alert_id, channel_id, attempt)
+        logger.error("[NOTIFY_FAILED] alert %d delivery to channel %d permanently failed after %d attempts", alert_id, channel_id, attempt)
 
     return False
 

@@ -117,6 +117,7 @@ class AppState:
     verifier: AssetVerificationService
     static_dir: Path
     job_queue: Any = None
+    logger: Any = None
 
 
 class SiteWatchHTTPServer(ThreadingHTTPServer):
@@ -274,12 +275,35 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def _require_permission(self, permission: str) -> dict[str, Any] | None:
         user = self._require_auth()
         if not user:
+            self._log_auth_denied(permission, reason="unauthenticated")
             return None
         perms = ROLE_PERMISSIONS.get(user["role"], set())
         if permission not in perms:
+            self._log_auth_denied(permission, reason="insufficient_role", user=user)
             self._json_error("forbidden", "Insufficient permissions", category="auth", phase="request", status=HTTPStatus.FORBIDDEN)
             return None
         return user
+
+    def _log_auth_denied(self, permission: str, *, reason: str, user: dict[str, Any] | None = None) -> None:
+        try:
+            from sitewatch.logging_setup import log_warn
+            logger = getattr(self.server.state, "logger", None)
+            if logger is None:
+                import logging as _logging
+                logger = _logging.getLogger("sitewatch.http")
+            log_warn(
+                logger,
+                "AUTH_DENIED",
+                "permission check failed",
+                user=(user or {}).get("email", "anonymous"),
+                role=(user or {}).get("role", "none"),
+                permission=permission or "-",
+                route=self.path,
+                method=self.command,
+                reason=reason,
+            )
+        except Exception:
+            pass
 
     def _audit(self, action_type: str, entity_type: str, entity_id: str = "", metadata: dict[str, Any] | None = None) -> None:
         user = self._current_user
@@ -307,8 +331,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             fn(parsed)
         except Exception as exc:
             try:
-                self.server.state.logger.error(
-                    "Unhandled error serving %s %s: %s", self.command, self.path, exc, exc_info=True
+                from sitewatch.logging_setup import log_error
+                log_error(
+                    self.server.state.logger,
+                    "HTTP_ERROR",
+                    "unhandled dispatcher exception",
+                    method=self.command,
+                    route=self.path,
+                    error=str(exc),
+                    exc_info=True,
                 )
             except Exception:
                 pass
@@ -344,6 +375,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/"):
             if parsed.path not in PUBLIC_PATHS and not any(parsed.path.startswith(p) for p in PUBLIC_PREFIXES):
                 if not self._current_user:
+                    self._log_auth_denied("", reason="unauthenticated")
                     self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
                     return
             self._safe_dispatch(self._handle_api_get, parsed)
@@ -354,6 +386,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         self._current_user = self._extract_session_user()
         if not self._current_user:
+            self._log_auth_denied("", reason="unauthenticated")
             self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
             return
         if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/ai-suggest"):
@@ -361,7 +394,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 self._save_finding_ai_suggestion(parsed.path)
             except Exception as exc:
                 try:
-                    self.server.state.logger.error("PUT %s failed: %s", self.path, exc, exc_info=True)
+                    self.server.state.logger.error("[HTTP_ERROR] PUT %s failed: %s", self.path, exc, exc_info=True)
                 except Exception:
                     pass
                 try:
@@ -378,7 +411,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._do_post_dispatch(parsed)
         except Exception as exc:
             try:
-                self.server.state.logger.error("POST %s failed: %s", self.path, exc, exc_info=True)
+                self.server.state.logger.error("[HTTP_ERROR] POST %s failed: %s", self.path, exc, exc_info=True)
             except Exception:
                 pass
             try:
@@ -433,6 +466,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         if parsed.path not in PUBLIC_PATHS:
             if not self._current_user:
+                self._log_auth_denied("", reason="unauthenticated")
                 self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
                 return
         if parsed.path == "/api/auth-profiles":
@@ -605,6 +639,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed_url.path == "/api/onboarding/state":
             user = self._current_user
             if not user:
+                self._log_auth_denied("", reason="unauthenticated")
                 self._json_error("unauthorized", "Authentication required",
                                  category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
                 return
@@ -1240,8 +1275,10 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def _require_admin(self) -> dict[str, Any] | None:
         user = self._require_auth()
         if not user:
+            self._log_auth_denied("admin", reason="unauthenticated")
             return None
         if user.get("role") != "admin":
+            self._log_auth_denied("admin", reason="insufficient_role", user=user)
             self._json_error("forbidden", "Admin access required.", category="auth", phase="request", status=HTTPStatus.FORBIDDEN)
             return None
         return user
@@ -2938,7 +2975,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             from sitewatch.pdf_report import generate_pdf
             pdf_bytes = generate_pdf(detail, client_mode=True)
         except Exception as exc:
-            self.server.state.logger.error("Share PDF generation failed: %s", exc, exc_info=True)
+            self.server.state.logger.error("[HTTP_ERROR] Share PDF generation failed: %s", exc, exc_info=True)
             self._json_error("pdf_generation_failed", "PDF generation failed",
                              category="internal", phase="export",
                              status=HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -3269,7 +3306,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                     from sitewatch.pdf_report import generate_pdf
                     pdf_bytes = generate_pdf(detail, client_mode=True)
                 except Exception as exc:
-                    self.server.state.logger.error("Client PDF failed scan_id=%s: %s", scan_id, exc, exc_info=True)
+                    self.server.state.logger.error("[HTTP_ERROR] Client PDF failed scan_id=%s: %s", scan_id, exc, exc_info=True)
                     self._json_error("pdf_generation_failed", "PDF generation failed",
                                      category="internal", phase="export",
                                      status=HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -3870,7 +3907,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             from sitewatch.pdf_report import generate_pdf
             pdf_bytes = generate_pdf(detail, client_mode=client_mode)
         except Exception as exc:
-            self.server.state.logger.error("PDF generation failed scan_id=%s: %s", scan_id, exc, exc_info=True)
+            self.server.state.logger.error("[HTTP_ERROR] PDF generation failed scan_id=%s: %s", scan_id, exc, exc_info=True)
             self._json_error("pdf_generation_failed", f"PDF generation failed: {exc}", category="internal", phase="export", status=HTTPStatus.INTERNAL_SERVER_ERROR)
             return
         self._file_response(pdf_bytes, content_type="application/pdf", filename=f"sitewatch-report-{scan_id}.pdf")
@@ -4046,6 +4083,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def _onboarding_advance(self) -> None:
         user = self._current_user
         if not user:
+            self._log_auth_denied("", reason="unauthenticated")
             self._json_error("unauthorized", "Authentication required",
                              category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
             return
@@ -4071,6 +4109,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def _onboarding_skip(self) -> None:
         user = self._current_user
         if not user:
+            self._log_auth_denied("", reason="unauthenticated")
             self._json_error("unauthorized", "Authentication required",
                              category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
             return
@@ -4268,6 +4307,7 @@ def create_server(
     *,
     job_queue: Any = None,
 ) -> SiteWatchHTTPServer:
+    import logging as _logging
     state = AppState(
         config=config,
         database=database,
@@ -4275,5 +4315,6 @@ def create_server(
         verifier=AssetVerificationService(config),
         static_dir=(base_dir / "static").resolve(),
         job_queue=job_queue,
+        logger=_logging.getLogger("sitewatch.http"),
     )
     return SiteWatchHTTPServer((config.host, config.port), state)

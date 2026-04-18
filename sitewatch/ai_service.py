@@ -159,7 +159,7 @@ def generate_remediation_suggestion(finding: dict[str, Any]) -> dict[str, Any]:
         # Imported lazily so the server still boots if the package is missing.
         from openai import OpenAI  # type: ignore
     except Exception as exc:  # pragma: no cover - defensive
-        logger.exception("openai package import failed")
+        logger.exception("[AI_ERROR] openai package import failed")
         return {
             "ok": False,
             "suggestion": None,
@@ -188,7 +188,7 @@ def generate_remediation_suggestion(finding: dict[str, Any]) -> dict[str, Any]:
             max_completion_tokens=8192,
         )
     except Exception as exc:
-        logger.warning("AI remediation call failed: %s", exc)
+        logger.warning("[AI_ERROR] AI remediation call failed: %s", exc)
         return {
             "ok": False,
             "suggestion": None,
@@ -200,7 +200,7 @@ def generate_remediation_suggestion(finding: dict[str, Any]) -> dict[str, Any]:
         content = response.choices[0].message.content or ""
         parsed = _parse_model_json(content)
     except Exception as exc:
-        logger.warning("AI remediation parse failed: %s", exc)
+        logger.warning("[AI_ERROR] AI remediation parse failed: %s", exc)
         return {
             "ok": False,
             "suggestion": None,

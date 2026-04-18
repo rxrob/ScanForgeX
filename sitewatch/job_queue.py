@@ -123,7 +123,7 @@ class JobQueue:
             try:
                 job = self.database.claim_next_job(worker_id, job_types=types)
             except Exception:
-                self.logger.exception("claim_next_job raised; backing off")
+                self.logger.exception("[JOB_ERROR] claim_next_job raised; backing off")
                 self._stop_event.wait(self.POLL_INTERVAL_SECONDS)
                 continue
             if not job:
@@ -139,7 +139,7 @@ class JobQueue:
         handler = self._handlers.get(job_type)
         if handler is None:
             err = f"no handler registered for job type {job_type!r}"
-            self.logger.error("job id=%s %s", job_id, err)
+            self.logger.error("[JOB_ERROR] job id=%s %s", job_id, err)
             self.database.fail_job(job_id, err, retry_at=None)
             return
         self.logger.info(
@@ -157,11 +157,11 @@ class JobQueue:
                     if not alive:
                         # The job was reaped or otherwise taken from us — stop.
                         self.logger.warning(
-                            "job id=%s heartbeat lost (reaped or terminal)", job_id,
+                            "[JOB_WARN] job id=%s heartbeat lost (reaped or terminal)", job_id,
                         )
                         return
                 except Exception:
-                    self.logger.exception("heartbeat failed for job id=%s", job_id)
+                    self.logger.exception("[JOB_ERROR] heartbeat failed for job id=%s", job_id)
 
         hb_thread = threading.Thread(
             target=_heartbeat, name=f"sitewatch-jobs-hb-{job_id}", daemon=True,
@@ -177,7 +177,7 @@ class JobQueue:
             duration = time.time() - started
             tb = traceback.format_exc()
             self.logger.warning(
-                "job id=%s type=%s FAILED after %.2fs attempt=%s/%s: %s",
+                "[JOB_FAILED] job id=%s type=%s FAILED after %.2fs attempt=%s/%s: %s",
                 job_id, job_type, duration, job["attempt_count"], job["max_attempts"], exc,
             )
             self.logger.debug("job id=%s traceback:\n%s", job_id, tb)
@@ -196,7 +196,7 @@ class JobQueue:
                 self._wakeup.set()
             if updated is None:
                 self.logger.warning(
-                    "job id=%s ownership lost — skipping failure write", job_id,
+                    "[JOB_WARN] job id=%s ownership lost — skipping failure write", job_id,
                 )
             return
         duration = time.time() - started
@@ -208,7 +208,7 @@ class JobQueue:
             )
         else:
             self.logger.warning(
-                "job id=%s type=%s finished but ownership lost — completion skipped",
+                "[JOB_WARN] job id=%s type=%s finished but ownership lost — completion skipped",
                 job_id, job_type,
             )
 
@@ -228,10 +228,10 @@ class JobQueue:
                     running_grace_seconds=self.STUCK_RUNNING_GRACE_SECONDS,
                 )
                 if reaped:
-                    self.logger.warning("watchdog reaped %d stuck job(s)", reaped)
+                    self.logger.warning("[JOB_REAPED] watchdog reaped %d stuck job(s)", reaped)
                     self._wakeup.set()
             except Exception:
-                self.logger.exception("watchdog tick failed")
+                self.logger.exception("[JOB_ERROR] watchdog tick failed")
 
     # ----- Retention -----
 
@@ -242,4 +242,4 @@ class JobQueue:
                 if deleted:
                     self.logger.info("retention deleted %d old job row(s)", deleted)
             except Exception:
-                self.logger.exception("retention tick failed")
+                self.logger.exception("[JOB_ERROR] retention tick failed")

@@ -159,6 +159,22 @@ ROLE_PERMISSIONS["analyst"].add("client.manage")
 # Mutating background-queue actions (cancel/retry) — admin only by default.
 ROLE_PERMISSIONS["admin"].add("job.manage")
 
+# View-tier permissions: every endpoint that returns workspace data requires
+# an explicit role check. Read access is granted broadly so existing roles
+# keep working; sensitive surfaces (credentials, integrations, scanner inventory)
+# are restricted to higher trust tiers.
+for _r in ("admin", "analyst", "developer", "viewer"):
+    ROLE_PERMISSIONS[_r].update({
+        "asset.view", "alert.view", "schedule.view",
+        "branding.view", "dashboard.view",
+    })
+for _r in ("admin", "analyst", "developer"):
+    ROLE_PERMISSIONS[_r].update({
+        "auth_profile.view", "channel.view", "scanner.view",
+    })
+ROLE_PERMISSIONS["admin"].add("integration.view")
+ROLE_PERMISSIONS["analyst"].add("integration.view")
+
 PUBLIC_PATHS = {
     "/api/auth/login", "/api/auth/register", "/api/auth/me",
 }
@@ -607,9 +623,10 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path == "/api/team-dashboard":
-            user = self._current_user
-            uid = user["user_id"] if user else None
-            self._json_response(self.server.state.database.team_dashboard(uid))
+            user = self._require_permission("dashboard.view")
+            if not user:
+                return
+            self._json_response(self.server.state.database.team_dashboard(user["user_id"]))
             return
 
         if parsed_url.path == "/api/audit-log":
@@ -620,8 +637,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             entity_type = params.get("entity_type", [""])[0]
             actor_user_id_raw = params.get("actor_user_id", [""])[0]
             actor_uid = int(actor_user_id_raw) if actor_user_id_raw.isdigit() else None
-            limit = min(int(params.get("limit", ["100"])[0] or "100"), 500)
-            offset_val = int(params.get("offset", ["0"])[0] or "0")
+            try:
+                limit = min(int(params.get("limit", ["100"])[0] or "100"), 500)
+                offset_val = int(params.get("offset", ["0"])[0] or "0")
+            except (ValueError, TypeError):
+                self._json_error("invalid_paging", "limit/offset must be integers", category="validation", phase="request")
+                return
             self._json_response(self.server.state.database.list_audit_log(
                 limit=limit, offset=offset_val,
                 action_type=action_type, entity_type=entity_type, actor_user_id=actor_uid,
@@ -629,22 +650,32 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path == "/api/dashboard":
+            if not self._require_permission("dashboard.view"):
+                return
             self._json_response(self.server.state.database.dashboard_summary())
             return
 
         if parsed_url.path == "/api/test-target":
+            if not self._require_permission("scanner.view"):
+                return
             self._json_response(self._test_target_payload())
             return
 
         if parsed_url.path == "/api/scanners":
+            if not self._require_permission("scanner.view"):
+                return
             self._json_response({"scanners": self.server.state.scan_manager.list_scanners()})
             return
 
         if parsed_url.path == "/api/auth-profiles":
+            if not self._require_permission("auth_profile.view"):
+                return
             self._json_response({"auth_profiles": self.server.state.database.list_auth_profiles()})
             return
 
         if parsed_url.path == "/api/assets":
+            if not self._require_permission("asset.view"):
+                return
             self._json_response({"assets": self.server.state.database.list_assets()})
             return
 
@@ -681,6 +712,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed_url.path == "/api/branding":
             # Workspace-level branding is readable by anyone signed in so the UI
             # can render the logo / company name everywhere.
+            if not self._require_permission("branding.view"):
+                return
             self._json_response({"branding": self.server.state.database.get_workspace_branding()})
             return
         if parsed_url.path.startswith("/api/clients/") and parsed_url.path.endswith("/branding"):
@@ -703,8 +736,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             params = parse_qs(parsed_url.query)
             status_filter = (params.get("status", [""])[0] or "").strip() or None
             type_filter = (params.get("type", [""])[0] or "").strip() or None
-            limit = min(int(params.get("limit", ["100"])[0] or "100"), 500)
-            offset_val = int(params.get("offset", ["0"])[0] or "0")
+            try:
+                limit = min(int(params.get("limit", ["100"])[0] or "100"), 500)
+                offset_val = int(params.get("offset", ["0"])[0] or "0")
+            except (ValueError, TypeError):
+                self._json_error("invalid_paging", "limit/offset must be integers", category="validation", phase="request")
+                return
             db = self.server.state.database
             self._json_response({
                 "jobs": db.list_jobs(
@@ -715,6 +752,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             })
             return
         if parsed_url.path.startswith("/api/assets/"):
+            if not self._require_permission("asset.view"):
+                return
             if parsed_url.path.endswith("/verification"):
                 self._asset_verification_detail(parsed_url.path)
                 return
@@ -722,12 +761,20 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path == "/api/scans":
+            if not self._require_permission("scan.view"):
+                return
             params = parse_qs(parsed_url.query)
-            asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            try:
+                asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            except (ValueError, TypeError):
+                self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+                return
             self._json_response({"scans": self.server.state.database.list_scans(asset_id)})
             return
 
         if parsed_url.path.startswith("/api/scan-groups/"):
+            if not self._require_permission("scan.view"):
+                return
             try:
                 group_id = parsed_url.path.split("/")[3]
             except IndexError:
@@ -747,15 +794,23 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
         if parsed_url.path.startswith("/api/scans/"):
             if parsed_url.path.endswith("/export.json"):
+                if not self._require_permission("scan.view"):
+                    return
                 self._export_scan_json(parsed_url.path)
                 return
             if parsed_url.path.endswith("/report.txt"):
+                if not self._require_permission("scan.view"):
+                    return
                 self._export_scan_report(parsed_url.path)
                 return
             if parsed_url.path.endswith("/report.pdf"):
+                if not self._require_permission("scan.view"):
+                    return
                 self._export_scan_pdf(self.path)
                 return
             if parsed_url.path.endswith("/branding"):
+                if not self._require_permission("branding.view"):
+                    return
                 try:
                     scan_id = int(parsed_url.path.split("/")[3])
                 except (ValueError, IndexError):
@@ -766,6 +821,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 return
             if parsed_url.path.endswith("/shares"):
                 self._list_report_shares(parsed_url.path)
+                return
+            if not self._require_permission("scan.view"):
                 return
             try:
                 scan_id = int(parsed_url.path.rsplit("/", 1)[-1])
@@ -780,10 +837,16 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path == "/api/findings":
+            if not self._require_permission("finding.view"):
+                return
             params = parse_qs(parsed_url.query)
             severity = params.get("severity", [None])[0] or None
             query = params.get("q", [None])[0] or None
-            asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            try:
+                asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            except (ValueError, TypeError):
+                self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+                return
             remediation_status = params.get("remediation_status", [None])[0] or None
             assignee_uid_raw = params.get("assignee_user_id", [""])[0]
             assignee_user_id = int(assignee_uid_raw) if assignee_uid_raw.isdigit() else None
@@ -798,6 +861,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path.startswith("/api/findings/") and parsed_url.path.endswith("/history"):
+            if not self._require_permission("finding.view"):
+                return
             try:
                 finding_id = int(parsed_url.path.split("/")[3])
             except (IndexError, ValueError):
@@ -808,37 +873,61 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path == "/api/integrations":
+            if not self._require_permission("integration.view"):
+                return
             configs = self.server.state.database.get_integration_configs()
             self._json_response({"integrations": configs})
             return
 
         if parsed_url.path == "/api/remediation-summary":
+            if not self._require_permission("report.view"):
+                return
             data = self.server.state.database.get_remediation_summary()
             self._json_response(data)
             return
 
         if parsed_url.path == "/api/first-scan-discovery":
+            if not self._require_permission("report.view"):
+                return
             data = self.server.state.database.get_first_scan_discovery()
             self._json_response(data)
             return
 
         if parsed_url.path == "/api/attack-surface":
+            if not self._require_permission("report.view"):
+                return
             params = parse_qs(parsed_url.query)
-            asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            try:
+                asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            except (ValueError, TypeError):
+                self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+                return
             data = self.server.state.database.get_attack_surface(asset_id)
             self._json_response({"ok": True, "data": data})
             return
 
         if parsed_url.path == "/api/schedules":
+            if not self._require_permission("schedule.view"):
+                return
             params = parse_qs(parsed_url.query)
-            asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            try:
+                asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            except (ValueError, TypeError):
+                self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+                return
             schedules = self.server.state.database.list_schedules(asset_id)
             self._json_response({"schedules": schedules})
             return
 
         if parsed_url.path == "/api/alerts":
+            if not self._require_permission("alert.view"):
+                return
             params = parse_qs(parsed_url.query)
-            asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            try:
+                asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            except (ValueError, TypeError):
+                self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+                return
             include_dismissed = params.get("include_dismissed", ["0"])[0] == "1"
             alerts = self.server.state.database.list_alerts(asset_id, include_dismissed)
             summary = self.server.state.database.alert_summary()
@@ -846,11 +935,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path == "/api/notification-channels":
+            if not self._require_permission("channel.view"):
+                return
             channels = self.server.state.database.get_notification_channels()
             self._json_response({"channels": channels})
             return
 
         if parsed_url.path.startswith("/api/notification-channels/") and parsed_url.path.endswith("/logs"):
+            if not self._require_permission("channel.view"):
+                return
             try:
                 channel_id = int(parsed_url.path.split("/")[3])
             except (ValueError, IndexError):
@@ -861,6 +954,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path.startswith("/api/alerts/") and parsed_url.path.endswith("/deliveries"):
+            if not self._require_permission("alert.view"):
+                return
             try:
                 alert_id = int(parsed_url.path.split("/")[3])
             except (ValueError, IndexError):
@@ -880,6 +975,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._json_error("invalid_json", str(exc), category="validation", phase="request")
             return
+        self._audit("asset.create_attempt", "asset", "", {"name": str(payload.get("name", ""))[:120]})
         name = str(payload.get("name", "")).strip()
         root_input = str(payload.get("root_hostname") or payload.get("hostname") or "").strip()
         base_url = str(payload.get("base_url", "")).strip()
@@ -995,6 +1091,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._json_error("invalid_json", str(exc), category="validation", phase="request")
             return
+        self._audit("auth_profile.create_attempt", "auth_profile", "", {"name": str(payload.get("name", ""))[:120], "type": str(payload.get("profile_type", ""))[:60]})
 
         name = str(payload.get("name") or "").strip()
         profile_type = str(payload.get("profile_type") or "").strip()
@@ -1022,6 +1119,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if asset_id is None:
             self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
             return
+        self._audit("asset.assign_auth_profile", "asset", str(asset_id))
 
         asset = self.server.state.database.get_asset(asset_id)
         if not asset:
@@ -1103,6 +1201,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if asset_id is None:
             self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
             return
+        self._audit("asset.verify_attempt", "asset", str(asset_id))
 
         asset = self.server.state.database.get_asset(asset_id)
         if not asset:
@@ -1324,6 +1423,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._json_error("invalid_json", str(exc), category="validation", phase="request")
             return
+        self._audit("scan.create_attempt", "asset", str(payload.get("asset_id", "")), {"scanner": str(payload.get("scanner", ""))[:60], "mode": str(payload.get("mode", ""))[:30]})
         asset_id = payload.get("asset_id")
         if asset_id is None:
             self._json_error("missing_asset_id", "asset_id is required", category="validation", phase="request")
@@ -1433,6 +1533,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def _queue_test_target_scan(self) -> None:
         if not self._require_permission("scan.create"):
             return
+        self._audit("scan.test_target_attempt", "asset", "")
         try:
             payload = self._read_json_body()
         except ValueError as exc:
@@ -1503,6 +1604,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def _import_zap_report(self) -> None:
         if not self._require_permission("scan.create"):
             return
+        self._audit("scan.zap_import_attempt", "scan", "")
         try:
             payload = self._read_json_body()
         except ValueError as exc:
@@ -1577,6 +1679,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
             return
+        self._audit("branding.scan_override.update", "scan", str(scan_id))
         try:
             payload = self._read_json_body()
         except ValueError as exc:
@@ -1703,6 +1806,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_frequency", "frequency must be daily, weekly, biweekly, or monthly", category="validation", phase="request")
             return
         result = self.server.state.database.create_schedule(int(asset_id), scanner, mode, frequency)
+        self._audit("schedule.create", "schedule", str(result.get("id", "")), {"asset_id": int(asset_id), "scanner": scanner, "frequency": frequency})
         self._json_response(result, HTTPStatus.CREATED)
 
     def _toggle_schedule(self, path: str) -> None:
@@ -1719,6 +1823,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         new_enabled = 0 if schedule.get("enabled") else 1
         result = self.server.state.database.update_schedule(schedule_id, enabled=new_enabled)
+        self._audit("schedule.toggle", "schedule", str(schedule_id), {"enabled": bool(new_enabled)})
         self._json_response(result or {})
 
     def _delete_schedule(self, path: str) -> None:
@@ -1733,6 +1838,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if not deleted:
             self._json_error("not_found", "Schedule not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
             return
+        self._audit("schedule.delete", "schedule", str(schedule_id))
         self._json_response({"ok": True, "deleted": schedule_id})
 
     def _dismiss_alert(self, path: str) -> None:
@@ -1743,6 +1849,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid alert id", category="validation", phase="request")
             return
+        self._audit("alert.dismiss", "alert", str(alert_id))
         self.server.state.database.dismiss_alert(alert_id)
         self._json_response({"ok": True})
 
@@ -1754,6 +1861,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid alert id", category="validation", phase="request")
             return
+        self._audit("alert.read", "alert", str(alert_id))
         self.server.state.database.mark_alert_read(alert_id)
         self._json_response({"ok": True})
 
@@ -1876,6 +1984,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
             return
+        self._audit("finding.comment", "finding", str(finding_id))
         body = self._read_json_body()
         if not body or not str(body.get("text", "")).strip():
             self._json_error("missing_text", "text is required", category="validation", phase="request")
@@ -1935,6 +2044,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
             return
+        self._audit("finding.ticket_create_attempt", "finding", str(finding_id))
         finding = self.server.state.database.get_finding_by_id(finding_id)
         if not finding:
             self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
@@ -3598,6 +3708,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid channel id", category="validation", phase="request")
             return
+        self._audit("channel.test", "channel", str(channel_id))
         from sitewatch.notifier import send_test_message
         success, message = send_test_message(self.server.state.database, channel_id)
         self._json_response({"ok": success, "message": message})
@@ -3610,6 +3721,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid channel id", category="validation", phase="request")
             return
+        self._audit("channel.delete", "channel", str(channel_id))
         deleted = self.server.state.database.delete_notification_channel(channel_id)
         if not deleted:
             self._json_error("not_found", "Channel not found", status=HTTPStatus.NOT_FOUND)
@@ -3944,6 +4056,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_step", "step must be an integer 0..6",
                              category="validation", phase="request")
             return
+        self._audit("user.onboarding_advance", "user", str(user["user_id"]), {"step": step})
         updated = self.server.state.database.set_user_onboarding_step(user["user_id"], step)
         if not updated:
             self._json_error("invalid_step", "step must be an integer 0..6",

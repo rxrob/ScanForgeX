@@ -108,6 +108,7 @@
           <a class="workspace-more-item" href="#section-schedules" data-nav-target="section-schedules" data-lock="needs-scan">Schedules</a>
           <a class="workspace-more-item" href="#section-alerts" data-nav-target="section-alerts" data-lock="needs-scan">Alerts <span id="alert-badge" class="nav-alert-badge" style="display:none"></span></a>
           <a class="workspace-more-item" href="#section-integrations" data-nav-target="section-integrations" data-lock="needs-scan">Integrations</a>
+          <a class="workspace-more-item" href="#section-protection" data-nav-target="section-protection" data-lock="admin">Protection <span id="protection-badge" class="nav-alert-badge" style="display:none"></span></a>
           <a class="workspace-more-item" href="#section-team" data-nav-target="section-team" data-lock="admin">Team</a>
           <a class="workspace-more-item" href="#section-jobs" data-nav-target="section-jobs" data-lock="admin">Jobs <span id="jobs-badge" class="nav-alert-badge" style="display:none"></span></a>
           <a class="workspace-more-item" href="#section-zap" data-nav-target="section-zap" data-lock="admin">ZAP Import</a>
@@ -187,6 +188,7 @@
       <div id="attention-panel" style="display:none"></div>
       <div id="activity-timeline" style="display:none"></div>
       <div id="attack-surface-card" style="display:none"></div>
+      <div id="protection-tile" class="protection-tile" style="display:none"></div>
 
       <section class="grid" id="section-register">
         <article class="card connect-site-card">
@@ -511,6 +513,68 @@
         </div>
         <div id="tasks-summary" class="tasks-summary"></div>
         <div id="tasks-table" class="tasks-table"></div>
+      </section>
+
+      <section class="card" id="section-protection">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Active Defense</p>
+            <h2>Protection &amp; attack visibility</h2>
+            <p class="section-why">
+              SiteWatch's in-process defense engine blocks brute-force, scanner UAs, and
+              path probing on this control plane in real time. Per-asset protection flags
+              below are informational — toggle them on once you've installed CrowdSec /
+              Cloudflare / a WAF on the asset itself.
+            </p>
+          </div>
+          <button type="button" id="protection-refresh" class="secondary btn-sm">Refresh</button>
+        </header>
+        <div id="protection-status" class="protection-status"></div>
+        <div class="protection-grid">
+          <article class="card protection-subcard">
+            <header class="section-head">
+              <div><h3>Active blocks</h3>
+                <p class="muted">IPs the engine is currently rejecting. Admins can release.</p></div>
+            </header>
+            <div id="protection-blocks-table"></div>
+          </article>
+          <article class="card protection-subcard">
+            <header class="section-head">
+              <div><h3>Recent events</h3>
+                <p class="muted">Last 20 detections — blocked or low-severity flags.</p></div>
+            </header>
+            <div id="protection-events-table"></div>
+          </article>
+        </div>
+        <div class="protection-grid">
+          <article class="card protection-subcard">
+            <header class="section-head"><div><h3>Top source IPs (24h)</h3></div></header>
+            <div id="protection-top-ips"></div>
+          </article>
+          <article class="card protection-subcard">
+            <header class="section-head"><div><h3>Top reasons (24h)</h3></div></header>
+            <div id="protection-top-reasons"></div>
+          </article>
+        </div>
+        <article class="card protection-subcard">
+          <header class="section-head">
+            <div><h3>Recommendations from your findings</h3>
+              <p class="muted">Concrete protection actions derived from open findings across all assets.</p></div>
+          </header>
+          <div id="protection-recommendations"></div>
+        </article>
+        <article class="card protection-subcard">
+          <header class="section-head">
+            <div><h3>Manual block</h3>
+              <p class="muted">Add an IP to the blocklist. Useful for known abusers.</p></div>
+          </header>
+          <form id="protection-manual-form" class="manual-block-form">
+            <input type="text" name="ip" placeholder="192.0.2.10" required />
+            <input type="text" name="reason" placeholder="Reason (e.g. abuse)" />
+            <input type="number" name="ttl_seconds" placeholder="TTL seconds" value="3600" min="60" />
+            <button type="submit">Block IP</button>
+          </form>
+        </article>
       </section>
 
       <section class="card" id="section-detail">

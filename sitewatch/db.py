@@ -212,6 +212,44 @@ CREATE TABLE IF NOT EXISTS alerts (
     FOREIGN KEY (asset_id) REFERENCES assets(id)
 );
 
+-- Step 9 — Active Defense Layer.
+-- `ip_blocks` is the authoritative list of currently-blocking decisions.
+-- One row per IP+source; updated in place when a block extends. The engine
+-- keeps an in-memory cache for the hot lookup path and reads from this
+-- table on startup so blocks survive restarts.
+CREATE TABLE IF NOT EXISTS ip_blocks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'auto',
+    decision TEXT NOT NULL DEFAULT 'block',
+    hits INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT,
+    UNIQUE (ip, source)
+);
+CREATE INDEX IF NOT EXISTS idx_ip_blocks_ip ON ip_blocks(ip);
+CREATE INDEX IF NOT EXISTS idx_ip_blocks_expires ON ip_blocks(expires_at);
+
+-- `block_events` is an append-only log of every detect/block decision.
+-- Powers the "recent activity" view, top-IPs, and top-reasons stats.
+-- We always log the decision even when not blocking (for visibility).
+CREATE TABLE IF NOT EXISTS block_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip TEXT NOT NULL,
+    path TEXT NOT NULL DEFAULT '',
+    method TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    asset_id INTEGER,
+    severity TEXT NOT NULL DEFAULT 'info',
+    blocked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_block_events_created ON block_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_block_events_ip ON block_events(ip);
+
 CREATE TABLE IF NOT EXISTS notification_channels (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     channel_type TEXT NOT NULL,
@@ -486,6 +524,14 @@ class Database:
             connection.execute("CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity)")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_findings_fingerprint ON findings(fingerprint) WHERE fingerprint != ''")
             self._ensure_column(connection, "assets", "client_id", "INTEGER")
+            # Step 9 — Active Defense per-asset metadata. These flags are
+            # advisory: SiteWatch does not sit in front of the asset's
+            # traffic, so the user toggles them when they have installed
+            # protection (CrowdSec, Cloudflare, WAF, etc.) on the asset.
+            # Surfaces in the dashboard and powers the recommendation tie-in.
+            self._ensure_column(connection, "assets", "protection_enabled", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(connection, "assets", "threat_blocking_active", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(connection, "assets", "protection_provider", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "scans", "client_id", "INTEGER")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_assets_client ON assets(client_id)")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_scans_client ON scans(client_id)")
@@ -2134,6 +2180,210 @@ class Database:
                 )
                 result["alert_ids"].append(aid)
         return result
+
+    # ------------------------------------------------------------------
+    # Step 9 — Active Defense Layer persistence helpers.
+    # The ActiveDefense engine is in-memory for the hot path but persists
+    # all decisions/events here so blocks survive a restart and the
+    # dashboard has something to render without keeping a long event tail
+    # in process memory.
+    # ------------------------------------------------------------------
+    def upsert_ip_block(
+        self,
+        *,
+        ip: str,
+        reason: str,
+        source: str,
+        decision: str,
+        created_at: str,
+        last_seen_at: str,
+        expires_at: str | None,
+    ) -> dict[str, Any] | None:
+        """Insert a block, or extend the existing one for the same (ip, source).
+        Increments hits and refreshes last_seen_at + expires_at on conflict."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ip_blocks
+                    (ip, reason, source, decision, hits, created_at, last_seen_at, expires_at)
+                VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+                ON CONFLICT(ip, source) DO UPDATE SET
+                    reason = excluded.reason,
+                    decision = excluded.decision,
+                    hits = ip_blocks.hits + 1,
+                    last_seen_at = excluded.last_seen_at,
+                    expires_at = excluded.expires_at
+                """,
+                (ip, reason, source, decision, created_at, last_seen_at, expires_at),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM ip_blocks WHERE ip = ? AND source = ?",
+                (ip, source),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_active_ip_blocks(self) -> list[dict[str, Any]]:
+        """Active blocks = no expiry, or expiry in the future."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM ip_blocks
+                WHERE expires_at IS NULL OR expires_at > ?
+                ORDER BY last_seen_at DESC
+                """,
+                (utc_now(),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def remove_ip_block(self, ip: str, *, source: str | None = None) -> int:
+        """Remove all blocks for an IP, optionally constrained by source."""
+        with self._lock, self._connect() as conn:
+            if source is None:
+                cur = conn.execute("DELETE FROM ip_blocks WHERE ip = ?", (ip,))
+            else:
+                cur = conn.execute(
+                    "DELETE FROM ip_blocks WHERE ip = ? AND source = ?",
+                    (ip, source),
+                )
+            conn.commit()
+            return cur.rowcount or 0
+
+    def remove_ip_block_by_id(self, block_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM ip_blocks WHERE id = ?", (block_id,))
+            conn.commit()
+            return (cur.rowcount or 0) > 0
+
+    def insert_block_event(
+        self,
+        *,
+        ip: str,
+        path: str,
+        method: str,
+        user_agent: str,
+        reason: str,
+        severity: str,
+        blocked: int,
+        asset_id: int | None,
+        created_at: str,
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO block_events
+                    (ip, path, method, user_agent, reason, severity, blocked, asset_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ip, path, method, user_agent, reason, severity, blocked, asset_id, created_at),
+            )
+            conn.commit()
+
+    def list_block_events(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM block_events ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_protection_stats(self, *, window_hours: int = 24) -> dict[str, Any]:
+        """Aggregate counts powering the Protection dashboard tile + page."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=window_hours)).isoformat()
+        with self._connect() as conn:
+            active = conn.execute(
+                "SELECT COUNT(*) FROM ip_blocks WHERE expires_at IS NULL OR expires_at > ?",
+                (utc_now(),),
+            ).fetchone()[0]
+            events_window = conn.execute(
+                "SELECT COUNT(*), SUM(blocked) FROM block_events WHERE created_at >= ?",
+                (cutoff,),
+            ).fetchone()
+            events_total = events_window[0] or 0
+            blocked_total = events_window[1] or 0
+            top_ips = conn.execute(
+                """
+                SELECT ip, COUNT(*) AS cnt FROM block_events
+                WHERE created_at >= ?
+                GROUP BY ip ORDER BY cnt DESC LIMIT 5
+                """,
+                (cutoff,),
+            ).fetchall()
+            top_reasons = conn.execute(
+                """
+                SELECT reason, COUNT(*) AS cnt FROM block_events
+                WHERE created_at >= ? AND reason != ''
+                GROUP BY reason ORDER BY cnt DESC LIMIT 5
+                """,
+                (cutoff,),
+            ).fetchall()
+            protected_assets = conn.execute(
+                "SELECT COUNT(*) FROM assets WHERE protection_enabled = 1"
+            ).fetchone()[0]
+            asset_total = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+        return {
+            "engine_enabled": True,
+            "active_blocks": active,
+            "events_window": events_total,
+            "blocked_window": int(blocked_total),
+            "window_hours": window_hours,
+            "top_ips": [{"ip": r["ip"], "count": r["cnt"]} for r in top_ips],
+            "top_reasons": [{"reason": r["reason"], "count": r["cnt"]} for r in top_reasons],
+            "asset_total": asset_total,
+            "protected_assets": protected_assets,
+        }
+
+    def update_asset_protection(
+        self,
+        asset_id: int,
+        *,
+        protection_enabled: bool | None = None,
+        threat_blocking_active: bool | None = None,
+        protection_provider: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Patch one or more protection flags on an asset."""
+        sets: list[str] = []
+        params: list[Any] = []
+        if protection_enabled is not None:
+            sets.append("protection_enabled = ?")
+            params.append(1 if protection_enabled else 0)
+        if threat_blocking_active is not None:
+            sets.append("threat_blocking_active = ?")
+            params.append(1 if threat_blocking_active else 0)
+        if protection_provider is not None:
+            sets.append("protection_provider = ?")
+            params.append(protection_provider.strip()[:120])
+        if not sets:
+            return self.get_asset(asset_id)
+        params.append(asset_id)
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE assets SET {', '.join(sets)} WHERE id = ?", params)
+            conn.commit()
+        return self.get_asset(asset_id)
+
+    def list_open_findings_for_asset(self, asset_id: int) -> list[dict[str, Any]]:
+        """Used by the recommendation engine."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, rule_id, title, severity, category
+                FROM findings
+                WHERE asset_id = ? AND remediation_status IN ('open', 'in_progress', 'regressed')
+                """,
+                (asset_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_open_findings_all(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, asset_id, rule_id, title, severity, category
+                FROM findings
+                WHERE remediation_status IN ('open', 'in_progress', 'regressed')
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def get_remediation_summary(self) -> dict[str, Any]:
         with self._connect() as conn:

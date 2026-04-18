@@ -118,6 +118,8 @@ class AppState:
     static_dir: Path
     job_queue: Any = None
     logger: Any = None
+    # Step 9 — Active Defense Layer engine. Instantiated in create_server.
+    active_defense: Any = None
 
 
 class SiteWatchHTTPServer(ThreadingHTTPServer):
@@ -354,9 +356,63 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    # Step 9 — Active Defense gate. Returns True if the request was handled
+    # (blocked + responded) and the dispatcher should bail out. False means
+    # "continue normally". Authenticated dashboard users bypass blocks (so
+    # an admin who locks their own IP via a buggy script can recover from
+    # another tab); auto-blocked IPs hitting unauthenticated endpoints get a
+    # 403 with a small JSON body.
+    def _active_defense_gate(self, parsed) -> bool:
+        engine = getattr(self.server.state, "active_defense", None)
+        if engine is None:
+            return False
+        ip = self._client_ip()
+        ua = self.headers.get("User-Agent", "") or ""
+        method = self.command or ""
+        path = parsed.path or ""
+        # Engine-management endpoints and the login endpoint itself must
+        # always be reachable so an operator can recover. (The login path
+        # still feeds record_failed_login on bad attempts, so a true
+        # brute-forcer keeps getting auto-blocked downstream.)
+        if path.startswith("/api/protection") or path == "/api/auth/login":
+            return False
+        is_auth = bool(self._current_user)
+        decision = engine.evaluate_request(
+            ip=ip, method=method, path=path, user_agent=ua,
+            is_authenticated=is_auth,
+        )
+        if decision.skip_logging:
+            return False
+        if decision.blocked:
+            engine.log_event(
+                ip=ip, path=path, method=method, user_agent=ua,
+                reason=decision.reason, severity=decision.severity, blocked=True,
+            )
+            try:
+                self._json_error(
+                    "blocked",
+                    "Request blocked by active defense.",
+                    category="security", phase="request",
+                    status=HTTPStatus.FORBIDDEN,
+                )
+            except Exception:
+                pass
+            return True
+        # Non-blocking detection signals (e.g. a single suspicious-path hit
+        # below the burst threshold) still get logged so the dashboard can
+        # surface them.
+        if decision.reason:
+            engine.log_event(
+                ip=ip, path=path, method=method, user_agent=ua,
+                reason=decision.reason, severity=decision.severity, blocked=False,
+            )
+        return False
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         self._current_user = self._extract_session_user()
+        if self._active_defense_gate(parsed):
+            return
         if parsed.path.startswith("/share/"):
             self._safe_dispatch(self._handle_share_get, parsed)
             return
@@ -385,6 +441,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         self._current_user = self._extract_session_user()
+        if self._active_defense_gate(parsed):
+            return
         if not self._current_user:
             self._log_auth_denied("", reason="unauthenticated")
             self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
@@ -407,6 +465,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         self._current_user = self._extract_session_user()
+        if self._active_defense_gate(parsed):
+            return
         try:
             self._do_post_dispatch(parsed)
         except Exception as exc:
@@ -449,6 +509,19 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/assets/") and parsed.path.endswith("/assign-client"):
             self._assign_asset_to_client_route(parsed.path)
             return
+        # Step 9 — Active Defense write endpoints. Use POST (this server has
+        # no PATCH/DELETE handlers) to add or release a manual block and to
+        # toggle per-asset protection metadata.
+        if parsed.path == "/api/protection/blocks":
+            self._protection_create_block()
+            return
+        if parsed.path.startswith("/api/protection/blocks/") and parsed.path.endswith("/unblock"):
+            self._protection_unblock(parsed.path)
+            return
+        if parsed.path.startswith("/api/assets/") and parsed.path.endswith("/protection"):
+            self._protection_update_asset(parsed.path)
+            return
+
         if parsed.path == "/api/auth/login":
             self._auth_login()
             return
@@ -878,6 +951,39 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
                 return
             self._json_response(self._scan_detail_payload(scan))
+            return
+
+        # Step 9 — Active Defense / Protection endpoints (read).
+        if parsed_url.path == "/api/protection/status":
+            if not self._require_permission("alert.manage"):
+                return
+            engine = self.server.state.active_defense
+            stats = engine.get_stats(window_hours=24)
+            stats["recent_events"] = engine.list_recent_events(limit=20)
+            self._json_response(stats)
+            return
+        if parsed_url.path == "/api/protection/blocks":
+            if not self._require_permission("alert.manage"):
+                return
+            engine = self.server.state.active_defense
+            self._json_response({"blocks": engine.list_active_blocks()})
+            return
+        if parsed_url.path == "/api/protection/recommendations":
+            if not self._require_permission("finding.view"):
+                return
+            from sitewatch.active_defense import derive_recommendations
+            params = parse_qs(parsed_url.query)
+            try:
+                asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            except (ValueError, TypeError):
+                self._json_error("invalid_asset_id", "Invalid asset id",
+                                 category="validation", phase="request")
+                return
+            db = self.server.state.database
+            findings = (db.list_open_findings_for_asset(asset_id)
+                        if asset_id is not None else db.list_open_findings_all())
+            recos = derive_recommendations(findings)
+            self._json_response({"asset_id": asset_id, "recommendations": recos})
             return
 
         if parsed_url.path == "/api/remediation/tasks":
@@ -4141,6 +4247,104 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         )
         return report
 
+    # ---- Step 9: Active Defense / Protection write handlers ----
+
+    def _protection_create_block(self) -> None:
+        if not self._require_permission("user.manage"):
+            return
+        body = self._read_json_body() or {}
+        ip = str(body.get("ip", "")).strip()
+        reason = str(body.get("reason", "manual")).strip() or "manual"
+        try:
+            ttl = int(body.get("ttl_seconds", 3600))
+        except (ValueError, TypeError):
+            ttl = 3600
+        if not ip:
+            self._json_error("missing_ip", "ip is required",
+                             category="validation", phase="request")
+            return
+        engine = self.server.state.active_defense
+        block = engine.block_ip(ip=ip, reason=reason, ttl_seconds=ttl,
+                                source="manual")
+        try:
+            self.server.state.database.log_audit(
+                "protection.block", "ip", ip,
+                actor_user_id=self._current_user["id"],
+                actor_name=self._current_user.get("name"),
+                metadata={"reason": reason, "ttl_seconds": ttl},
+            )
+        except Exception:
+            pass
+        self._json_response({"ok": True, "block": block})
+
+    def _protection_unblock(self, path: str) -> None:
+        if not self._require_permission("user.manage"):
+            return
+        # /api/protection/blocks/<id>/unblock
+        try:
+            block_id = int(path.split("/")[-2])
+        except (ValueError, IndexError):
+            self._json_error("invalid_id", "Invalid block id",
+                             category="validation", phase="request")
+            return
+        engine = self.server.state.active_defense
+        removed = engine.unblock_by_id(block_id)
+        if not removed:
+            self._json_error("block_not_found", "Block not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        try:
+            self.server.state.database.log_audit(
+                "protection.unblock", "ip_block", str(block_id),
+                actor_user_id=self._current_user["id"],
+                actor_name=self._current_user.get("name"),
+            )
+        except Exception:
+            pass
+        self._json_response({"ok": True})
+
+    def _protection_update_asset(self, path: str) -> None:
+        if not self._require_permission("asset.manage"):
+            return
+        # /api/assets/<id>/protection
+        try:
+            asset_id = int(path.split("/")[-2])
+        except (ValueError, IndexError):
+            self._json_error("invalid_asset_id", "Invalid asset id",
+                             category="validation", phase="request")
+            return
+        body = self._read_json_body() or {}
+        # Each field is optional; pass-through to the helper which only
+        # updates what was provided.
+        updates: dict[str, Any] = {}
+        if "protection_enabled" in body:
+            updates["protection_enabled"] = bool(body["protection_enabled"])
+        if "threat_blocking_active" in body:
+            updates["threat_blocking_active"] = bool(body["threat_blocking_active"])
+        if "protection_provider" in body:
+            updates["protection_provider"] = str(body["protection_provider"] or "")
+        if not updates:
+            self._json_error("no_changes", "No protection fields supplied",
+                             category="validation", phase="request")
+            return
+        ok = self.server.state.database.update_asset_protection(asset_id, **updates)
+        if not ok:
+            self._json_error("asset_not_found", "Asset not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        try:
+            self.server.state.database.log_audit(
+                "asset.protection.update", "asset", str(asset_id),
+                actor_user_id=self._current_user["id"],
+                actor_name=self._current_user.get("name"),
+                metadata=updates,
+            )
+        except Exception:
+            pass
+        self._json_response({"ok": True, "asset_id": asset_id, "updates": updates})
+
     def _auth_login(self) -> None:
         body = self._read_json_body()
         email = str(body.get("email", "")).strip()
@@ -4150,6 +4354,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         user = self.server.state.database.authenticate_user(email, password)
         if not user:
+            # Step 9 — feed the failure into the active-defense engine so a
+            # burst of bad creds escalates to an automatic block.
+            engine = getattr(self.server.state, "active_defense", None)
+            if engine is not None:
+                engine.record_failed_login(self._client_ip())
             self._json_error("invalid_credentials", "Invalid email or password", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
             return
         token = self.server.state.database.create_session(user["id"])
@@ -4421,6 +4630,10 @@ def create_server(
     job_queue: Any = None,
 ) -> SiteWatchHTTPServer:
     import logging as _logging
+    # Step 9 — instantiate the Active Defense engine. Pure-Python and
+    # in-process; uses `database` for persistence so blocks survive a
+    # restart.
+    from sitewatch.active_defense import ActiveDefense
     state = AppState(
         config=config,
         database=database,
@@ -4429,5 +4642,6 @@ def create_server(
         static_dir=(base_dir / "static").resolve(),
         job_queue=job_queue,
         logger=_logging.getLogger("sitewatch.http"),
+        active_defense=ActiveDefense(database),
     )
     return SiteWatchHTTPServer((config.host, config.port), state)

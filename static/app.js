@@ -21,11 +21,11 @@ const state = {
 const PAGE_SECTIONS = [
   "section-register", "section-zap", "section-assets", "section-auth",
   "section-findings", "section-tasks", "section-detail", "section-schedules", "section-alerts",
-  "section-integrations", "section-team", "section-clients", "section-jobs",
+  "section-integrations", "section-team", "section-clients", "section-jobs", "section-protection",
 ];
 const DASHBOARD_NODES = [
   "section-welcome", "summary-cards", "live-queue", "attention-panel",
-  "activity-timeline", "attack-surface-card", "first-scan-discovery",
+  "activity-timeline", "attack-surface-card", "protection-tile", "first-scan-discovery",
   "workspace-summary", "first-run-card", "system-status", "next-action-panel",
   "security-summary-statement", "remediation-summary-bar", "remediation-widget",
   "first-run-dashboard", "onboarding-strip", "first-run-path",
@@ -50,6 +50,9 @@ function navigateTo(sectionId) {
     tab.classList.toggle("is-active", tab.dataset.navTarget === sectionId);
   });
   _currentView = sectionId;
+  if (sectionId === "section-protection") {
+    loadProtectionSection();
+  }
   const target = document.getElementById(sectionId);
   if (target && !isDashboard) {
     target.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1650,6 +1653,7 @@ function renderDashboard(summary) {
   renderAttentionPanel();
   renderActivityTimeline();
   loadAndRenderAttackSurfaceCard();
+  loadProtectionDashboardTile();
 }
 
 function renderLiveQueue() {
@@ -3910,6 +3914,7 @@ function renderAssetDetail() {
       </div>
       ${renderVerificationChecks(verification.last_check)}
     </article>
+    ${renderAssetProtectionCard(asset)}
     <article class="artifact">
       <div class="finding-head">
         <div>
@@ -6142,6 +6147,311 @@ async function loadAndRenderAttackSurfaceCard() {
     el.style.display = "none";
   }
 }
+
+// ---- Step 9: Active Defense / Protection UI ----
+
+function renderAssetProtectionCard(asset) {
+  if (!asset) return "";
+  const enabled = !!asset.protection_enabled;
+  const blocking = !!asset.threat_blocking_active;
+  const provider = escapeHtml(asset.protection_provider || "");
+  const canEdit = state.currentUser && (state.currentUser.role === "admin" || state.currentUser.role === "analyst");
+  return `
+    <article class="artifact" id="asset-protection-card" data-asset-id="${asset.id}">
+      <div class="finding-head">
+        <div>
+          <h3>Protection on this asset</h3>
+          <p class="muted">
+            SiteWatch can't directly block traffic to this site (we're not a reverse proxy).
+            Toggle these flags once you have CrowdSec / Cloudflare / a WAF in place — they
+            tell SiteWatch the asset is protected, and unlock recommendation tracking.
+          </p>
+        </div>
+        <div>
+          ${enabled
+            ? `<span class="badge badge-success">Protection enabled${provider ? ` · ${provider}` : ""}</span>`
+            : `<span class="badge">Unprotected</span>`}
+        </div>
+      </div>
+      <form class="asset-protection-form" data-asset-protection-form="${asset.id}">
+        <label class="checkbox-row">
+          <input type="checkbox" name="protection_enabled" ${enabled ? "checked" : ""} ${canEdit ? "" : "disabled"} />
+          <span>Protection installed on this asset</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" name="threat_blocking_active" ${blocking ? "checked" : ""} ${canEdit ? "" : "disabled"} />
+          <span>Threat blocking is actively rejecting bad requests</span>
+        </label>
+        <label class="text-row">
+          <span>Provider</span>
+          <input type="text" name="protection_provider" value="${provider}" placeholder="Cloudflare, CrowdSec, WAF…" ${canEdit ? "" : "disabled"} />
+        </label>
+        ${canEdit ? `<div class="button-row"><button type="submit">Save protection</button></div>` : ""}
+      </form>
+    </article>
+  `;
+}
+
+document.addEventListener("submit", async (ev) => {
+  const form = ev.target.closest("[data-asset-protection-form]");
+  if (!form) return;
+  ev.preventDefault();
+  const assetId = form.getAttribute("data-asset-protection-form");
+  const data = new FormData(form);
+  try {
+    await api(`/api/assets/${encodeURIComponent(assetId)}/protection`, {
+      method: "POST",
+      body: JSON.stringify({
+        protection_enabled: form.querySelector('[name="protection_enabled"]').checked,
+        threat_blocking_active: form.querySelector('[name="threat_blocking_active"]').checked,
+        protection_provider: (data.get("protection_provider") || "").toString(),
+      }),
+    });
+    flash("Protection settings saved.");
+    if (typeof loadAssetDetail === "function") {
+      await loadAssetDetail(parseInt(assetId, 10));
+    }
+    loadProtectionDashboardTile();
+  } catch (err) {
+    flash("Failed to save: " + (err && err.message || err), true);
+  }
+});
+
+
+
+let _protectionStatusCache = null;
+let _protectionBlocksCache = [];
+
+function fmtDuration(seconds) {
+  if (seconds <= 0) return "expired";
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  return `${Math.round(seconds / 3600)}h`;
+}
+
+function expiresInSeconds(iso) {
+  if (!iso) return -1;
+  const ms = new Date(iso).getTime() - Date.now();
+  return Math.max(-1, Math.floor(ms / 1000));
+}
+
+async function loadProtectionDashboardTile() {
+  const tile = document.getElementById("protection-tile");
+  if (!tile) return;
+  try {
+    const resp = await api("/api/protection/status");
+    _protectionStatusCache = resp;
+    const blockedClass = resp.blocked_window > 0 ? "pt-warn" : "pt-ok";
+    const protected_ratio = resp.asset_total
+      ? `${resp.protected_assets}/${resp.asset_total}`
+      : "—";
+    tile.innerHTML = `
+      <div class="protection-tile-inner" data-nav="section-protection" title="Open Protection">
+        <div class="pt-head">
+          <div>
+            <div class="pt-eyebrow">Active Defense</div>
+            <div class="pt-headline">In-process protection on this control plane</div>
+          </div>
+          <div class="pt-state ${resp.engine_enabled ? "pt-on" : "pt-off"}">
+            ${resp.engine_enabled ? "Engine ON" : "Engine OFF"}
+          </div>
+        </div>
+        <div class="pt-stats">
+          <div class="pt-stat"><span class="pt-stat-val">${resp.active_blocks}</span><span class="pt-stat-key">active blocks</span></div>
+          <div class="pt-stat ${blockedClass}"><span class="pt-stat-val">${resp.blocked_window}</span><span class="pt-stat-key">blocked / 24h</span></div>
+          <div class="pt-stat"><span class="pt-stat-val">${resp.events_window}</span><span class="pt-stat-key">events / 24h</span></div>
+          <div class="pt-stat"><span class="pt-stat-val">${protected_ratio}</span><span class="pt-stat-key">assets w/ protection</span></div>
+        </div>
+        <div class="pt-foot muted">
+          Click for full Protection view, recommendations, and per-asset toggles.
+        </div>
+      </div>
+    `;
+    tile.style.display = "";
+    const inner = tile.querySelector("[data-nav]");
+    if (inner) inner.addEventListener("click", () => navigateTo("section-protection"));
+    const badge = document.getElementById("protection-badge");
+    if (badge) {
+      if (resp.active_blocks > 0) {
+        badge.textContent = String(resp.active_blocks);
+        badge.style.display = "";
+      } else {
+        badge.style.display = "none";
+      }
+    }
+  } catch {
+    tile.style.display = "none";
+  }
+}
+
+function renderProtectionMiniBar(items, key, label) {
+  if (!items || items.length === 0) {
+    return `<p class="muted">No data yet.</p>`;
+  }
+  const max = Math.max(...items.map((i) => i.count));
+  return `<div class="protection-bars">${items.slice(0, 5).map((i) => {
+    const pct = Math.round((i.count / max) * 100);
+    return `<div class="protection-bar-row">
+      <span class="protection-bar-label">${escapeHtml(String(i[key] || "—"))}</span>
+      <span class="protection-bar"><span class="protection-bar-fill" style="width:${pct}%"></span></span>
+      <span class="protection-bar-count">${i.count}</span>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function renderProtectionStatus(resp) {
+  const el = document.getElementById("protection-status");
+  if (!el) return;
+  const protected_ratio = resp.asset_total
+    ? `${resp.protected_assets}/${resp.asset_total}`
+    : "0/0";
+  el.innerHTML = `
+    <div class="protection-summary">
+      <div class="protection-summary-tile ${resp.engine_enabled ? "ps-on" : "ps-off"}">
+        <span>Engine</span><strong>${resp.engine_enabled ? "Active" : "Disabled"}</strong>
+      </div>
+      <div class="protection-summary-tile"><span>Active blocks</span><strong>${resp.active_blocks}</strong></div>
+      <div class="protection-summary-tile"><span>Events (24h)</span><strong>${resp.events_window}</strong></div>
+      <div class="protection-summary-tile"><span>Blocked (24h)</span><strong>${resp.blocked_window}</strong></div>
+      <div class="protection-summary-tile"><span>Assets w/ protection</span><strong>${protected_ratio}</strong></div>
+    </div>
+  `;
+}
+
+function renderProtectionEventsTable(events) {
+  const el = document.getElementById("protection-events-table");
+  if (!el) return;
+  if (!events || events.length === 0) {
+    el.innerHTML = `<p class="muted">No detection events yet — the engine is quietly listening.</p>`;
+    return;
+  }
+  el.innerHTML = `
+    <table class="data-table compact">
+      <thead><tr><th>When</th><th>IP</th><th>Method</th><th>Path</th><th>Reason</th><th>Blocked</th></tr></thead>
+      <tbody>${events.map((e) => `
+        <tr>
+          <td>${formatDate(e.created_at)}</td>
+          <td><code>${escapeHtml(e.ip)}</code></td>
+          <td>${escapeHtml(e.method || "")}</td>
+          <td class="ev-path">${escapeHtml((e.path || "").slice(0, 80))}</td>
+          <td>${escapeHtml(e.reason || "")}</td>
+          <td>${e.blocked ? `<span class="badge badge-danger">blocked</span>` : `<span class="badge">flagged</span>`}</td>
+        </tr>`).join("")}</tbody>
+    </table>
+  `;
+}
+
+function renderProtectionBlocksTable(blocks) {
+  const el = document.getElementById("protection-blocks-table");
+  if (!el) return;
+  _protectionBlocksCache = blocks || [];
+  const isAdmin = (state.currentUser && state.currentUser.role === "admin");
+  if (!blocks || blocks.length === 0) {
+    el.innerHTML = `<p class="muted">No active blocks. The blocklist is clean.</p>`;
+    return;
+  }
+  el.innerHTML = `
+    <table class="data-table compact">
+      <thead><tr><th>IP</th><th>Reason</th><th>Source</th><th>Created</th><th>Expires in</th>${isAdmin ? "<th></th>" : ""}</tr></thead>
+      <tbody>${blocks.map((b) => {
+        const ttl = expiresInSeconds(b.expires_at);
+        return `<tr>
+          <td><code>${escapeHtml(b.ip)}</code></td>
+          <td>${escapeHtml(b.reason || "")}</td>
+          <td>${escapeHtml(b.source || "")}</td>
+          <td>${formatDate(b.created_at)}</td>
+          <td>${b.expires_at ? fmtDuration(ttl) : "permanent"}</td>
+          ${isAdmin ? `<td><button type="button" class="btn-sm secondary" data-protection-unblock="${b.id}">Unblock</button></td>` : ""}
+        </tr>`;
+      }).join("")}</tbody>
+    </table>
+  `;
+}
+
+function renderProtectionRecommendations(recos) {
+  const el = document.getElementById("protection-recommendations");
+  if (!el) return;
+  if (!recos || recos.length === 0) {
+    el.innerHTML = `<p class="muted">No recommendations — no open findings map to a protection action right now.</p>`;
+    return;
+  }
+  const prio_class = (p) => p === "high" ? "badge-danger" : (p === "medium" ? "badge-warn" : "");
+  el.innerHTML = `<div class="reco-list">${recos.map((r) => `
+    <article class="reco-item">
+      <div class="reco-head">
+        <strong>${escapeHtml(r.title)}</strong>
+        <span class="badge ${prio_class(r.priority)}">${escapeHtml(r.priority)}</span>
+      </div>
+      <p class="reco-why">${escapeHtml(r.why)}</p>
+      <p class="reco-action"><em>Action:</em> ${escapeHtml(r.action)}</p>
+      <p class="muted">Linked to ${r.finding_ids.length} finding${r.finding_ids.length !== 1 ? "s" : ""}.</p>
+    </article>`).join("")}</div>`;
+}
+
+async function loadProtectionSection() {
+  try {
+    const [statusResp, blocksResp, recosResp] = await Promise.all([
+      api("/api/protection/status"),
+      api("/api/protection/blocks"),
+      api("/api/protection/recommendations"),
+    ]);
+    _protectionStatusCache = statusResp;
+    renderProtectionStatus(statusResp);
+    renderProtectionEventsTable(statusResp.recent_events || []);
+    renderProtectionBlocksTable(blocksResp.blocks || []);
+    renderProtectionRecommendations(recosResp.recommendations || []);
+    document.getElementById("protection-top-ips").innerHTML =
+      renderProtectionMiniBar(statusResp.top_ips || [], "ip", "IP");
+    document.getElementById("protection-top-reasons").innerHTML =
+      renderProtectionMiniBar(statusResp.top_reasons || [], "reason", "Reason");
+  } catch (err) {
+    const el = document.getElementById("protection-status");
+    if (el) el.innerHTML = `<p class="muted">Could not load protection data: ${escapeHtml(String(err && err.message || err))}</p>`;
+  }
+}
+
+document.addEventListener("click", async (ev) => {
+  const unblockBtn = ev.target.closest("[data-protection-unblock]");
+  if (unblockBtn) {
+    const id = unblockBtn.getAttribute("data-protection-unblock");
+    if (!confirm(`Unblock this IP?`)) return;
+    try {
+      await api(`/api/protection/blocks/${encodeURIComponent(id)}/unblock`, { method: "POST" });
+      await loadProtectionSection();
+      await loadProtectionDashboardTile();
+    } catch (err) {
+      alert("Failed to unblock: " + (err && err.message || err));
+    }
+    return;
+  }
+  if (ev.target && ev.target.id === "protection-refresh") {
+    loadProtectionSection();
+    loadProtectionDashboardTile();
+  }
+});
+
+document.addEventListener("submit", async (ev) => {
+  if (ev.target && ev.target.id === "protection-manual-form") {
+    ev.preventDefault();
+    const form = ev.target;
+    const data = Object.fromEntries(new FormData(form).entries());
+    try {
+      await api("/api/protection/blocks", {
+        method: "POST",
+        body: JSON.stringify({
+          ip: data.ip,
+          reason: data.reason || "manual",
+          ttl_seconds: parseInt(data.ttl_seconds || "3600", 10),
+        }),
+      });
+      form.reset();
+      await loadProtectionSection();
+      await loadProtectionDashboardTile();
+    } catch (err) {
+      alert("Failed to create block: " + (err && err.message || err));
+    }
+  }
+});
 
 function renderScanDetail() {
   const detailEl = document.getElementById("scan-detail");

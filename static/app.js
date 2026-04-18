@@ -260,17 +260,33 @@ async function api(path, options = {}) {
     showAuthScreen();
     throw new Error("Session expired — please sign in again");
   }
-  const payload = await response.json();
+  // Some failures (502 from a proxy, network appliance error pages, an empty
+  // 204) won't return JSON. Don't crash the UI — surface a useful error.
+  let payload = null;
+  let parseError = null;
+  try {
+    const text = await response.text();
+    payload = text ? JSON.parse(text) : null;
+  } catch (err) {
+    parseError = err;
+  }
   if (!response.ok) {
-    const err = payload.error;
+    const err = payload && payload.error;
     if (err && typeof err === "object") {
       const parts = [err.message || "Request failed"];
       if (err.code) parts.push(`[${err.code}]`);
       if (err.category && err.phase) parts.push(`${err.category} · ${err.phase}`);
       if (err.retryable) parts.push("(retryable)");
-      throw Object.assign(new Error(parts.join(" ")), { structured: err });
+      const e = Object.assign(new Error(parts.join(" ")), { structured: err });
+      e.status = response.status;
+      throw e;
     }
-    throw new Error(typeof err === "string" ? err : "Request failed");
+    const e = new Error(typeof err === "string" ? err : `Request failed (HTTP ${response.status})`);
+    e.status = response.status;
+    throw e;
+  }
+  if (parseError) {
+    throw new Error("Server returned a malformed response. Please try again.");
   }
   return payload;
 }
@@ -397,7 +413,12 @@ function scanFailureLabel(scan) {
       return `${tool} does not support this scan mode`;
     case "scanner_unhandled_exception":
       return `${tool} hit an unexpected error`;
+    case "missing_terminal_status":
+      return `${tool} stopped without reporting a result`;
+    case "scan_cancelled":
+      return "Cancelled by operator";
     default:
+      if (status === "cancelled") return "Cancelled by operator";
       if (status === "skipped") return `${tool} skipped`;
       return message || `${tool} did not complete successfully.`;
   }
@@ -441,9 +462,13 @@ function scanStatusLabel(status) {
   if (status === "skipped") return "skipped";
   if (status === "failed") return "failed";
   if (status === "completed") return "completed";
+  if (status === "partial_complete") return "partial";
   if (status === "running") return "running";
   if (status === "queued") return "queued";
-  return status || "";
+  if (status === "requested") return "waiting to resume";
+  if (status === "cancelling") return "cancelling";
+  if (status === "cancelled") return "cancelled";
+  return status || "unknown";
 }
 
 function policyNameForScan(scannerId, mode) {
@@ -1594,10 +1619,18 @@ function setupNavObserver() {
 }
 
 function renderDashboard(summary) {
-  document.getElementById("metric-assets").textContent = summary.asset_count;
-  document.getElementById("metric-scans").textContent = summary.scan_count;
-  document.getElementById("metric-findings").textContent = summary.finding_count;
-  document.getElementById("metric-severity").textContent = `${summary.severity_counts.critical} / ${summary.severity_counts.high} / ${summary.severity_counts.medium} / ${summary.severity_counts.low}`;
+  // Defensive: /api/dashboard may be the request that failed in loadData's
+  // allSettled. Fall back to the last-good summary in state, then to zeros,
+  // so a single endpoint failure does not crash the metric tiles.
+  const s = (summary && typeof summary === "object")
+    ? summary
+    : (state.summary && typeof state.summary === "object" ? state.summary : {});
+  const sev = (s.severity_counts && typeof s.severity_counts === "object") ? s.severity_counts : {};
+  const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
+  document.getElementById("metric-assets").textContent = num(s.asset_count);
+  document.getElementById("metric-scans").textContent = num(s.scan_count);
+  document.getElementById("metric-findings").textContent = num(s.finding_count);
+  document.getElementById("metric-severity").textContent = `${num(sev.critical)} / ${num(sev.high)} / ${num(sev.medium)} / ${num(sev.low)}`;
   document.querySelectorAll(".card.metric[data-nav]").forEach((card) => {
     card.classList.add("metric-clickable");
   });
@@ -1917,15 +1950,23 @@ function renderGroupedScanCard(entry) {
   const hasFail = statuses.includes("failed");
   const hasPartial = statuses.includes("partial_complete");
   const hasSkip = statuses.includes("skipped");
-  const allDone = statuses.every((s) => ["completed", "partial_complete", "failed", "skipped"].includes(s));
+  // `cancelled` must count as a terminal state — otherwise an all-cancelled
+  // group falls into the `!allDone -> "running"` branch and is mislabelled.
+  const allDone = statuses.every((s) => ["completed", "partial_complete", "failed", "skipped", "cancelled"].includes(s));
+  const hasCancelled = statuses.includes("cancelled");
+  const totalFindings = members.reduce((sum, m) => sum + (m.finding_count || 0), 0);
   let aggLabel, aggClass;
   if (!allDone) { aggLabel = "running"; aggClass = "agg-running"; }
-  else if (statuses.every((s) => s === "completed")) { aggLabel = "all clean"; aggClass = "agg-ok"; }
+  else if (statuses.every((s) => s === "completed")) {
+    // Only call it "all clean" when every scanner finished with zero findings.
+    // Otherwise the badge implies safety even though there's review to do.
+    aggLabel = totalFindings === 0 ? "all clean" : "all completed";
+    aggClass = "agg-ok";
+  }
+  else if (hasCancelled && statuses.every((s) => s === "cancelled")) { aggLabel = "all cancelled"; aggClass = "agg-fail"; }
   else if (hasPartial || hasSkip) { aggLabel = "partial coverage"; aggClass = "agg-partial"; }
   else if (hasFail && statuses.every((s) => s === "failed")) { aggLabel = "all failed"; aggClass = "agg-fail"; }
   else { aggLabel = "mixed"; aggClass = "agg-partial"; }
-
-  const totalFindings = members.reduce((sum, m) => sum + (m.finding_count || 0), 0);
   const showRetry = hasFail || hasPartial || hasSkip;
 
   const pills = members.map((m) => {
@@ -2099,7 +2140,7 @@ function _ctFindingRow(f, variant) {
 }
 
 function _ctScoreDelta(scan, comparison) {
-  if (comparison.status !== "comparable") return null;
+  if (!comparison || comparison.status !== "comparable") return null;
   const prev = comparison.previous_scan;
   if (!prev) return null;
   const previousFindings = [
@@ -2118,7 +2159,22 @@ function _ctScoreDelta(scan, comparison) {
 }
 
 function renderChangeTrackingSection(scan, comparison) {
-  if (scan.status !== "completed") return "";
+  // For non-terminal or non-completed scans, surface a clear placeholder
+  // instead of silently hiding the section. Otherwise the user sees the rest
+  // of the report and wonders where Change Tracking went.
+  if (!scan) return "";
+  if (scan.status !== "completed" && scan.status !== "partial_complete") {
+    const reason = scan.status === "cancelled" ? "Scan was cancelled — change tracking is not generated for cancelled scans."
+      : scan.status === "failed" ? "Scan failed — change tracking will be generated on the next successful run."
+      : scan.status === "skipped" ? "Scan was skipped — change tracking will be generated on the next successful run."
+      : (scan.status === "queued" || scan.status === "running" || scan.status === "requested" || scan.status === "cancelling")
+        ? "Change tracking will be generated once the scan completes."
+        : "Change tracking is not available for this scan.";
+    return `<div class="ct-block ct-block-pending"><h3>Change Tracking</h3><p class="muted">${escapeHtml(reason)}</p></div>`;
+  }
+  if (!comparison) {
+    return `<div class="ct-block ct-block-pending"><h3>Change Tracking</h3><p class="muted">Change tracking data is not available for this scan.</p></div>`;
+  }
 
   const status = comparison.status;
   const prev = comparison.previous_scan;
@@ -2402,23 +2458,29 @@ function renderComparison(scan) {
 }
 
 function renderSeveritySummary(summary) {
+  // Defensive: summary or severity_counts may be null when a scan is still
+  // running, was cancelled before it produced output, or when the API shape
+  // changes. Coerce everything to numbers we can render.
+  const s = summary || {};
+  const sev = s.severity_counts || {};
+  const n = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
   return `
     <div class="summary-grid">
       <article class="summary-tile">
         <span>Critical / High</span>
-        <strong>${summary.severity_counts.critical} / ${summary.severity_counts.high}</strong>
+        <strong>${n(sev.critical)} / ${n(sev.high)}</strong>
       </article>
       <article class="summary-tile">
         <span>Medium / Low</span>
-        <strong>${summary.severity_counts.medium} / ${summary.severity_counts.low}</strong>
+        <strong>${n(sev.medium)} / ${n(sev.low)}</strong>
       </article>
       <article class="summary-tile">
         <span>Confirmed / Info</span>
-        <strong>${summary.confirmed_count} / ${summary.informational_count}</strong>
+        <strong>${n(s.confirmed_count)} / ${n(s.informational_count)}</strong>
       </article>
       <article class="summary-tile">
         <span>Tool Errors / Runtime</span>
-        <strong>${summary.tool_error_count} / ${formatDuration(summary.duration_ms)}</strong>
+        <strong>${n(s.tool_error_count)} / ${formatDuration(s.duration_ms)}</strong>
       </article>
     </div>
   `;
@@ -3095,9 +3157,11 @@ function renderMetadataTable(meta) {
 }
 
 function renderArtifacts(artifacts, emptyText) {
-  if (!artifacts.length) {
-    return `<p class="empty">${escapeHtml(emptyText)}</p>`;
+  const list = Array.isArray(artifacts) ? artifacts : [];
+  if (!list.length) {
+    return `<p class="empty">${escapeHtml(emptyText || "No artifacts captured for this scan.")}</p>`;
   }
+  artifacts = list;
   return artifacts
     .map((artifact) => {
       const isText = !artifact.content_type || artifact.content_type.startsWith("text/");
@@ -3121,9 +3185,11 @@ function renderArtifacts(artifacts, emptyText) {
 }
 
 function renderToolErrors(errors) {
-  if (!errors.length) {
+  const list = Array.isArray(errors) ? errors : [];
+  if (!list.length) {
     return `<p class="empty">No tool errors were recorded for this scan.</p>`;
   }
+  errors = list;
   return errors
     .map((error) => {
       const phaseTag = error.phase ? `<span class="badge badge-muted">${escapeHtml(error.phase)}</span>` : "";
@@ -6218,26 +6284,44 @@ function bindCollapseToggles(root) {
 
 let _scanPollTimer = null;
 let _scanPollId = null;
+let _scanPollEpoch = 0;        // monotonically increases; identifies "the live session"
+let _scanPollErrorShown = false;
 
 function stopScanPoll() {
   if (_scanPollTimer) {
-    clearInterval(_scanPollTimer);
+    clearTimeout(_scanPollTimer);
     _scanPollTimer = null;
-    _scanPollId = null;
   }
+  _scanPollId = null;
+  _scanPollErrorShown = false;
+  // Bump epoch so any in-flight stale tick will see ownership has moved on
+  // and will short-circuit without touching shared state.
+  _scanPollEpoch += 1;
 }
 
+// Single-flight poller with session-epoch isolation:
+// - Only one in-flight request per session (setTimeout chain, not setInterval).
+// - Each tick captures the epoch it was scheduled under. If the epoch has
+//   changed (because the user navigated to another scan, or the poller was
+//   stopped), the stale tick returns immediately without touching shared
+//   state — it must NOT call stopScanPoll() or it would clobber the new
+//   session's timer.
 function startScanPoll(scanId) {
   stopScanPoll();
+  _scanPollEpoch += 1;
+  const myEpoch = _scanPollEpoch;
   _scanPollId = scanId;
-  _scanPollTimer = setInterval(async () => {
-    if (_scanPollId !== scanId || state.selectedScanId !== scanId) {
-      stopScanPoll();
-      return;
-    }
+  _scanPollErrorShown = false;
+
+  const isOwner = () => _scanPollEpoch === myEpoch && _scanPollId === scanId && state.selectedScanId === scanId;
+
+  const tick = async () => {
+    if (!isOwner()) return; // stale tick fired before we cleared the timer
+    let stopped = false;
     try {
       const scan = await api(`/api/scans/${scanId}`);
-      if (state.selectedScanId !== scanId) { stopScanPoll(); return; }
+      if (!isOwner()) return; // navigated away while request was in flight
+      _scanPollErrorShown = false;
       state.scanDetail = scan;
       state.scans = state.scans.map((s) =>
         s.id === scanId
@@ -6247,29 +6331,50 @@ function startScanPoll(scanId) {
       renderScanDetail();
       renderScans();
       renderLiveQueue();
-      if (scan.status === "completed" || scan.status === "failed" || scan.status === "partial_complete" || scan.status === "skipped") {
+      const TERMINAL = ["completed", "failed", "partial_complete", "skipped", "cancelled"];
+      if (TERMINAL.includes(scan.status)) {
         stopScanPoll();
+        stopped = true;
         const statusLabel = scan.status === "partial_complete" ? "completed with partial coverage"
           : scan.status === "completed" ? "completed"
           : scan.status === "skipped" ? "skipped"
+          : scan.status === "cancelled" ? "cancelled"
           : "failed";
         const findingNote = scan.finding_count ? `${scan.finding_count} finding(s) found.` : "No new findings.";
-        flash(`Scan #${scanId} ${statusLabel}. ${scan.status === "completed" || scan.status === "partial_complete" ? findingNote : ""}`);
+        const showFindings = scan.status === "completed" || scan.status === "partial_complete";
+        flash(`Scan #${scanId} ${statusLabel}. ${showFindings ? findingNote : ""}`.trim());
         await loadData();
       }
-    } catch (_) {
-      stopScanPoll();
+    } catch (err) {
+      if (!isOwner()) return; // ownership changed during the await; ignore
+      if (err && err.status === 404) {
+        stopScanPoll();
+        stopped = true;
+      } else if (!_scanPollErrorShown) {
+        _scanPollErrorShown = true;
+        const msg = (err && err.message) ? err.message : "unknown error";
+        flash(`Lost connection while watching scan #${scanId}: ${msg}`, true);
+      }
     }
-  }, 3000);
+    if (stopped) return;
+    if (!isOwner()) return;
+    const delay = _scanPollErrorShown ? 8000 : 3000;
+    _scanPollTimer = setTimeout(tick, delay);
+  };
+  _scanPollTimer = setTimeout(tick, 3000);
 }
 
 async function loadScanDetail(scanId) {
   stopScanPoll();
   try {
-    state.scanDetail = await api(`/api/scans/${scanId}`);
+    const detail = await api(`/api/scans/${scanId}`);
+    if (!detail || typeof detail !== "object") {
+      throw new Error(`Scan #${scanId} returned no data.`);
+    }
+    state.scanDetail = detail;
     state.selectedScanId = scanId;
-    const branding = state.scanDetail.branding;
-    if (branding) {
+    const branding = detail.branding;
+    if (branding && typeof branding === "object") {
       _reportMeta.companyName = branding.company_name ?? "";
       _reportMeta.reportTitle = branding.report_title ?? "";
       _reportMeta.clientName = branding.client_name ?? "";
@@ -6277,13 +6382,19 @@ async function loadScanDetail(scanId) {
     }
     renderScanDetail();
     renderNavDots();
-    if (state.scanDetail.status === "queued" || state.scanDetail.status === "running") {
+    // Poll every non-terminal status the backend can produce.
+    const NON_TERMINAL = ["queued", "requested", "running", "cancelling"];
+    if (NON_TERMINAL.includes(detail.status)) {
       startScanPoll(scanId);
     }
   } catch (error) {
     state.scanDetail = null;
     renderScanDetail();
-    flash(error.message, true);
+    if (error && error.status === 404) {
+      flash(`Scan #${scanId} no longer exists.`, true);
+    } else {
+      flash(error && error.message ? error.message : "Could not load scan.", true);
+    }
   }
 }
 
@@ -6310,34 +6421,58 @@ async function loadData() {
   if (state.loading) return;
   state.loading = true;
   try {
-    const [
-      configPayload,
-      summary,
-      assetsPayload,
-      findingsPayload,
-      scansPayload,
-      scannersPayload,
-      testTargetPayload,
-      authProfilesPayload,
-    ] = await Promise.all([
-      api("/api/config"),
-      api("/api/dashboard"),
-      api("/api/assets"),
-      api(buildFindingsPath()),
-      api("/api/scans"),
-      api("/api/scanners"),
-      api("/api/test-target"),
-      api("/api/auth-profiles"),
-    ]);
+    // Use allSettled so one failing endpoint (e.g. auth-profiles 500) does
+    // not blank the entire dashboard. Each section falls back to its last
+    // known good state, and we surface a concise notice of what failed.
+    const requests = [
+      ["config",        "/api/config"],
+      ["dashboard",     "/api/dashboard"],
+      ["assets",        "/api/assets"],
+      ["findings",      buildFindingsPath()],
+      ["scans",         "/api/scans"],
+      ["scanners",      "/api/scanners"],
+      ["test-target",   "/api/test-target"],
+      ["auth-profiles", "/api/auth-profiles"],
+    ];
+    const results = await Promise.allSettled(requests.map(([, path]) => api(path)));
+    const get = (i) => results[i].status === "fulfilled" ? results[i].value : null;
 
-    state.config = configPayload;
-    state.summary = summary;
-    state.assets = assetsPayload.assets;
-    state.findings = findingsPayload.findings;
-    state.scans = scansPayload.scans;
-    state.scanners = scannersPayload.scanners;
-    state.testTarget = testTargetPayload;
-    state.authProfiles = authProfilesPayload.auth_profiles || [];
+    const failed = results
+      .map((r, i) => r.status === "rejected" ? requests[i][0] : null)
+      .filter(Boolean);
+
+    const configPayload      = get(0);
+    const summary            = get(1);
+    const assetsPayload      = get(2);
+    const findingsPayload    = get(3);
+    const scansPayload       = get(4);
+    const scannersPayload    = get(5);
+    const testTargetPayload  = get(6);
+    const authProfilesPayload = get(7);
+
+    if (configPayload) state.config = configPayload;
+    if (summary) state.summary = summary;
+    if (assetsPayload && Array.isArray(assetsPayload.assets)) state.assets = assetsPayload.assets;
+    if (findingsPayload && Array.isArray(findingsPayload.findings)) state.findings = findingsPayload.findings;
+    if (scansPayload && Array.isArray(scansPayload.scans)) state.scans = scansPayload.scans;
+    if (scannersPayload && Array.isArray(scannersPayload.scanners)) state.scanners = scannersPayload.scanners;
+    if (testTargetPayload) state.testTarget = testTargetPayload;
+    if (authProfilesPayload) {
+      state.authProfiles = Array.isArray(authProfilesPayload.auth_profiles)
+        ? authProfilesPayload.auth_profiles
+        : [];
+    }
+
+    // Belt and braces: state.* fields must always be arrays, even if every
+    // request failed and nothing was previously loaded.
+    state.assets   = Array.isArray(state.assets)   ? state.assets   : [];
+    state.findings = Array.isArray(state.findings) ? state.findings : [];
+    state.scans    = Array.isArray(state.scans)    ? state.scans    : [];
+    state.scanners = Array.isArray(state.scanners) ? state.scanners : [];
+
+    if (failed.length) {
+      flash(`Some data could not be refreshed: ${failed.join(", ")}.`, true);
+    }
 
     if (!state.selectedAssetId || !state.assets.some((asset) => Number(asset.id) === Number(state.selectedAssetId))) {
       state.selectedAssetId = state.assets[0]?.id || null;
@@ -6731,9 +6866,13 @@ async function handleShareLink() {
 async function loadSchedules() {
   try {
     const data = await api("/api/schedules");
-    state.schedules = data.schedules || [];
+    state.schedules = Array.isArray(data && data.schedules) ? data.schedules : [];
     renderSchedules();
-  } catch {}
+  } catch (err) {
+    state.schedules = [];
+    renderSchedules();
+    flash(`Could not load schedules: ${err && err.message ? err.message : "unknown error"}`, true);
+  }
 }
 
 function renderSchedules() {
@@ -6747,7 +6886,7 @@ function renderSchedules() {
   container.innerHTML = schedules.map((s) => {
     const asset = state.assets.find((a) => Number(a.id) === Number(s.asset_id));
     const assetName = asset ? escapeHtml(asset.name) : `Asset #${s.asset_id}`;
-    const freqLabel = {daily:"Daily",weekly:"Weekly",biweekly:"Every 2 weeks",monthly:"Monthly"}[s.frequency] || s.frequency;
+    const freqLabel = {daily:"Daily",weekly:"Weekly",biweekly:"Every 2 weeks",monthly:"Monthly"}[s.frequency] || (s.frequency ? String(s.frequency) : "—");
     const statusBadge = s.enabled ? `<span class="badge badge-completed">Active</span>` : `<span class="badge badge-failed">Paused</span>`;
     const nextRun = s.next_run_at ? formatDate(s.next_run_at) : "—";
     return `<article class="artifact">
@@ -6810,10 +6949,15 @@ function setupScheduleForm() {
 async function loadAlerts() {
   try {
     const data = await api("/api/alerts");
-    state.alerts = data.alerts || [];
+    state.alerts = Array.isArray(data && data.alerts) ? data.alerts : [];
     renderAlerts();
     renderAlertBadge();
-  } catch {}
+  } catch (err) {
+    state.alerts = [];
+    renderAlerts();
+    renderAlertBadge();
+    flash(`Could not load alerts: ${err && err.message ? err.message : "unknown error"}`, true);
+  }
 }
 
 function renderAlerts() {

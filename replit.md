@@ -25,6 +25,17 @@ Key settings in `config.json`:
 - `allowlist_hosts`: domains permitted for scanning
 - `scanner_tools`: paths to Nuclei and testssl.sh binaries
 
+## Frontend state handling (Step 5 — defensive UI)
+
+- `api()` reads body via `.text()` then `JSON.parse`, so non-JSON error pages (e.g. 502 from a proxy) no longer crash the helper. Errors carry `.status`.
+- `loadData()` uses `Promise.allSettled`, keeping each section on its last-known-good state when a single endpoint fails. Failed endpoint names are surfaced once via `flash()`.
+- `renderDashboard()`, `renderSeveritySummary()`, `renderChangeTrackingSection()`, `_ctScoreDelta()`, `renderArtifacts()`, `renderToolErrors()` are all defensive against missing/null/non-array payloads.
+- `renderChangeTrackingSection()` shows an explicit "Change Tracking — pending/unavailable/cancelled" placeholder for non-completed scans instead of disappearing silently.
+- `renderGroupedScanCard()` aggregate label only says "all clean" when all completed scanners produced zero findings; supports an "all cancelled" state. `cancelled` is part of the terminal-state set.
+- `scanFailureLabel` / `scanStatusLabel` cover `cancelled`, `cancelling`, `requested`, `partial_complete`, `missing_terminal_status`, `scan_cancelled`.
+- `startScanPoll()` is a single-flight setTimeout chain (no setInterval stacking) with epoch-isolated session ownership. `_scanPollEpoch` is bumped on every start/stop, so stale ticks from a prior scan can never clobber the current session's timer or fire a stale toast. Error toasts surface at most once per session via `_scanPollErrorShown` latch and reset on the next successful response. Backs off to 8s on errors, 3s on success.
+- `loadSchedules` / `loadAlerts` flash a user-visible error instead of swallowing exceptions; both use `Array.isArray` guards before storing.
+
 ## Frontend (static/app.js)
 
 - **System Status Bar**: `renderSystemStatus()` shows live status summary with color-coded indicator dot above metrics.

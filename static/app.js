@@ -22,6 +22,7 @@ const PAGE_SECTIONS = [
   "section-register", "section-zap", "section-assets", "section-auth",
   "section-findings", "section-tasks", "section-detail", "section-schedules", "section-alerts",
   "section-integrations", "section-team", "section-clients", "section-jobs", "section-protection",
+  "section-trust",
 ];
 const DASHBOARD_NODES = [
   "section-welcome", "summary-cards", "live-queue", "attention-panel",
@@ -52,6 +53,9 @@ function navigateTo(sectionId) {
   _currentView = sectionId;
   if (sectionId === "section-protection") {
     loadProtectionSection();
+  }
+  if (sectionId === "section-trust") {
+    loadTrustSection();
   }
   const target = document.getElementById(sectionId);
   if (target && !isDashboard) {
@@ -10509,4 +10513,249 @@ function openConnectSiteWizard(opts) {
   } else {
     showAuthScreen();
   }
+})();
+
+// =====================================================================
+// Step 10 — Security Proof & Trust Layer (dashboard SPA section)
+// =====================================================================
+
+const trustState = {
+  selectedAssetId: "",  // "" = workspace
+  scorecard: null,
+  compliance: null,
+  weekly: null,
+  shareTargetAssetId: null,
+};
+
+function trustGradeClass(grade) {
+  return "tg-" + String(grade || "F").toUpperCase();
+}
+function trustTrendIcon(trend) {
+  if (trend === "improving") return '<span class="trust-trend up" title="Improving">▲</span>';
+  if (trend === "worsening") return '<span class="trust-trend down" title="Worsening">▼</span>';
+  if (trend === "stable") return '<span class="trust-trend flat" title="Stable">●</span>';
+  return '<span class="trust-trend new" title="No prior snapshot">·</span>';
+}
+
+function renderTrustScorecard(sc) {
+  const el = document.getElementById("trust-scorecard");
+  if (!el) return;
+  if (!sc) { el.innerHTML = '<p class="muted">No data.</p>'; return; }
+  const overall = sc.overall || {};
+  const conf = sc.confidence || {};
+  const grade = String(overall.grade || "F").toUpperCase();
+  const components = (sc.components || []).map((c) => {
+    const g = String(c.grade || "F").toUpperCase();
+    const detail = c.detail || {};
+    let detailLine = "";
+    if (c.key === "vulnerabilities") {
+      detailLine = `${detail.critical || 0} critical · ${detail.high || 0} high · ${detail.medium || 0} medium`;
+    } else if (c.key === "identity_exposure") {
+      detailLine = `${detail.identity_findings || 0} identity-related issue(s)`;
+    } else if (c.key === "protection") {
+      detailLine = `${detail.blocked_24h || 0} blocked in last 24h · ${escapeHtml(detail.status_text || "")}`;
+    }
+    return `
+      <article class="trust-comp ${trustGradeClass(g)}">
+        <div class="trust-comp-head">
+          <span class="trust-comp-label">${escapeHtml(c.label)}</span>
+          ${trustTrendIcon(c.trend)}
+        </div>
+        <div class="trust-comp-score">${c.score}<span class="trust-comp-grade">${escapeHtml(g)}</span></div>
+        <div class="trust-comp-detail">${detailLine}</div>
+      </article>`;
+  }).join("");
+
+  el.innerHTML = `
+    <div class="trust-overall ${trustGradeClass(grade)}">
+      <div class="trust-overall-grade">${escapeHtml(grade)}</div>
+      <div class="trust-overall-meta">
+        <div class="trust-overall-score">${overall.score || 0} / 100 ${trustTrendIcon(overall.trend)}</div>
+        <div class="trust-overall-target">${escapeHtml(sc.asset_name || "Workspace")}</div>
+        <div class="trust-confidence trust-conf-${escapeHtml(conf.label || "limited")}">
+          <strong>${escapeHtml((conf.label || "limited").toUpperCase())}</strong> ·
+          ${escapeHtml(conf.text || "")}
+          ${conf.scan_count != null ? ` (${conf.scan_count} scan(s)` : ""}
+          ${conf.days_since_last_scan != null ? `, last ${conf.days_since_last_scan}d ago)` : (conf.scan_count != null ? ")" : "")}
+        </div>
+      </div>
+    </div>
+    <div class="trust-components">${components}</div>`;
+}
+
+function renderTrustCompliance(resp) {
+  const el = document.getElementById("trust-compliance");
+  if (!el) return;
+  const rows = (resp && resp.categories) || [];
+  if (!rows.length) { el.innerHTML = '<p class="muted">No data.</p>'; return; }
+  el.innerHTML = rows.map((c) => `
+    <div class="trust-compliance-row">
+      <div>
+        <div class="trust-comp-name">${escapeHtml(c.label)}</div>
+        <div class="muted">${escapeHtml(c.reason || "")}</div>
+      </div>
+      <span class="trust-status trust-${escapeHtml(c.status)}">${escapeHtml(c.status)}</span>
+    </div>`).join("");
+}
+
+function renderTrustWeekly(w) {
+  const el = document.getElementById("trust-weekly");
+  if (!el) return;
+  if (!w) { el.innerHTML = '<p class="muted">No data.</p>'; return; }
+  const score = (w.score_changes || [])[0];
+  el.innerHTML = `
+    <div class="trust-weekly-grid">
+      <div class="trust-stat"><div class="trust-stat-num">${w.fixes || 0}</div><div class="trust-stat-lbl">Fixes</div></div>
+      <div class="trust-stat"><div class="trust-stat-num">${w.regressions || 0}</div><div class="trust-stat-lbl">Regressions</div></div>
+      <div class="trust-stat"><div class="trust-stat-num">${w.new_findings || 0}</div><div class="trust-stat-lbl">New findings</div></div>
+      <div class="trust-stat"><div class="trust-stat-num">${w.in_progress || 0}</div><div class="trust-stat-lbl">In progress</div></div>
+      <div class="trust-stat"><div class="trust-stat-num">${w.blocked_threats || 0}</div><div class="trust-stat-lbl">Blocked threats</div></div>
+    </div>
+    ${score ? `<p class="muted" style="margin-top:8px">Score moved from <strong>${score.from}</strong> to <strong>${score.to}</strong> over the week.</p>` : ""}
+    ${w.snapshot_count === 0 ? '<p class="muted">No snapshots in this window — capture one to start tracking trends.</p>' : ""}`;
+}
+
+function renderTrustAssetsTable() {
+  const el = document.getElementById("trust-assets-table");
+  if (!el) return;
+  const assets = (state.assets || []);
+  if (!assets.length) {
+    el.innerHTML = '<p class="muted">No assets yet. Register an asset and run a scan to start tracking trust.</p>';
+    return;
+  }
+  const rows = assets.map((a) => `
+    <tr>
+      <td>${escapeHtml(a.name || "")}</td>
+      <td class="muted">${escapeHtml(a.hostname || a.base_url || "")}</td>
+      <td>
+        <button type="button" class="secondary btn-sm" data-trust-view-asset="${a.id}">View report</button>
+        <button type="button" class="secondary btn-sm" data-trust-share-asset="${a.id}" data-name="${escapeHtml(a.name || "")}">Share with client</button>
+      </td>
+    </tr>`).join("");
+  el.innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>Asset</th><th>Hostname</th><th>Actions</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+  el.querySelectorAll("[data-trust-view-asset]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const sel = document.getElementById("trust-asset-select");
+      if (sel) sel.value = String(b.dataset.trustViewAsset);
+      trustState.selectedAssetId = String(b.dataset.trustViewAsset);
+      loadTrustSection({ skipAssetTable: true });
+    });
+  });
+  el.querySelectorAll("[data-trust-share-asset]").forEach((b) => {
+    b.addEventListener("click", () => {
+      openTrustShareModal(Number(b.dataset.trustShareAsset), b.dataset.name || "");
+    });
+  });
+}
+
+function populateTrustAssetSelect() {
+  const sel = document.getElementById("trust-asset-select");
+  if (!sel) return;
+  const current = sel.value;
+  const opts = ['<option value="">Workspace (all assets)</option>']
+    .concat((state.assets || []).map((a) =>
+      `<option value="${a.id}">${escapeHtml(a.name || "")}</option>`));
+  sel.innerHTML = opts.join("");
+  sel.value = current || trustState.selectedAssetId || "";
+}
+
+async function loadTrustSection(opts) {
+  opts = opts || {};
+  populateTrustAssetSelect();
+  const sel = document.getElementById("trust-asset-select");
+  if (sel) trustState.selectedAssetId = sel.value || "";
+  const aid = trustState.selectedAssetId;
+  const qs = aid ? `?asset_id=${encodeURIComponent(aid)}` : "";
+  try {
+    const [sc, comp, weekly] = await Promise.all([
+      api(`/api/trust/scorecard${qs}`),
+      api(`/api/trust/compliance${qs}`),
+      api(`/api/trust/weekly${qs}`),
+    ]);
+    trustState.scorecard = sc;
+    trustState.compliance = comp;
+    trustState.weekly = weekly;
+    renderTrustScorecard(sc);
+    renderTrustCompliance(comp);
+    renderTrustWeekly(weekly);
+    if (!opts.skipAssetTable) renderTrustAssetsTable();
+  } catch (err) {
+    const sce = document.getElementById("trust-scorecard");
+    if (sce) sce.innerHTML = `<p class="error">Could not load trust data: ${escapeHtml(err.message || err)}</p>`;
+  }
+}
+
+function openTrustShareModal(assetId, assetName) {
+  trustState.shareTargetAssetId = assetId;
+  const m = document.getElementById("trust-share-modal");
+  if (!m) return;
+  document.getElementById("trust-share-asset-name").textContent = `For: ${assetName || ("asset " + assetId)}`;
+  document.getElementById("trust-share-password").value = "";
+  document.getElementById("trust-share-days").value = "";
+  document.getElementById("trust-share-result").hidden = true;
+  document.getElementById("trust-share-url").value = "";
+  m.hidden = false;
+}
+function closeTrustShareModal() {
+  const m = document.getElementById("trust-share-modal");
+  if (m) m.hidden = true;
+}
+
+async function createTrustShare() {
+  const aid = trustState.shareTargetAssetId;
+  if (!aid) return;
+  const pwd = document.getElementById("trust-share-password").value;
+  const daysRaw = document.getElementById("trust-share-days").value;
+  const body = { asset_id: aid };
+  if (pwd) body.password = pwd;
+  if (daysRaw) {
+    const days = Math.max(1, Math.min(365, Number(daysRaw)));
+    body.expires_in_days = days;
+  }
+  try {
+    const res = await api("/api/trust/share", { method: "POST", body: JSON.stringify(body) });
+    document.getElementById("trust-share-url").value = res.share_url || "";
+    document.getElementById("trust-share-result").hidden = false;
+  } catch (err) {
+    alert("Could not create share link: " + (err.message || err));
+  }
+}
+
+async function captureTrustSnapshot() {
+  const aid = trustState.selectedAssetId;
+  const body = aid ? { asset_id: Number(aid) } : { asset_id: "all" };
+  try {
+    await api("/api/trust/snapshot/capture", { method: "POST", body: JSON.stringify(body) });
+    await loadTrustSection();
+  } catch (err) {
+    alert("Could not capture snapshot: " + (err.message || err));
+  }
+}
+
+(function wireTrustSectionControls() {
+  document.addEventListener("DOMContentLoaded", () => {
+    const sel = document.getElementById("trust-asset-select");
+    if (sel) sel.addEventListener("change", () => loadTrustSection());
+    const refresh = document.getElementById("trust-refresh");
+    if (refresh) refresh.addEventListener("click", () => loadTrustSection());
+    const cap = document.getElementById("trust-capture");
+    if (cap) cap.addEventListener("click", captureTrustSnapshot);
+    const create = document.getElementById("trust-share-create");
+    if (create) create.addEventListener("click", createTrustShare);
+    const copy = document.getElementById("trust-share-copy");
+    if (copy) copy.addEventListener("click", () => {
+      const u = document.getElementById("trust-share-url");
+      if (u) { u.select(); document.execCommand("copy"); }
+    });
+    document.querySelectorAll("[data-trust-close]").forEach((b) =>
+      b.addEventListener("click", closeTrustShareModal));
+    const modal = document.getElementById("trust-share-modal");
+    if (modal) modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeTrustShareModal();
+    });
+  });
 })();

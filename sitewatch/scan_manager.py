@@ -1060,6 +1060,33 @@ class ScanManager:
                     self.logger.info("retried %d failed notification deliveries", retried)
             except Exception:
                 self.logger.warning("notification retry tick failed", exc_info=True)
+            try:
+                self._maybe_capture_trust_snapshots()
+            except Exception:
+                self.logger.warning("trust snapshot capture failed", exc_info=True)
+
+    # Step 10 — daily trust snapshots feed the trend lines and the weekly
+    # summary. We capture once every 24h per asset (and once for the
+    # workspace) directly inside the scheduler tick so there's no extra
+    # background thread.
+    _TRUST_CAPTURE_INTERVAL_SECONDS = 24 * 3600
+
+    def _maybe_capture_trust_snapshots(self) -> None:
+        from datetime import datetime, timezone
+        from sitewatch import trust as _trust
+        now = datetime.now(timezone.utc)
+        last = getattr(self, "_last_trust_capture_at", None)
+        if last is not None and (now - last).total_seconds() < self._TRUST_CAPTURE_INTERVAL_SECONDS:
+            return
+        try:
+            _trust.capture_snapshot(self.database, None)
+            for a in (self.database.list_assets() or []):
+                try:
+                    _trust.capture_snapshot(self.database, int(a["id"]))
+                except Exception:
+                    self.logger.debug("trust snapshot failed for asset_id=%s", a.get("id"), exc_info=True)
+        finally:
+            self._last_trust_capture_at = now
 
     def _execute_schedule(self, sched: dict[str, Any]) -> None:
         sched_id = int(sched["id"])

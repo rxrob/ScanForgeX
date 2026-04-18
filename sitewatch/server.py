@@ -522,6 +522,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._protection_update_asset(parsed.path)
             return
 
+        # Step 10 — Trust scorecard write endpoints.
+        if parsed.path == "/api/trust/snapshot/capture":
+            self._trust_capture_snapshot()
+            return
+        if parsed.path == "/api/trust/share":
+            self._trust_create_share()
+            return
+
         if parsed.path == "/api/auth/login":
             self._auth_login()
             return
@@ -985,6 +993,56 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             recos = derive_recommendations(findings)
             self._json_response({"asset_id": asset_id, "recommendations": recos})
             return
+
+        # Step 10 — Trust scorecard / Security Proof endpoints (read).
+        if parsed_url.path in ("/api/trust/scorecard", "/api/trust/compliance",
+                                "/api/trust/snapshot", "/api/trust/weekly"):
+            if not self._require_permission("finding.view"):
+                return
+            from sitewatch import trust as _trust
+            params = parse_qs(parsed_url.query)
+            asset_id = None
+            if params.get("asset_id"):
+                try:
+                    asset_id = int(params["asset_id"][0])
+                except (ValueError, TypeError):
+                    self._json_error("invalid_asset_id", "Invalid asset id",
+                                     category="validation", phase="request")
+                    return
+            db = self.server.state.database
+            try:
+                if parsed_url.path == "/api/trust/scorecard":
+                    self._json_response(_trust.compute_scorecard(db, asset_id))
+                    return
+                if parsed_url.path == "/api/trust/compliance":
+                    self._json_response({"asset_id": asset_id,
+                                          "categories": _trust.compute_compliance(db, asset_id)})
+                    return
+                if parsed_url.path == "/api/trust/snapshot":
+                    if asset_id is None:
+                        self._json_error("asset_required",
+                                          "asset_id is required for the client snapshot",
+                                          category="validation", phase="request")
+                        return
+                    snap = _trust.compute_snapshot(db, asset_id)
+                    if snap is None:
+                        self._json_error("not_found", "Asset not found",
+                                          category="not_found", phase="request",
+                                          status=HTTPStatus.NOT_FOUND)
+                        return
+                    self._json_response(snap)
+                    return
+                if parsed_url.path == "/api/trust/weekly":
+                    self._json_response(_trust.compute_weekly(db, asset_id))
+                    return
+            except Exception as exc:
+                self.server.state.logger.error(
+                    "[TRUST] %s failed: %s", parsed_url.path, exc, exc_info=True,
+                )
+                self._json_error("trust_failed", "Failed to compute trust report",
+                                  category="internal", phase="request",
+                                  status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
 
         if parsed_url.path == "/api/remediation/tasks":
             # Step 8 — global Tasks view. Treats every open / in_progress /
@@ -3092,8 +3150,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         sub = parts[3] if len(parts) >= 4 else ""
 
         if sub == "":
-            # Serve viewer HTML (token validation happens via JS calling /data)
-            self._serve_share_viewer()
+            # Serve viewer HTML (token validation happens via JS calling /data).
+            # For trust shares we serve a different (lighter, client-safe) viewer.
+            preview = self._resolve_active_share(token)
+            if preview and str(preview.get("scope_type")) == "trust_asset":
+                self._serve_share_viewer(filename="trust_share.html")
+            else:
+                self._serve_share_viewer()
             return
 
         share = self._resolve_active_share(token)
@@ -3144,6 +3207,19 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 db.record_share_access(int(share["id"]), ip)
                 db.log_share_access(int(share["id"]), ip=ip, user_agent=ua, outcome="view")
                 self._json_response(payload)
+                return
+            if scope_type == "trust_asset":
+                # Step 10 — client-safe Security Proof snapshot.
+                from sitewatch import trust as _trust
+                snap = _trust.compute_snapshot(db, scope_id)
+                if snap is None:
+                    self._share_not_found()
+                    return
+                db.record_share_access(int(share["id"]), ip)
+                db.log_share_access(int(share["id"]), ip=ip, user_agent=ua,
+                                    outcome="view:trust")
+                snap["scope_type"] = "trust_asset"
+                self._json_response(snap)
                 return
             self._share_not_found()
             return
@@ -3720,9 +3796,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
     # ===================== END CLIENT PORTAL =====================
 
-    def _serve_share_viewer(self) -> None:
+    def _serve_share_viewer(self, filename: str = "share.html") -> None:
         state = self.server.state
-        target = (state.static_dir / "share.html").resolve()
+        # Hard-coded list to prevent any path-traversal via filename injection.
+        allowed = {"share.html", "trust_share.html"}
+        if filename not in allowed:
+            filename = "share.html"
+        target = (state.static_dir / filename).resolve()
         if not target.exists() or not target.is_file():
             self._send_simple_response(HTTPStatus.NOT_FOUND, "Share viewer unavailable")
             return
@@ -4344,6 +4424,99 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except Exception:
             pass
         self._json_response({"ok": True, "asset_id": asset_id, "updates": updates})
+
+    # -------- Step 10: Trust scorecard write handlers --------
+
+    def _trust_capture_snapshot(self) -> None:
+        """Persist the current scorecard so future runs can compute trends.
+        Admin-only because this writes to the audit-relevant trust history."""
+        if not self._require_permission("user.manage"):
+            return
+        body = self._read_json_body() or {}
+        asset_id: int | None
+        if body.get("asset_id") in (None, "", "all"):
+            asset_id = None
+        else:
+            try:
+                asset_id = int(body["asset_id"])
+            except (ValueError, TypeError):
+                self._json_error("invalid_asset_id", "Invalid asset id",
+                                 category="validation", phase="request")
+                return
+        from sitewatch import trust as _trust
+        try:
+            result = _trust.capture_snapshot(self.server.state.database, asset_id)
+        except Exception as exc:
+            self.server.state.logger.error("[TRUST] capture failed: %s", exc, exc_info=True)
+            self._json_error("capture_failed", "Failed to capture snapshot",
+                             category="internal", phase="request",
+                             status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        try:
+            self.server.state.database.log_audit(
+                "trust.snapshot.capture",
+                "asset" if asset_id else "workspace",
+                str(asset_id or ""),
+                actor_user_id=self._current_user["id"],
+                actor_name=self._current_user.get("name"),
+                metadata={"snapshot_id": result["id"]},
+            )
+        except Exception:
+            pass
+        self._json_response({"ok": True, **result})
+
+    def _trust_create_share(self) -> None:
+        """Issues a public share token for one asset's trust snapshot. Reuses
+        the existing share infrastructure (scope_type='trust_asset')."""
+        if not self._require_permission("report.share"):
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc), category="validation", phase="request")
+            return
+        try:
+            asset_id = int(body.get("asset_id"))
+        except (TypeError, ValueError):
+            self._json_error("invalid_asset_id", "asset_id is required",
+                             category="validation", phase="request")
+            return
+        exp = self._resolve_expires_at(body)
+        if isinstance(exp, tuple):
+            self._json_error("invalid_expiration", exp[1],
+                             category="validation", phase="request")
+            return
+        password = str(body.get("password", "") or "")
+        if password and len(password) < 4:
+            self._json_error("password_too_short", "Password must be at least 4 characters",
+                             category="validation", phase="request")
+            return
+        label = str(body.get("label", "") or "")
+        user = self._current_user or {}
+        share = self.server.state.database.create_share(
+            scope_type="trust_asset", scope_id=asset_id,
+            expires_at=exp, password=password, label=label,
+            created_by_user_id=user.get("user_id") or user.get("id"),
+            created_by_name=user.get("email", ""),
+        )
+        if not share:
+            self._json_error("scope_not_found", "Asset does not exist",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        share["status"] = self.server.state.database.share_status(share)
+        share["share_url"] = self._build_share_url(share["token"])
+        try:
+            self.server.state.database.log_audit(
+                "trust.share.create", "asset", str(asset_id),
+                actor_user_id=user.get("id"),
+                actor_name=user.get("name"),
+                metadata={"share_id": share["id"], "expires_at": share.get("expires_at")},
+            )
+        except Exception:
+            pass
+        self._json_response({"ok": True, "share": share, "share_url": share["share_url"]},
+                            HTTPStatus.CREATED)
 
     def _auth_login(self) -> None:
         body = self._read_json_body()

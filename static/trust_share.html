@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>Security Snapshot</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --panel: #ffffff;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --grade-a: #16a34a;
+      --grade-b: #65a30d;
+      --grade-c: #ca8a04;
+      --grade-d: #ea580c;
+      --grade-f: #dc2626;
+      --pass-bg: #dcfce7;
+      --pass-fg: #166534;
+      --warn-bg: #fef3c7;
+      --warn-fg: #854d0e;
+      --fail-bg: #fee2e2;
+      --fail-fg: #991b1b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+                    "Helvetica Neue", Arial, sans-serif;
+      color: var(--ink);
+      line-height: 1.5;
+      padding: 24px 16px 64px;
+    }
+    .wrap { max-width: 760px; margin: 0 auto; }
+    .pwd-screen, .err-screen { background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 28px; max-width: 420px; margin: 80px auto; text-align: center; }
+    .pwd-screen input { width: 100%; margin: 14px 0; padding: 10px;
+      font-size: 16px; border: 1px solid var(--border); border-radius: 8px; }
+    .pwd-screen button, .actions button { background: var(--ink); color: #fff;
+      border: 0; border-radius: 8px; padding: 10px 18px; font-weight: 600; cursor: pointer; }
+    .header { background: var(--panel); border: 1px solid var(--border);
+      border-radius: 16px; padding: 28px; display: flex;
+      justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; }
+    .header h1 { margin: 0 0 4px; font-size: 22px; }
+    .header .subtitle { color: var(--muted); font-size: 14px; }
+    .grade-block { display: flex; align-items: center; gap: 14px; }
+    .grade-letter { font-size: 64px; font-weight: 800; line-height: 1;
+      width: 88px; height: 88px; border-radius: 16px; display: flex;
+      align-items: center; justify-content: center; color: #fff; }
+    .grade-A { background: var(--grade-a); }
+    .grade-B { background: var(--grade-b); }
+    .grade-C { background: var(--grade-c); }
+    .grade-D { background: var(--grade-d); }
+    .grade-F { background: var(--grade-f); }
+    .grade-meta { font-size: 13px; color: var(--muted); }
+    .grade-meta strong { font-size: 22px; color: var(--ink); display: block; }
+    .section { background: var(--panel); border: 1px solid var(--border);
+      border-radius: 16px; padding: 24px; margin-top: 16px; }
+    .section h2 { margin: 0 0 16px; font-size: 16px;
+      letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+    .pill-grid { display: grid; gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+    .pill { border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .pill .label { color: var(--muted); font-size: 12px;
+      text-transform: uppercase; letter-spacing: 0.04em; }
+    .pill .value { font-size: 22px; font-weight: 700; margin-top: 4px; }
+    .pill .grade-tag { display: inline-block; padding: 2px 8px; border-radius: 999px;
+      color: #fff; font-size: 12px; font-weight: 700; margin-left: 6px; vertical-align: 2px; }
+    .compliance-row { display: flex; justify-content: space-between;
+      align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .compliance-row:last-child { border-bottom: 0; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px;
+      font-weight: 700; letter-spacing: 0.04em; }
+    .badge-PASS { background: var(--pass-bg); color: var(--pass-fg); }
+    .badge-WARNING { background: var(--warn-bg); color: var(--warn-fg); }
+    .badge-FAIL { background: var(--fail-bg); color: var(--fail-fg); }
+    ul.clean { list-style: none; padding: 0; margin: 0; }
+    ul.clean li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+    ul.clean li:last-child { border-bottom: 0; }
+    .risk-sev { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em;
+      padding: 2px 8px; border-radius: 999px; margin-right: 8px; font-weight: 700; }
+    .risk-sev.critical { background: var(--fail-bg); color: var(--fail-fg); }
+    .risk-sev.high { background: var(--warn-bg); color: var(--warn-fg); }
+    .footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 24px; }
+    .confidence-banner { background: #f1f5f9; border-left: 4px solid #94a3b8;
+      padding: 10px 14px; margin-bottom: 16px; border-radius: 6px;
+      color: var(--muted); font-size: 13px; }
+    .confidence-banner.high { border-left-color: var(--grade-a); }
+    .confidence-banner.medium { border-left-color: var(--grade-c); }
+    .confidence-banner.limited { border-left-color: var(--grade-d); }
+    .protection-tag { display: inline-block; padding: 6px 12px; border-radius: 8px;
+      background: var(--pass-bg); color: var(--pass-fg); font-weight: 600; font-size: 13px; }
+    .protection-tag.off { background: var(--fail-bg); color: var(--fail-fg); }
+    .empty { color: var(--muted); font-style: italic; }
+  </style>
+</head>
+<body>
+  <div class="wrap" id="root">
+    <div class="section"><p class="empty">Loading security snapshot…</p></div>
+  </div>
+
+<script>
+(function () {
+  "use strict";
+  var token = (function () {
+    var parts = location.pathname.split("/");
+    return parts[2] || "";
+  })();
+
+  var root = document.getElementById("root");
+
+  function escapeHTML(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+  }
+
+  function fetchData() {
+    return fetch("/share/" + encodeURIComponent(token) + "/data", {
+      headers: { "Accept": "application/json" },
+      credentials: "same-origin",
+    }).then(function (r) { return r.json().then(function (j) { return [r.status, j]; }); });
+  }
+
+  function renderError(msg) {
+    root.innerHTML = '<div class="err-screen"><h2>Snapshot unavailable</h2>' +
+      '<p>' + escapeHTML(msg || "This link is no longer valid.") + '</p></div>';
+  }
+
+  function renderPasswordPrompt() {
+    root.innerHTML =
+      '<div class="pwd-screen">' +
+      '<h2>Password required</h2>' +
+      '<p>This snapshot is protected.</p>' +
+      '<input id="pwd" type="password" autocomplete="current-password" placeholder="Password" />' +
+      '<div id="pwd-err" style="color:#dc2626;font-size:13px;min-height:18px"></div>' +
+      '<button id="pwd-go">Unlock</button>' +
+      '</div>';
+    var input = document.getElementById("pwd");
+    var btn = document.getElementById("pwd-go");
+    var err = document.getElementById("pwd-err");
+    input.focus();
+    function submit() {
+      err.textContent = "";
+      btn.disabled = true;
+      fetch("/share/" + encodeURIComponent(token) + "/unlock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: input.value || "" }),
+        credentials: "same-origin",
+      }).then(function (r) {
+        if (r.status === 200 || r.status === 204) { load(); return; }
+        return r.json().then(function (j) {
+          err.textContent = (j && j.message) || "Wrong password.";
+        });
+      }).catch(function () {
+        err.textContent = "Could not verify. Try again.";
+      }).finally(function () { btn.disabled = false; });
+    }
+    btn.addEventListener("click", submit);
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") submit();
+    });
+  }
+
+  function renderSnapshot(data) {
+    var score = (data.score || {});
+    var grade = (score.grade || "F");
+    var components = data.components || [];
+    var compliance = data.compliance || [];
+    var risks = data.key_risks || [];
+    var actions = data.actions_taken || [];
+    var prot = data.protection || {};
+    var conf = data.confidence || {};
+
+    var html = "";
+    html += '<div class="header">';
+    html += '<div><h1>' + escapeHTML(data.asset_name || "Website") +
+            '</h1><div class="subtitle">Security snapshot · ' +
+            escapeHTML((data.captured_at || "").replace("T", " ").replace("Z", " UTC")) + '</div></div>';
+    html += '<div class="grade-block">' +
+            '<div class="grade-letter grade-' + escapeHTML(grade) + '">' + escapeHTML(grade) + '</div>' +
+            '<div class="grade-meta">Overall score<strong>' + escapeHTML(String(score.score || 0)) + ' / 100</strong></div>' +
+            '</div>';
+    html += '</div>';
+
+    html += '<div class="confidence-banner ' + escapeHTML(conf.label || "limited") + '">' +
+            '<strong>' + escapeHTML((conf.label || "").toUpperCase() || "LIMITED") + ' visibility.</strong> ' +
+            escapeHTML(conf.text || "") + '</div>';
+
+    html += '<div class="section"><h2>Score breakdown</h2><div class="pill-grid">';
+    components.forEach(function (c) {
+      html += '<div class="pill"><div class="label">' + escapeHTML(c.label) + '</div>' +
+              '<div class="value">' + escapeHTML(String(c.score)) +
+              '<span class="grade-tag grade-' + escapeHTML(c.grade) + '">' + escapeHTML(c.grade) + '</span>' +
+              '</div></div>';
+    });
+    html += '</div></div>';
+
+    html += '<div class="section"><h2>Compliance summary</h2>';
+    compliance.forEach(function (c) {
+      html += '<div class="compliance-row"><span>' + escapeHTML(c.label) + '</span>' +
+              '<span class="badge badge-' + escapeHTML(c.status) + '">' + escapeHTML(c.status) + '</span></div>';
+    });
+    html += '</div>';
+
+    html += '<div class="section"><h2>Key risks</h2>';
+    if (risks.length === 0) {
+      html += '<p class="empty">No critical or high-severity risks open.</p>';
+    } else {
+      html += '<ul class="clean">';
+      risks.forEach(function (r) {
+        html += '<li><span class="risk-sev ' + escapeHTML((r.severity || "").toLowerCase()) +
+                '">' + escapeHTML(r.severity) + '</span>' + escapeHTML(r.title) + '</li>';
+      });
+      html += '</ul>';
+    }
+    html += '</div>';
+
+    html += '<div class="section"><h2>Actions taken</h2><ul class="clean">';
+    actions.forEach(function (a) { html += '<li>' + escapeHTML(a) + '</li>'; });
+    html += '</ul></div>';
+
+    html += '<div class="section"><h2>Active protection</h2>';
+    var on = !!prot.active;
+    html += '<span class="protection-tag ' + (on ? '' : 'off') + '">' +
+            (on ? 'Active' : 'Not active') +
+            (prot.provider ? ' · ' + escapeHTML(prot.provider) : '') + '</span>';
+    html += '</div>';
+
+    html += '<p class="footer">Generated by SiteWatch. This is a high-level summary; ' +
+            'no internal identifiers, IP addresses, or technical details are included.</p>';
+
+    root.innerHTML = html;
+  }
+
+  function load() {
+    fetchData().then(function (pair) {
+      var status = pair[0]; var body = pair[1] || {};
+      if (status === 401 && body.code === "password_required") {
+        renderPasswordPrompt();
+        return;
+      }
+      if (status !== 200) {
+        renderError(body.message || "This link is invalid or has expired.");
+        return;
+      }
+      renderSnapshot(body);
+    }).catch(function () {
+      renderError("Could not load this snapshot.");
+    });
+  }
+
+  if (!token) { renderError("Missing token."); }
+  else { load(); }
+})();
+</script>
+</body>
+</html>

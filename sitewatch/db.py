@@ -250,6 +250,26 @@ CREATE TABLE IF NOT EXISTS block_events (
 CREATE INDEX IF NOT EXISTS idx_block_events_created ON block_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_block_events_ip ON block_events(ip);
 
+-- Trust scorecard snapshots: one row per asset per capture (asset_id NULL = workspace).
+-- Used to compute trends ("improving / stable / worsening") and weekly summaries.
+CREATE TABLE IF NOT EXISTS trust_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER,
+    captured_at TEXT NOT NULL,
+    overall_score INTEGER NOT NULL DEFAULT 0,
+    overall_grade TEXT NOT NULL DEFAULT 'F',
+    vuln_score INTEGER NOT NULL DEFAULT 0,
+    identity_score INTEGER NOT NULL DEFAULT 0,
+    protection_score INTEGER NOT NULL DEFAULT 0,
+    blocked_threats_24h INTEGER NOT NULL DEFAULT 0,
+    critical_open INTEGER NOT NULL DEFAULT 0,
+    high_open INTEGER NOT NULL DEFAULT 0,
+    confidence TEXT NOT NULL DEFAULT 'limited',
+    payload_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_trust_snapshots_asset ON trust_snapshots(asset_id);
+CREATE INDEX IF NOT EXISTS idx_trust_snapshots_captured ON trust_snapshots(captured_at);
+
 CREATE TABLE IF NOT EXISTS notification_channels (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     channel_type TEXT NOT NULL,
@@ -2384,6 +2404,146 @@ class Database:
                 """
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # ---- Trust scorecard snapshot helpers (Step 10) ---------------------
+
+    def insert_trust_snapshot(
+        self,
+        *,
+        asset_id: int | None,
+        overall_score: int,
+        overall_grade: str,
+        vuln_score: int,
+        identity_score: int,
+        protection_score: int,
+        blocked_threats_24h: int,
+        critical_open: int,
+        high_open: int,
+        confidence: str,
+        payload_json: str,
+    ) -> int:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO trust_snapshots ("
+                "asset_id, captured_at, overall_score, overall_grade, "
+                "vuln_score, identity_score, protection_score, "
+                "blocked_threats_24h, critical_open, high_open, "
+                "confidence, payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    asset_id, utc_now(), int(overall_score), str(overall_grade)[:2],
+                    int(vuln_score), int(identity_score), int(protection_score),
+                    int(blocked_threats_24h), int(critical_open), int(high_open),
+                    str(confidence)[:16], payload_json or "{}",
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def get_latest_trust_snapshot(self, asset_id: int | None) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            if asset_id is None:
+                row = conn.execute(
+                    "SELECT * FROM trust_snapshots WHERE asset_id IS NULL "
+                    "ORDER BY captured_at DESC LIMIT 1"
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM trust_snapshots WHERE asset_id = ? "
+                    "ORDER BY captured_at DESC LIMIT 1",
+                    (int(asset_id),),
+                ).fetchone()
+            return dict(row) if row else None
+
+    def get_trust_snapshot_before(
+        self, asset_id: int | None, before_iso: str,
+    ) -> dict[str, Any] | None:
+        """Most recent snapshot strictly before `before_iso` — used for trend lines."""
+        with self._connect() as conn:
+            if asset_id is None:
+                row = conn.execute(
+                    "SELECT * FROM trust_snapshots "
+                    "WHERE asset_id IS NULL AND captured_at < ? "
+                    "ORDER BY captured_at DESC LIMIT 1",
+                    (before_iso,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM trust_snapshots "
+                    "WHERE asset_id = ? AND captured_at < ? "
+                    "ORDER BY captured_at DESC LIMIT 1",
+                    (int(asset_id), before_iso),
+                ).fetchone()
+            return dict(row) if row else None
+
+    def list_trust_snapshots_since(
+        self, asset_id: int | None, since_iso: str,
+    ) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if asset_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM trust_snapshots "
+                    "WHERE asset_id IS NULL AND captured_at >= ? "
+                    "ORDER BY captured_at ASC",
+                    (since_iso,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM trust_snapshots "
+                    "WHERE asset_id = ? AND captured_at >= ? "
+                    "ORDER BY captured_at ASC",
+                    (int(asset_id), since_iso),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def count_findings_by_status_change_since(
+        self, asset_id: int | None, since_iso: str,
+    ) -> dict[str, int]:
+        """Counts of finding status transitions in the given window — drives the
+        weekly summary (fixes / regressions / new). Reads finding_status_history."""
+        out = {"fixed": 0, "regressed": 0, "new": 0, "in_progress": 0}
+        with self._connect() as conn:
+            sql = (
+                "SELECT h.new_status, h.changed_at, f.asset_id "
+                "FROM finding_status_history h "
+                "JOIN findings f ON f.id = h.finding_id "
+                "WHERE h.changed_at >= ?"
+            )
+            params: list[Any] = [since_iso]
+            if asset_id is not None:
+                sql += " AND f.asset_id = ?"
+                params.append(int(asset_id))
+            for row in conn.execute(sql, params).fetchall():
+                status = (row["new_status"] or "").lower()
+                if status in ("fixed", "verified"):
+                    out["fixed"] += 1
+                elif status == "regressed":
+                    out["regressed"] += 1
+                elif status == "in_progress":
+                    out["in_progress"] += 1
+            # Newly-discovered findings = findings whose created_at is in the window.
+            sql2 = "SELECT COUNT(*) AS cnt FROM findings WHERE created_at >= ?"
+            params2: list[Any] = [since_iso]
+            if asset_id is not None:
+                sql2 += " AND asset_id = ?"
+                params2.append(int(asset_id))
+            row = conn.execute(sql2, params2).fetchone()
+            out["new"] = int(row["cnt"]) if row else 0
+        return out
+
+    def count_blocked_events_since(
+        self, asset_id: int | None, since_iso: str,
+    ) -> int:
+        with self._connect() as conn:
+            sql = (
+                "SELECT COUNT(*) AS cnt FROM block_events "
+                "WHERE blocked = 1 AND created_at >= ?"
+            )
+            params: list[Any] = [since_iso]
+            if asset_id is not None:
+                sql += " AND asset_id = ?"
+                params.append(int(asset_id))
+            row = conn.execute(sql, params).fetchone()
+            return int(row["cnt"]) if row else 0
 
     def get_remediation_summary(self) -> dict[str, Any]:
         with self._connect() as conn:
@@ -5368,7 +5528,7 @@ class Database:
             return "MEDIUM"
         return "LOW"
 
-    _VALID_SHARE_SCOPES = ("scan", "asset", "client")
+    _VALID_SHARE_SCOPES = ("scan", "asset", "client", "trust_asset")
 
     def create_report_share(
         self,
@@ -5406,7 +5566,10 @@ class Database:
             return None
         scope_id = int(scope_id)
         with self._lock, self._connect() as conn:
-            target_table = {"scan": "scans", "asset": "assets", "client": "clients"}[scope_type]
+            target_table = {
+                "scan": "scans", "asset": "assets", "client": "clients",
+                "trust_asset": "assets",
+            }[scope_type]
             target = conn.execute(
                 f"SELECT id FROM {target_table} WHERE id = ?", (scope_id,),
             ).fetchone()

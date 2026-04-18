@@ -109,6 +109,7 @@
           <a class="workspace-more-item" href="#section-alerts" data-nav-target="section-alerts" data-lock="needs-scan">Alerts <span id="alert-badge" class="nav-alert-badge" style="display:none"></span></a>
           <a class="workspace-more-item" href="#section-integrations" data-nav-target="section-integrations" data-lock="needs-scan">Integrations</a>
           <a class="workspace-more-item" href="#section-protection" data-nav-target="section-protection" data-lock="admin">Protection <span id="protection-badge" class="nav-alert-badge" style="display:none"></span></a>
+          <a class="workspace-more-item" href="#section-trust" data-nav-target="section-trust" data-lock="needs-scan">Trust</a>
           <a class="workspace-more-item" href="#section-team" data-nav-target="section-team" data-lock="admin">Team</a>
           <a class="workspace-more-item" href="#section-jobs" data-nav-target="section-jobs" data-lock="admin">Jobs <span id="jobs-badge" class="nav-alert-badge" style="display:none"></span></a>
           <a class="workspace-more-item" href="#section-zap" data-nav-target="section-zap" data-lock="admin">ZAP Import</a>
@@ -576,6 +577,75 @@
           </form>
         </article>
       </section>
+
+      <section class="card" id="section-trust">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Security Proof</p>
+            <h2>Trust scorecard &amp; client-shareable snapshot</h2>
+            <p class="section-why">
+              A decision-maker view of your security posture: an overall A–F grade, a
+              compliance-style summary, a 7-day rollup, and a clean snapshot you can
+              share with a client without leaking technical detail.
+            </p>
+          </div>
+          <div class="trust-actions">
+            <select id="trust-asset-select"><option value="">Workspace (all assets)</option></select>
+            <button type="button" id="trust-refresh" class="secondary btn-sm">Refresh</button>
+            <button type="button" id="trust-capture" class="secondary btn-sm">Capture snapshot</button>
+          </div>
+        </header>
+        <div id="trust-scorecard" class="trust-scorecard"></div>
+        <div class="trust-grid">
+          <article class="card protection-subcard">
+            <header class="section-head">
+              <div><h3>Compliance summary</h3>
+                <p class="muted">Each category is PASS / WARNING / FAIL based on what's currently open.</p></div>
+            </header>
+            <div id="trust-compliance"></div>
+          </article>
+          <article class="card protection-subcard">
+            <header class="section-head">
+              <div><h3>Weekly summary</h3>
+                <p class="muted">What changed in the last 7 days.</p></div>
+            </header>
+            <div id="trust-weekly"></div>
+          </article>
+        </div>
+        <article class="card protection-subcard">
+          <header class="section-head">
+            <div><h3>Per-asset trust</h3>
+              <p class="muted">Pick an asset to capture a snapshot or generate a public, client-safe share link.</p></div>
+          </header>
+          <div id="trust-assets-table"></div>
+        </article>
+      </section>
+
+      <div id="trust-share-modal" class="modal" hidden>
+        <div class="modal-card">
+          <header class="modal-head">
+            <h3>Share security snapshot</h3>
+            <button type="button" class="icon-btn" data-trust-close>&times;</button>
+          </header>
+          <div class="modal-body stack">
+            <p class="muted" id="trust-share-asset-name"></p>
+            <label>
+              <span>Optional password</span>
+              <input type="text" id="trust-share-password" placeholder="(none)" />
+            </label>
+            <label>
+              <span>Expires (days, optional)</span>
+              <input type="number" id="trust-share-days" min="1" max="365" placeholder="never" />
+            </label>
+            <button type="button" id="trust-share-create">Create share link</button>
+            <div id="trust-share-result" hidden>
+              <p class="muted">Share this link with your client. It contains no technical details.</p>
+              <input type="text" id="trust-share-url" readonly />
+              <button type="button" id="trust-share-copy" class="secondary btn-sm">Copy link</button>
+            </div>
+          </div>
+        </div>
+      </div>
 
       <section class="card" id="section-detail">
         <header class="section-head">

@@ -97,6 +97,7 @@
       <a class="workspace-tab" href="#section-welcome" data-nav-target="section-welcome">Dashboard</a>
       <a class="workspace-tab" href="#section-assets" data-nav-target="section-assets">Sites</a>
       <a class="workspace-tab" href="#section-findings" data-nav-target="section-findings">Scans</a>
+      <a class="workspace-tab" href="#section-tasks" data-nav-target="section-tasks">Tasks</a>
       <a class="workspace-tab" href="#section-detail" data-nav-target="section-detail">Reports</a>
       <a class="workspace-tab" href="#section-clients" data-nav-target="section-clients" data-lock="admin">Clients</a>
       <details class="workspace-more" id="workspace-more">
@@ -156,6 +157,7 @@
 
       <div id="security-summary-statement" style="display:none"></div>
       <div id="remediation-summary-bar" style="display:none"></div>
+      <div id="remediation-widget" style="display:none"></div>
       <div id="first-scan-discovery" style="display:none"></div>
       <div id="workspace-summary" style="display:none"></div>
       <div id="first-run-card" style="display:none"></div>
@@ -450,6 +452,8 @@
               <option value="in_progress">In Progress</option>
               <option value="fixed">Fixed</option>
               <option value="verified">Verified</option>
+              <option value="regressed">Regressed</option>
+              <option value="accepted_risk">Accepted Risk</option>
               <option value="false_positive">False Positive</option>
             </select>
             <input id="filter-query" placeholder="search title, URL, or description" />
@@ -488,6 +492,25 @@
           <p class="filter-result-hint" id="scan-filter-hint"></p>
           <div id="scans-list" class="stack scan-list-col"></div>
         </article>
+      </section>
+
+      <section class="card" id="section-tasks">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Remediation Tasks</p>
+            <h2>Open work across every asset</h2>
+            <p class="section-why">Every open, in-progress, or regressed finding shows up here. Update status without leaving the table.</p>
+          </div>
+        </header>
+        <div class="filters" id="tasks-filters">
+          <button type="button" class="filter-chip" data-task-filter="" aria-pressed="true">All open</button>
+          <button type="button" class="filter-chip" data-task-filter="critical">Critical &amp; High</button>
+          <button type="button" class="filter-chip" data-task-filter="identity">Identity surface</button>
+          <button type="button" class="filter-chip" data-task-filter="new">New (7d)</button>
+          <button type="button" class="filter-chip" data-task-filter="regressed">Regressed</button>
+        </div>
+        <div id="tasks-summary" class="tasks-summary"></div>
+        <div id="tasks-table" class="tasks-table"></div>
       </section>
 
       <section class="card" id="section-detail">

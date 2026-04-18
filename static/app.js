@@ -20,14 +20,14 @@ const state = {
 
 const PAGE_SECTIONS = [
   "section-register", "section-zap", "section-assets", "section-auth",
-  "section-findings", "section-detail", "section-schedules", "section-alerts",
+  "section-findings", "section-tasks", "section-detail", "section-schedules", "section-alerts",
   "section-integrations", "section-team", "section-clients", "section-jobs",
 ];
 const DASHBOARD_NODES = [
   "section-welcome", "summary-cards", "live-queue", "attention-panel",
   "activity-timeline", "attack-surface-card", "first-scan-discovery",
   "workspace-summary", "first-run-card", "system-status", "next-action-panel",
-  "security-summary-statement", "remediation-summary-bar",
+  "security-summary-statement", "remediation-summary-bar", "remediation-widget",
   "first-run-dashboard", "onboarding-strip", "first-run-path",
   "demo-banner",
 ];
@@ -1635,6 +1635,7 @@ function renderDashboard(summary) {
     card.classList.add("metric-clickable");
   });
   renderDemoBanner();
+  renderRemediationWidget(s.remediation_widget);
   renderSecuritySummaryStatement();
   renderFirstScanDiscovery();
   renderOnboardingStrip();
@@ -2861,14 +2862,22 @@ function renderAiSuggestion(finding) {
 }
 
 function remediationStatusBadge(status) {
+  // Step 8 — labels for the full status enum, including the two automation
+  // outcomes (`verified`/`regressed`) and the user-set `accepted_risk`. Any
+  // unknown value falls back to the literal string so future statuses still
+  // render legibly instead of being silently relabeled "Open".
   const labels = {
     open: "Open",
     in_progress: "In Progress",
     fixed: "Fixed",
     verified: "Verified",
+    regressed: "Regressed",
+    accepted_risk: "Accepted Risk",
     false_positive: "False Positive",
   };
-  return `<span class="badge badge-remediation badge-rs-${status || "open"}">${labels[status] || "Open"}</span>`;
+  const key = status || "open";
+  const label = labels[key] || key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return `<span class="badge badge-remediation badge-rs-${key}">${label}</span>`;
 }
 
 function staleBadge(finding) {
@@ -2895,6 +2904,208 @@ function ticketBadge(finding) {
   return `<span class="badge badge-ticket">${provider} ${escapeHtml(key)}${status}</span>`;
 }
 
+// Step 8 — Executive remediation tile on the dashboard. Reads from the
+// `/api/dashboard` payload's new `remediation_widget` block. Hidden when
+// nothing is open so first-run dashboards stay clean.
+function renderRemediationWidget(widget) {
+  const el = document.getElementById("remediation-widget");
+  if (!el) return;
+  if (!widget || typeof widget !== "object" || !widget.open_count) {
+    el.innerHTML = "";
+    el.style.display = "none";
+    return;
+  }
+  const trend = String(widget.trend || "flat");
+  const trendArrow = trend === "improving" ? "↓" : trend === "worsening" ? "↑" : "→";
+  const trendLabel = trend === "improving" ? "Improving" : trend === "worsening" ? "Worsening" : "Flat";
+  const exposure = String(widget.identity_exposure_level || "low");
+  const regressedHtml = widget.regressed_count
+    ? `<span class="rem-widget-regressed" title="Previously-fixed findings have reappeared">${widget.regressed_count} regressed</span>` : "";
+  el.style.display = "";
+  el.innerHTML = `
+    <div class="rem-widget" role="region" aria-label="Remediation status">
+      <div class="rem-widget-tile">
+        <span class="rem-widget-label">Open issues</span>
+        <strong class="rem-widget-value">${Number(widget.open_count) || 0}</strong>
+        ${regressedHtml}
+      </div>
+      <div class="rem-widget-tile">
+        <span class="rem-widget-label">Critical &amp; High</span>
+        <strong class="rem-widget-value rem-widget-critical">${Number(widget.critical_count) || 0}</strong>
+      </div>
+      <div class="rem-widget-tile">
+        <span class="rem-widget-label">Identity exposure</span>
+        <strong class="rem-widget-value rem-widget-exposure-${exposure}">${exposure.toUpperCase()}</strong>
+      </div>
+      <div class="rem-widget-tile">
+        <span class="rem-widget-label">Trend</span>
+        <strong class="rem-widget-value rem-widget-trend-${trend}">${trendArrow} ${trendLabel}</strong>
+      </div>
+      <button type="button" class="btn-sm rem-widget-cta" data-rem-widget-goto="section-tasks">Open tasks</button>
+    </div>
+  `;
+  const cta = el.querySelector("[data-rem-widget-goto]");
+  if (cta) cta.addEventListener("click", () => navigateTo("section-tasks"));
+}
+
+// Step 8 — On-screen "Recommended Actions" block, mirrored from the PDF.
+// Renders the `top_actions` array from /api/scans/{id}.
+function renderTopActions(report) {
+  const actions = (report && report.top_actions) || [];
+  if (!actions.length) return "";
+  const rows = actions.slice(0, 5).map((a, i) => `
+    <tr>
+      <td class="ta-rank">${i + 1}</td>
+      <td><span class="badge badge-${escapeHtml(a.severity || "info")}">${escapeHtml(String(a.severity || "").toUpperCase())}</span></td>
+      <td>
+        <div class="ta-title">${escapeHtml(a.title || "")}</div>
+        <div class="ta-action">${escapeHtml(a.recommended_action || "")}</div>
+      </td>
+      <td class="ta-impact">${escapeHtml(a.business_impact || "")}</td>
+    </tr>
+  `).join("");
+  return `
+    <section class="card top-actions-card">
+      <header class="section-head">
+        <div>
+          <p class="eyebrow">Recommended actions</p>
+          <h3>Highest-impact items to address next</h3>
+        </div>
+      </header>
+      <table class="top-actions-table">
+        <thead><tr><th>#</th><th>Severity</th><th>Action</th><th>Why it matters</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </section>
+  `;
+}
+
+// Step 8 — Global Tasks view. Reuses `POST /api/findings/<id>/status` for
+// inline status changes. State is intentionally tiny — no caching, just a
+// re-fetch on each filter change so it stays correct after scans complete.
+const TASKS_STATE = { activeFilter: "" };
+
+async function loadAndRenderTasks() {
+  const summaryEl = document.getElementById("tasks-summary");
+  const tableEl = document.getElementById("tasks-table");
+  if (!tableEl) return;
+  tableEl.innerHTML = `<p class="muted">Loading…</p>`;
+  if (summaryEl) summaryEl.textContent = "";
+  const qs = TASKS_STATE.activeFilter ? `?filter=${encodeURIComponent(TASKS_STATE.activeFilter)}` : "";
+  try {
+    const res = await fetch(`/api/remediation/tasks${qs}`, { credentials: "same-origin" });
+    if (!res.ok) {
+      tableEl.innerHTML = `<p class="error">Failed to load tasks (HTTP ${res.status}).</p>`;
+      return;
+    }
+    const data = await res.json();
+    renderTasksTable(data.tasks || [], data.count || 0);
+  } catch (err) {
+    tableEl.innerHTML = `<p class="error">${escapeHtml(String(err))}</p>`;
+  }
+}
+
+function renderTasksTable(tasks, count) {
+  const summaryEl = document.getElementById("tasks-summary");
+  const tableEl = document.getElementById("tasks-table");
+  if (summaryEl) {
+    summaryEl.textContent = count
+      ? `${count} open ${count === 1 ? "task" : "tasks"}`
+      : "No open tasks for this filter — nice work.";
+  }
+  if (!tasks.length) {
+    tableEl.innerHTML = `<p class="muted">Nothing to do here right now.</p>`;
+    return;
+  }
+  const now = Date.now();
+  const ageOf = (created) => {
+    if (!created) return "";
+    const t = new Date(created).getTime();
+    if (!Number.isFinite(t)) return "";
+    const days = Math.max(0, Math.floor((now - t) / 86400000));
+    return days === 0 ? "today" : `${days}d`;
+  };
+  const statusOpts = ["open", "in_progress", "fixed", "accepted_risk", "false_positive"];
+  const rows = tasks.map((t) => {
+    const sev = String(t.severity || "info");
+    const status = String(t.remediation_status || "open");
+    const isAuto = status === "verified" || status === "regressed";
+    const statusCell = isAuto
+      ? `<span class="badge badge-${status === "regressed" ? "regressed" : "verified"}">${status}</span>`
+      : `<select class="js-task-status" data-finding-id="${t.id}" data-previous-value="${status}">
+           ${statusOpts.map((s) => `<option value="${s}" ${s === status ? "selected" : ""}>${s.replace(/_/g, " ")}</option>`).join("")}
+         </select>`;
+    return `
+      <tr data-task-row="${t.id}">
+        <td><span class="badge badge-${sev}">${escapeHtml(sev.toUpperCase())}</span></td>
+        <td>
+          <div class="task-title">${escapeHtml(t.title || "Untitled finding")}</div>
+          <div class="task-asset muted">${escapeHtml(t.asset_name || "")}</div>
+        </td>
+        <td class="task-status">${statusCell}</td>
+        <td class="task-age">${escapeHtml(ageOf(t.created_at))}</td>
+        <td><button type="button" class="btn-sm js-task-open" data-finding-id="${t.id}" data-asset-id="${t.asset_id}">Open</button></td>
+      </tr>
+    `;
+  }).join("");
+  tableEl.innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>Severity</th><th>Title / Asset</th><th>Status</th><th>Age</th><th></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+  tableEl.querySelectorAll(".js-task-status").forEach((sel) => {
+    sel.addEventListener("change", async (ev) => {
+      const target = ev.target;
+      const fid = target.dataset.findingId;
+      const next = target.value;
+      // Snapshot the previous value at the start so any abort path (note
+      // cancelled, network error, server rejection) can restore the dropdown
+      // to what the server actually has, instead of leaving the user looking
+      // at a status that was never persisted.
+      const prev = target.dataset.previousValue || "open";
+      let note = "";
+      if (next === "fixed" || next === "false_positive" || next === "accepted_risk") {
+        note = window.prompt(`Add a short note for status "${next.replace(/_/g, " ")}":`, "") || "";
+        if (!note.trim()) {
+          target.value = prev;
+          return;
+        }
+      }
+      try {
+        const r = await fetch(`/api/findings/${fid}/status`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: next, note }),
+        });
+        if (!r.ok) {
+          const body = await r.json().catch(() => ({}));
+          target.value = prev;
+          alert(`Failed: ${(body.error && body.error.message) || body.message || r.status}`);
+          return;
+        }
+        target.dataset.previousValue = next;
+        loadAndRenderTasks();
+      } catch (e) {
+        target.value = prev;
+        alert(String(e));
+      }
+    });
+  });
+  tableEl.querySelectorAll(".js-task-open").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      // Cheapest deep-link: jump to the asset-scoped findings view.
+      const assetId = btn.dataset.assetId;
+      if (assetId) {
+        const sel = document.getElementById("filter-asset");
+        if (sel) sel.value = assetId;
+      }
+      navigateTo("section-findings");
+    });
+  });
+}
+
 function renderRemediationControls(finding) {
   const status = finding.remediation_status || "open";
   const assigneeName = finding.assignee_name || finding.assignee || "";
@@ -2904,7 +3115,27 @@ function renderRemediationControls(finding) {
   const ticketProvider = finding.ticket_provider || "";
   const ticketStatusCached = finding.ticket_status_cached || "";
 
-  const statusOptions = ["open", "in_progress", "fixed", "verified", "false_positive"];
+  // Step 8 — `verified` and `regressed` are automation outcomes set by the
+  // server's fix-verification loop. They render as read-only badges; the
+  // dropdown only exposes statuses the user can actually choose.
+  if (status === "verified" || status === "regressed") {
+    const badgeClass = status === "regressed" ? "badge-regressed" : "badge-verified";
+    const label = status === "regressed" ? "Regressed (auto)" : "Verified (auto)";
+    return `
+      <div class="remediation-controls" data-finding-id="${finding.id}">
+        <div class="remediation-row">
+          <div class="remediation-field">
+            <label class="remediation-label">Status</label>
+            <span class="badge ${badgeClass}" title="Set automatically by the verification loop">${label}</span>
+          </div>
+          <div class="remediation-actions">
+            <button type="button" class="btn-sm btn-history js-finding-history" data-finding-id="${finding.id}" title="Activity history">History</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  const statusOptions = ["open", "in_progress", "fixed", "accepted_risk", "false_positive"];
   const optionsHtml = statusOptions.map(
     (s) => `<option value="${s}" ${s === status ? "selected" : ""}>${s.replace(/_/g, " ")}</option>`
   ).join("");
@@ -2914,7 +3145,7 @@ function renderRemediationControls(finding) {
       <div class="remediation-row">
         <div class="remediation-field">
           <label class="remediation-label">Status</label>
-          <select class="remediation-select js-finding-status" data-finding-id="${finding.id}">
+          <select class="remediation-select js-finding-status" data-finding-id="${finding.id}" data-prev-value="${status}">
             ${optionsHtml}
           </select>
         </div>
@@ -6128,6 +6359,10 @@ function renderScanDetail() {
   const execRiskBlockHtml = renderExecutiveRiskBlock(scan, findings, summary, comparison, confidence, overallRisk);
   const secScoreBlockHtml = renderSecurityScoreBlock(secScore, scan);
   const changeTrackingHtml = renderChangeTrackingSection(scan, comparison);
+  // Step 8 — Recommended Actions block (mirrors the PDF section). Above
+  // change-tracking so the operator sees "what to do next" before "what
+  // changed since last scan".
+  const topActionsHtml = renderTopActions(report);
 
   detailEl.innerHTML = `
     ${internal(progressBanner)}
@@ -6135,6 +6370,7 @@ function renderScanDetail() {
 
     ${execRiskBlockHtml}
     ${secScoreBlockHtml}
+    ${topActionsHtml}
     ${changeTrackingHtml}
 
     <div class="report-mode-toggle-row no-print">
@@ -7837,14 +8073,25 @@ function setupRemediationDelegation() {
         const fid = sel.dataset.findingId;
         const newStatus = sel.value;
         (async () => {
+          // Snapshot the previous value so every abort path (cancelled
+          // prompt, network error, server rejection) restores the dropdown
+          // to whatever the server actually has.
+          const prev = sel.dataset.prevValue || "open";
           let note = "";
           if (newStatus === "fixed") {
             note = prompt("Describe what was fixed (required):");
-            if (!note || !note.trim()) { sel.value = sel.dataset.prevValue || "open"; flash("A note is required when marking as Fixed.", true); return; }
+            if (!note || !note.trim()) { sel.value = prev; flash("A note is required when marking as Fixed.", true); return; }
           }
           if (newStatus === "false_positive") {
             note = prompt("Provide a justification for false positive (required):");
-            if (!note || !note.trim()) { sel.value = sel.dataset.prevValue || "open"; flash("A justification note is required when marking as False Positive.", true); return; }
+            if (!note || !note.trim()) { sel.value = prev; flash("A justification note is required when marking as False Positive.", true); return; }
+          }
+          // Step 8 — backend requires a note for accepted_risk too. Without
+          // this prompt the API call would fail and the dropdown would sit
+          // on the unsaved value, confusing the user.
+          if (newStatus === "accepted_risk") {
+            note = prompt("Why are you accepting this risk? (required):");
+            if (!note || !note.trim()) { sel.value = prev; flash("A justification note is required when accepting risk.", true); return; }
           }
           try {
             await api(`/api/findings/${fid}/status`, {
@@ -7856,7 +8103,10 @@ function setupRemediationDelegation() {
             flash(`Finding status updated to ${newStatus.replace(/_/g, " ")}.`);
             if (state.scanDetail) loadScanDetail(state.scanDetail.id);
             loadRemediationSummary();
-          } catch (err) { flash(err.message, true); }
+          } catch (err) {
+            sel.value = prev;
+            flash(err.message, true);
+          }
         })();
         return;
       }
@@ -8955,6 +9205,28 @@ function setupAuthForms() {
       navigateTo(item.dataset.navTarget);
       const more = document.getElementById("workspace-more");
       if (more) more.removeAttribute("open");
+    });
+  });
+
+  // Step 8 — Tasks tab. Hooks the top-nav click so visiting the tab
+  // triggers a fresh fetch (state can change due to background scans
+  // completing the verification loop).
+  const tasksTab = document.querySelector('.workspace-tab[data-nav-target="section-tasks"]');
+  if (tasksTab) {
+    tasksTab.addEventListener("click", (e) => {
+      e.preventDefault();
+      navigateTo("section-tasks");
+      loadAndRenderTasks();
+    });
+  }
+  // Quick-filter chips inside the Tasks section.
+  document.querySelectorAll('#tasks-filters [data-task-filter]').forEach((chip) => {
+    chip.addEventListener("click", () => {
+      TASKS_STATE.activeFilter = chip.dataset.taskFilter || "";
+      document.querySelectorAll('#tasks-filters [data-task-filter]').forEach((c) => {
+        c.setAttribute("aria-pressed", c === chip ? "true" : "false");
+      });
+      loadAndRenderTasks();
     });
   });
 

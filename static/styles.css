@@ -7470,3 +7470,63 @@ body:not(.is-admin) #section-jobs { display: none !important; }
   font-size: 0.7rem;
   font-weight: 600;
 }
+
+/* ===== Step 8 — Action & Remediation Layer ===== */
+
+#remediation-widget { margin: 0.75rem 0; }
+.rem-widget {
+  display: flex; flex-wrap: wrap; gap: 1rem; align-items: center;
+  padding: 0.75rem 1rem;
+  background: linear-gradient(90deg, #fff7ed 0%, #fff 60%);
+  border: 1px solid #fed7aa; border-radius: 8px;
+}
+.rem-widget-tile { display: flex; flex-direction: column; gap: 0.15rem; min-width: 120px; }
+.rem-widget-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; }
+.rem-widget-value { font-size: 1.4rem; font-weight: 700; color: #111827; }
+.rem-widget-critical { color: #b91c1c; }
+.rem-widget-exposure-high { color: #b91c1c; }
+.rem-widget-exposure-medium { color: #c2410c; }
+.rem-widget-exposure-low { color: #047857; }
+.rem-widget-trend-improving { color: #047857; }
+.rem-widget-trend-worsening { color: #b91c1c; }
+.rem-widget-trend-flat { color: #6b7280; }
+.rem-widget-cta { margin-left: auto; }
+.rem-widget-regressed {
+  display: inline-block; margin-top: 0.2rem;
+  font-size: 0.7rem; font-weight: 600; color: #b91c1c;
+}
+
+/* Tasks table */
+.tasks-summary { padding: 0.5rem 0; color: #6b7280; font-size: 0.85rem; }
+.tasks-table { overflow-x: auto; }
+.tasks-table .data-table { width: 100%; border-collapse: collapse; }
+.tasks-table .data-table th,
+.tasks-table .data-table td {
+  text-align: left; padding: 0.55rem 0.75rem; border-bottom: 1px solid #e5e7eb; font-size: 0.88rem;
+}
+.tasks-table .data-table th { background: #f9fafb; font-weight: 600; }
+.tasks-table .task-title { font-weight: 600; }
+.tasks-table .task-asset { font-size: 0.78rem; }
+.tasks-table .task-age { white-space: nowrap; color: #6b7280; }
+.tasks-table .js-task-status { padding: 0.2rem 0.4rem; }
+.filter-chip {
+  padding: 0.35rem 0.7rem; border: 1px solid #d1d5db; background: #fff;
+  border-radius: 999px; cursor: pointer; font-size: 0.8rem;
+}
+.filter-chip[aria-pressed="true"] { background: #1f2937; color: #fff; border-color: #1f2937; }
+
+/* Recommended actions on-screen */
+.top-actions-card { margin: 1rem 0; }
+.top-actions-table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
+.top-actions-table th, .top-actions-table td {
+  padding: 0.55rem 0.75rem; border-bottom: 1px solid #e5e7eb;
+  vertical-align: top; text-align: left; font-size: 0.85rem;
+}
+.top-actions-table .ta-rank { width: 2rem; font-weight: 700; color: #6b7280; }
+.top-actions-table .ta-title { font-weight: 600; }
+.top-actions-table .ta-action { color: #374151; margin-top: 0.15rem; }
+.top-actions-table .ta-impact { color: #6b7280; max-width: 220px; }
+
+/* Auto-set status badges */
+.badge-verified { background: #d1fae5; color: #065f46; }
+.badge-regressed { background: #fee2e2; color: #991b1b; }

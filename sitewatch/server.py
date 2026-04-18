@@ -880,6 +880,25 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_response(self._scan_detail_payload(scan))
             return
 
+        if parsed_url.path == "/api/remediation/tasks":
+            # Step 8 — global Tasks view. Treats every open / in_progress /
+            # regressed finding as a task and joins the asset name for display.
+            if not self._require_permission("finding.view"):
+                return
+            params = parse_qs(parsed_url.query)
+            status = params.get("status", [None])[0] or None
+            quick_filter = params.get("filter", [None])[0] or None
+            try:
+                asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
+            except (ValueError, TypeError):
+                self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+                return
+            tasks = self.server.state.database.list_remediation_tasks(
+                status=status, quick_filter=quick_filter, asset_id=asset_id,
+            )
+            self._json_response({"tasks": tasks, "count": len(tasks)})
+            return
+
         if parsed_url.path == "/api/findings":
             if not self._require_permission("finding.view"):
                 return
@@ -2005,7 +2024,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("missing_status", "status is required", category="validation", phase="request")
             return
         new_status = str(body["status"]).strip()
-        valid = self.server.state.database.VALID_REMEDIATION_STATUSES
+        # Step 8 — only user-settable statuses are accepted here. `verified`
+        # and `regressed` are automation-only outcomes from the fix-
+        # verification loop; rejecting them at the API edge keeps the rule
+        # consistent with the DB-layer guard.
+        valid = self.server.state.database.USER_SETTABLE_REMEDIATION_STATUSES
         if new_status not in valid:
             self._json_error(
                 "invalid_status",

@@ -425,6 +425,10 @@ class ScanManager:
                 self.database.generate_scan_alerts(scan_id)
             except Exception:
                 self.logger.warning("alert generation failed for imported scan id=%s", scan_id, exc_info=True)
+            try:
+                self.database.run_fix_verification(scan_id)
+            except Exception:
+                self.logger.warning("fix verification failed for imported scan id=%s", scan_id, exc_info=True)
         except Exception as exc:  # pragma: no cover - defensive guard
             self.database.mark_scan_failed(scan_id, str(exc))
             raise
@@ -738,6 +742,15 @@ class ScanManager:
                         self.logger.info("scan alerts generated id=%s alerts=%s", scan_id, alert_ids)
                 except Exception as alert_exc:
                     self.logger.warning("alert generation failed id=%s error=%s", scan_id, alert_exc)
+                try:
+                    verify = self.database.run_fix_verification(scan_id)
+                    if verify.get("verified") or verify.get("regressed"):
+                        self.logger.info(
+                            "fix verification id=%s verified=%s regressed=%s",
+                            scan_id, verify["verified"], verify["regressed"],
+                        )
+                except Exception as verify_exc:
+                    self.logger.warning("fix verification failed id=%s error=%s", scan_id, verify_exc)
                 self.logger.info(
                     "scan completed id=%s scanner=%s mode=%s findings=%s artifacts=%s",
                     scan_id,

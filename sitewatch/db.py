@@ -475,6 +475,16 @@ class Database:
             self._ensure_column(connection, "findings", "ai_edited", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(connection, "findings", "ai_model", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(connection, "findings", "ai_updated_by", "TEXT NOT NULL DEFAULT ''")
+            # Step 8 — indexes for the global Tasks query and the verification
+            # loop. The Tasks endpoint filters on remediation_status (always),
+            # asset_id (often), severity (often), and orders by created_at;
+            # the verification loop scans by (asset_id, remediation_status,
+            # scanner). These predicates would full-scan `findings` once the
+            # table grows, so cover them explicitly.
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_findings_remstatus ON findings(remediation_status)")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_findings_asset_remstatus ON findings(asset_id, remediation_status)")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity)")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_findings_fingerprint ON findings(fingerprint) WHERE fingerprint != ''")
             self._ensure_column(connection, "assets", "client_id", "INTEGER")
             self._ensure_column(connection, "scans", "client_id", "INTEGER")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_assets_client ON assets(client_id)")
@@ -1811,7 +1821,19 @@ class Database:
             rows = connection.execute(sql, params).fetchall()
             return [self._normalize_finding_row(row) for row in rows]
 
-    VALID_REMEDIATION_STATUSES = {"open", "in_progress", "fixed", "verified", "false_positive"}
+    # Step 8: extended remediation enum.
+    # - `accepted_risk` is a manual terminal state — operator decided not to fix.
+    # - `regressed` is automatic only — set by `run_fix_verification` when a
+    #   previously-fixed finding (matched by fingerprint) reappears in a new
+    #   scan. Manual callers cannot set it.
+    VALID_REMEDIATION_STATUSES = {
+        "open", "in_progress", "fixed", "verified",
+        "false_positive", "accepted_risk", "regressed",
+    }
+    # Statuses an end-user can set via the UI dropdown / API.
+    USER_SETTABLE_REMEDIATION_STATUSES = {
+        "open", "in_progress", "fixed", "false_positive", "accepted_risk",
+    }
 
     def get_finding_by_id(self, finding_id: int) -> dict[str, Any] | None:
         with self._connect() as conn:
@@ -1825,9 +1847,12 @@ class Database:
         changed_by: str = "local-operator",
         note: str = "",
     ) -> dict[str, Any] | str | None:
-        if new_status not in self.VALID_REMEDIATION_STATUSES:
+        # `verified` and `regressed` are automation-only outcomes set by the
+        # fix-verification loop after a subsequent scan. Reject manual writes
+        # so operators don't accidentally bypass the verification signal.
+        if new_status not in self.USER_SETTABLE_REMEDIATION_STATUSES:
             return None
-        if new_status in ("fixed", "false_positive") and not note.strip():
+        if new_status in ("fixed", "false_positive", "accepted_risk") and not note.strip():
             return "note_required"
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
@@ -1997,6 +2022,119 @@ class Database:
                 "timeline": timeline,
             }
 
+    def run_fix_verification(self, scan_id: int) -> dict[str, Any]:
+        """Step 8 — verification loop.
+
+        Walk findings on this scan's asset that are currently `fixed`. For each:
+          - If its fingerprint does NOT appear in the just-completed scan's
+            findings, promote `fixed` -> `verified`.
+          - If it DOES reappear (with a non-empty fingerprint match), demote
+            `fixed` -> `regressed` and emit a single deduped `fix_regression`
+            alert.
+
+        Skips silently for non-completed scans, scans without findings written
+        yet, or findings without a fingerprint (legacy rows).
+        """
+        result = {"verified": [], "regressed": [], "alert_ids": [], "skipped_reason": ""}
+        with self._lock, self._connect() as conn:
+            scan_row = conn.execute(
+                "SELECT id, asset_id, status, scanner FROM scans WHERE id = ?", (scan_id,),
+            ).fetchone()
+            if not scan_row:
+                result["skipped_reason"] = "scan_not_found"
+                return result
+            if scan_row["status"] not in ("completed", "partial_complete"):
+                result["skipped_reason"] = f"non_terminal_status:{scan_row['status']}"
+                return result
+            asset_id = int(scan_row["asset_id"])
+            scan_scanner = scan_row["scanner"] or ""
+
+            # Build the set of fingerprints observed in this scan (skip empty
+            # ones — they cannot be matched and would generate false positives).
+            new_fps_rows = conn.execute(
+                "SELECT DISTINCT fingerprint FROM findings WHERE scan_id = ? AND fingerprint != ''",
+                (scan_id,),
+            ).fetchall()
+            new_fps = {r["fingerprint"] for r in new_fps_rows}
+
+            # Candidates: findings on this asset currently marked `fixed` with
+            # a fingerprint we can actually match. Exclude this scan's own rows
+            # since they were just written and shouldn't reverify themselves.
+            #
+            # Scope by `scanner`: a builtin-passive run cannot prove a nuclei
+            # finding is gone (and vice-versa), so only findings produced by
+            # the same scanner are in scope of this verification pass. This
+            # prevents a narrow/quick re-scan from spuriously promoting fixed
+            # findings the just-run scan could never have observed.
+            candidates = conn.execute(
+                """
+                SELECT id, fingerprint, severity, title, scan_id
+                FROM findings
+                WHERE asset_id = ?
+                  AND remediation_status = 'fixed'
+                  AND fingerprint != ''
+                  AND scan_id != ?
+                  AND scanner = ?
+                """,
+                (asset_id, scan_id, scan_scanner),
+            ).fetchall()
+            if not candidates:
+                result["skipped_reason"] = "no_fixed_candidates"
+                return result
+
+            now = utc_now()
+            for cand in candidates:
+                fid = int(cand["id"])
+                fp = cand["fingerprint"]
+                old_status = "fixed"
+                if fp in new_fps:
+                    new_status = "regressed"
+                    note = f"Reappeared in scan #{scan_id} at {now}; auto-demoted from fixed."
+                    result["regressed"].append(fid)
+                else:
+                    new_status = "verified"
+                    note = f"Confirmed absent in scan #{scan_id} at {now}; auto-promoted from fixed."
+                    result["verified"].append(fid)
+                conn.execute(
+                    "UPDATE findings SET remediation_status = ? WHERE id = ?",
+                    (new_status, fid),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO finding_status_history
+                        (finding_id, old_status, new_status, changed_by, note, changed_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (fid, old_status, new_status, "fix-verification", note, now),
+                )
+            conn.commit()
+
+        # Regressions warrant an explicit alert — a previously-confirmed fix
+        # has come back, which is a higher-signal event than a brand-new
+        # finding. One alert per scan covers all regressions to keep noise low.
+        if result["regressed"]:
+            asset = self.get_asset(asset_id)
+            asset_name = (asset or {}).get("name") or f"asset #{asset_id}"
+            if not self._alert_exists(scan_id, "fix_regression"):
+                aid = self.create_alert(
+                    scan_id=scan_id,
+                    asset_id=asset_id,
+                    alert_type="fix_regression",
+                    severity="high",
+                    title=f"Previously-fixed finding{'s' if len(result['regressed']) != 1 else ''} reappeared on {asset_name}",
+                    message=(
+                        f"Scan #{scan_id} re-detected {len(result['regressed'])} "
+                        f"finding{'s' if len(result['regressed']) != 1 else ''} that "
+                        f"had been marked fixed. Review and reopen as needed."
+                    ),
+                    metadata={
+                        "regressed_finding_ids": result["regressed"],
+                        "verified_count": len(result["verified"]),
+                    },
+                )
+                result["alert_ids"].append(aid)
+        return result
+
     def get_remediation_summary(self) -> dict[str, Any]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -2059,6 +2197,8 @@ class Database:
                 "fixed": counts.get("fixed", 0),
                 "verified": counts.get("verified", 0),
                 "false_positive": counts.get("false_positive", 0),
+                "accepted_risk": counts.get("accepted_risk", 0),
+                "regressed": counts.get("regressed", 0),
                 "stale_total": stale_total,
                 "stale_critical": stale_critical,
                 "stale_high": stale_high,
@@ -2388,6 +2528,25 @@ class Database:
         for row in severity_rows:
             severity_counts[row["severity"]] = row["total"]
 
+        # Step 8 — executive remediation tile inputs.
+        with self._connect() as conn:
+            open_count = conn.execute(
+                "SELECT COUNT(*) FROM findings WHERE remediation_status IN ('open','in_progress','regressed')"
+            ).fetchone()[0]
+            critical_open = conn.execute(
+                "SELECT COUNT(*) FROM findings WHERE severity IN ('critical','high') AND remediation_status IN ('open','in_progress','regressed')"
+            ).fetchone()[0]
+            regressed_count = conn.execute(
+                "SELECT COUNT(*) FROM findings WHERE remediation_status = 'regressed'"
+            ).fetchone()[0]
+        remediation_widget = {
+            "open_count": open_count,
+            "critical_count": critical_open,
+            "regressed_count": regressed_count,
+            "identity_exposure_level": self.compute_identity_exposure_level(),
+            "trend": self.compute_remediation_trend(),
+        }
+
         return {
             "asset_count": asset_count,
             "scan_count": scan_count,
@@ -2395,6 +2554,7 @@ class Database:
             "severity_counts": severity_counts,
             "latest_scans": [self._normalize_scan_row(dict(row)) for row in latest_scans],
             "security_summary_statement": self._generate_security_summary_statement(severity_counts, finding_count),
+            "remediation_widget": remediation_widget,
         }
 
     @staticmethod
@@ -3166,6 +3326,14 @@ class Database:
                 "auth_profile": asset_auth_profile,
             },
         }
+        # Step 8 — top recommended actions for this scan. Computed from the
+        # scan's own finding rows (not the de-duped remediation items) so we
+        # can surface real finding IDs the UI can deep-link to.
+        top_actions = self._compute_top_actions_from_findings(
+            scan.get("findings", []),
+            asset_name=str(metadata["asset"].get("name") or ""),
+            limit=5,
+        )
         return {
             "contract_version": metadata["contract_version"],
             "metadata": metadata,
@@ -3176,9 +3344,201 @@ class Database:
             "tool_errors": groups.get("tool_errors", []),
             "raw_artifacts": groups.get("raw_artifacts", []),
             "remediation": remediation,
+            "top_actions": top_actions,
             "comparison": scan.get("comparison", {}),
             "events": scan.get("events", []),
         }
+
+    # Step 8 — generic, category-keyed fallback action text used when a finding
+    # has no explicit `recommendation`/`remediation` field. Phrasing is
+    # deliberately client-safe (no scanner/tool names).
+    _CATEGORY_DEFAULT_ACTION = {
+        "tls": "Renew or reconfigure the site's TLS certificate and ensure HTTPS is enforced everywhere.",
+        "transport": "Force all traffic over HTTPS and remove any plain-HTTP entry points.",
+        "headers": "Add the missing security response headers to harden the browser surface.",
+        "header": "Add the missing security response headers to harden the browser surface.",
+        "auth": "Tighten the affected authentication or session-handling control.",
+        "authentication": "Tighten the affected authentication or session-handling control.",
+        "identity": "Restrict the exposed sign-in or admin surface to trusted networks or identities.",
+        "cookie": "Apply Secure, HttpOnly, and SameSite attributes to the affected cookies.",
+        "content": "Remove the unsafe content reference or move it behind HTTPS.",
+        "application": "Patch or reconfigure the affected application component.",
+        "fingerprinting": "Suppress the version banner so attackers cannot trivially identify the stack.",
+    }
+
+    _SEVERITY_WEIGHT = {"critical": 100, "high": 60, "medium": 25, "low": 8, "info": 1}
+
+    def _compute_top_actions_from_findings(
+        self,
+        findings: list[dict[str, Any]],
+        *,
+        asset_name: str = "",
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        ranked: list[tuple[float, dict[str, Any]]] = []
+        now = utc_now()
+        for f in findings or []:
+            sev = str(f.get("severity") or "info").lower()
+            if sev == "info":
+                continue
+            status = str(f.get("remediation_status") or "open").lower()
+            # Only surface things the operator still needs to act on. `regressed`
+            # qualifies because it requires fresh attention.
+            if status in ("verified", "false_positive", "accepted_risk", "fixed"):
+                continue
+            severity_w = self._SEVERITY_WEIGHT.get(sev, 1)
+            category = str(f.get("category") or "").lower()
+            identity_boost = 1.6 if category in ("identity", "authentication", "auth") else 1.0
+            # Age factor — nudges older items up a bit, capped to avoid drowning
+            # critical-but-fresh findings.
+            age_days = 0.0
+            created = str(f.get("created_at") or "")
+            if created:
+                try:
+                    created_dt = datetime.fromisoformat(created.replace("Z", "+00:00"))
+                    now_dt = datetime.fromisoformat(now.replace("Z", "+00:00"))
+                    age_days = max(0.0, (now_dt - created_dt).total_seconds() / 86400.0)
+                except (ValueError, TypeError):
+                    age_days = 0.0
+            age_factor = min(1.0 + age_days / 30.0, 2.0)
+            score = severity_w * identity_boost * age_factor
+            action = (
+                str(f.get("recommendation") or f.get("remediation") or "").strip()
+                or self._CATEGORY_DEFAULT_ACTION.get(category, "Review and remediate this finding.")
+            )
+            ranked.append((score, {
+                "finding_id": f.get("id"),
+                "title": str(f.get("title") or "Security finding"),
+                "severity": sev,
+                "category": category,
+                "asset_name": asset_name or str(f.get("asset_name") or ""),
+                "recommended_action": action,
+                "business_impact": self._business_impact_for(sev, category),
+            }))
+        ranked.sort(key=lambda t: t[0], reverse=True)
+        return [item for _, item in ranked[:limit]]
+
+    @staticmethod
+    def _business_impact_for(severity: str, category: str) -> str:
+        if severity == "critical":
+            return "Immediate risk of compromise or data exposure if exploited."
+        if severity == "high":
+            if category in ("identity", "authentication", "auth"):
+                return "Attacker could brute-force or phish into account control."
+            return "Likely exploitable; could lead to data exposure or service abuse."
+        if severity == "medium":
+            return "Notable hardening gap; raises overall attack feasibility."
+        return "Minor hygiene gap; addressing it improves baseline posture."
+
+    def compute_top_actions(self, scan_id: int, limit: int = 3) -> list[dict[str, Any]]:
+        """Public helper: top remediation actions for a given scan."""
+        scan = self.get_scan_detail(scan_id)
+        if not scan:
+            return []
+        asset = scan.get("asset") or {}
+        return self._compute_top_actions_from_findings(
+            scan.get("findings", []),
+            asset_name=str(asset.get("name") or ""),
+            limit=limit,
+        )
+
+    def list_remediation_tasks(
+        self,
+        *,
+        status: str | None = None,
+        quick_filter: str | None = None,
+        asset_id: int | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Step 8 — global Tasks view backing query.
+
+        Returns findings that still require attention across all assets. By
+        default this is everything not in a terminal state (open / in_progress
+        / regressed). `status` overrides that. Quick filters narrow further:
+          - critical: severity in (critical, high)
+          - identity: category in (identity, authentication, auth)
+          - new:      created in the last 7 days
+          - regressed: only `regressed` rows
+        """
+        sql = [
+            "SELECT f.*, a.name AS asset_name, a.base_url AS asset_base_url",
+            "FROM findings AS f",
+            "JOIN assets AS a ON a.id = f.asset_id",
+            "WHERE 1 = 1",
+        ]
+        params: list[Any] = []
+        if status:
+            sql.append("AND f.remediation_status = ?")
+            params.append(status)
+        else:
+            sql.append("AND f.remediation_status IN ('open', 'in_progress', 'regressed')")
+        if asset_id is not None:
+            sql.append("AND f.asset_id = ?")
+            params.append(asset_id)
+        qf = (quick_filter or "").lower().strip()
+        if qf == "critical":
+            sql.append("AND f.severity IN ('critical', 'high')")
+        elif qf == "identity":
+            sql.append("AND lower(f.category) IN ('identity', 'authentication', 'auth')")
+        elif qf == "new":
+            sql.append("AND f.created_at != '' AND julianday('now') - julianday(REPLACE(f.created_at, 'Z', '')) <= 7")
+        elif qf == "regressed":
+            sql.append("AND f.remediation_status = 'regressed'")
+        sql.append(
+            "ORDER BY CASE f.severity"
+            " WHEN 'critical' THEN 0 WHEN 'high' THEN 1"
+            " WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,"
+            " f.created_at DESC"
+        )
+        sql.append("LIMIT ?")
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute("\n".join(sql), params).fetchall()
+            return [self._normalize_finding_row(r) for r in rows]
+
+    def compute_identity_exposure_level(self) -> str:
+        """Returns 'high' / 'medium' / 'low' based on currently-open identity
+        surface findings across all assets. Used by the dashboard tile.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT severity, COUNT(*) AS cnt FROM findings
+                WHERE lower(category) IN ('identity', 'authentication', 'auth')
+                  AND remediation_status IN ('open', 'in_progress', 'regressed')
+                GROUP BY severity
+                """
+            ).fetchall()
+            counts = {(r["severity"] or "info").lower(): r["cnt"] for r in row}
+        if counts.get("critical", 0) > 0 or counts.get("high", 0) > 0:
+            return "high"
+        if counts.get("medium", 0) > 0 or counts.get("low", 0) > 0:
+            return "medium"
+        return "low"
+
+    def compute_remediation_trend(self) -> str:
+        """Returns 'improving' / 'worsening' / 'flat' from the last two
+        completed scans across the workspace, using `_quick_score`.
+        """
+        with self._connect() as conn:
+            scan_rows = conn.execute(
+                "SELECT id FROM scans WHERE status IN ('completed','partial_complete') ORDER BY id DESC LIMIT 2"
+            ).fetchall()
+            if len(scan_rows) < 2:
+                return "flat"
+            scores = []
+            for r in scan_rows:
+                f_rows = conn.execute(
+                    "SELECT rule_id, severity FROM findings WHERE scan_id = ?", (r["id"],),
+                ).fetchall()
+                scores.append(self._quick_score([dict(fr) for fr in f_rows]))
+        latest, previous = scores[0], scores[1]
+        # Lower score = better posture in this scoring (it's a deduction).
+        if latest < previous:
+            return "improving"
+        if latest > previous:
+            return "worsening"
+        return "flat"
 
     def _build_remediation(self, scan: dict[str, Any]) -> dict[str, Any]:
         items_by_key: dict[tuple[str, str], dict[str, Any]] = {}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import html
 import io
 import re
 import textwrap
@@ -1013,6 +1014,50 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
             sc_tbl.setStyle(TableStyle(sc_styles))
             story.append(sc_tbl)
             story.append(Spacer(1, 12))
+
+    # Step 8 — Recommended Actions section. Goes after Executive Summary /
+    # Remediation Overview and before Detailed Findings so a client-facing
+    # reader sees the prioritised "what to do next" before drowning in the
+    # full finding list.
+    top_actions = report.get("top_actions") or []
+    if top_actions:
+        story.append(PageBreak())
+        story.append(Paragraph("Recommended Actions", sty["h1"]))
+        story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#cccccc"), spaceAfter=8))
+        story.append(Paragraph(
+            "These are the highest-impact items to address next, ranked by severity, "
+            "identity-surface exposure, and how long they have been open.",
+            sty["body"],
+        ))
+        story.append(Spacer(1, 8))
+        ra_data = [["#", "Severity", "Action", "Why it matters"]]
+        for idx, action in enumerate(top_actions[:5], start=1):
+            ra_data.append([
+                str(idx),
+                str(action.get("severity", "")).upper(),
+                Paragraph(
+                    f"<b>{html.escape(str(action.get('title', '')))}</b><br/>"
+                    f"{html.escape(str(action.get('recommended_action', '')))}",
+                    sty["body"],
+                ),
+                Paragraph(
+                    html.escape(str(action.get("business_impact", ""))),
+                    sty["body"],
+                ),
+            ])
+        ra_tbl = Table(ra_data, colWidths=[20, 50, 280, 150], repeatRows=1)
+        ra_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1f2937")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#cccccc")),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(ra_tbl)
+        story.append(Spacer(1, 12))
 
     if findings:
         story.append(PageBreak())

@@ -25,6 +25,17 @@ Key settings in `config.json`:
 - `allowlist_hosts`: domains permitted for scanning
 - `scanner_tools`: paths to Nuclei and testssl.sh binaries
 
+## Identity Risk Layer (Step 6)
+
+- New passive detector `sitewatch/scanners/identity.py` exposes `analyse_identity_surface(...)`. Pure, deterministic, no network I/O. Classifies discovered URLs into `login` / `admin` / `control` / `dashboard` / `password_reset` / `sso_callback` buckets via path patterns + form/body signals from already-fetched pages.
+- Posture signals (`password_field`, `mfa_marker`, `sso_marker`, `password_reset_marker`) return the literal sentinel string `"not_externally_confirmed"` whenever evidence is missing — never `False`/`None`/`unknown`.
+- Surface dedup uses canonical key `scheme://host[:port]/path` (drops query + fragment), so `/login?next=a` and `/login?next=b` count as one surface.
+- `PassiveScanner` calls the detector in Phase 4.5 after crawl + JS rendering. Forms/body maps are keyed by both `current_url` (pre-redirect) and `response_url` (post-redirect) so identity lookup keeps evidence on redirects. Detector failure is isolated — never crashes a scan.
+- Findings emitted: `identity.public_admin_surface` (high), `identity.exposed_staging_or_control_panel` (high), `identity.multiple_auth_surfaces` (medium), `identity.auth_surface_discovered_via_js` (low), `identity.public_login_surface` (info). All carry `category="identity"`.
+- Persisted as `scan_artifacts` row `artifact_type="identity-summary"` (counts + observed signals). Surfaced in `/api/scans/{id}` via existing `report.tool_outputs`.
+- Risk score: `_SCORE_CATEGORY_META` rebalanced — tls 0.22, headers 0.18, auth 0.13, application 0.22, identity 0.12, scanHealth 0.13 (sum 1.00). `computeSecurityScore` handles `identity.*` rules with the same severity-cap pattern as nuclei/zap.
+- UI: `renderIdentityRiskSection` plugged into `renderScanDetail` after attack surface. Stats row, signal chips that render the sentinel as the literal phrase "Not externally confirmed", top 3 findings, collapsible all-surfaces list, empty state. Honours `_reportCleanMode` (no internal scanner names leaked).
+
 ## Frontend state handling (Step 5 — defensive UI)
 
 - `api()` reads body via `.text()` then `JSON.parse`, so non-JSON error pages (e.g. 502 from a proxy) no longer crash the helper. Errors carry `.status`.

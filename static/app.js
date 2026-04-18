@@ -4809,7 +4809,7 @@ const _SCORE_RULES = {
 };
 
 const _SCORE_CATEGORY_META = {
-  tls:         { label: "TLS Security",         icon: "🔒", weight: 0.25,
+  tls:         { label: "TLS Security",         icon: "🔒", weight: 0.22,
     positiveChecks: [
       { rule: "transport.insecure_http",    absent: "HTTPS enforced — traffic is encrypted" },
       { rule: "transport.no_https_redirect",absent: "HTTP-to-HTTPS redirect is active" },
@@ -4817,7 +4817,7 @@ const _SCORE_CATEGORY_META = {
       { rule: "tls.certificate_expiring_soon", absent: "Certificate is current — not expiring soon" },
     ]
   },
-  headers:     { label: "HTTP Headers",         icon: "🛡", weight: 0.20,
+  headers:     { label: "HTTP Headers",         icon: "🛡", weight: 0.18,
     positiveChecks: [
       { rule: "header.missing_hsts",             absent: "Strict-Transport-Security (HSTS) present" },
       { rule: "header.missing_csp",              absent: "Content-Security-Policy present" },
@@ -4827,7 +4827,7 @@ const _SCORE_CATEGORY_META = {
       { rule: "info.powered_by_banner",          absent: "Technology stack not disclosed" },
     ]
   },
-  auth:        { label: "Authentication Surface",icon: "🔑", weight: 0.15,
+  auth:        { label: "Authentication Surface",icon: "🔑", weight: 0.13,
     positiveChecks: [
       { rule: "cookie.missing_secure",   absent: "Session cookies carry the Secure flag" },
       { rule: "cookie.missing_httponly", absent: "Session cookies carry the HttpOnly flag" },
@@ -4835,7 +4835,7 @@ const _SCORE_CATEGORY_META = {
       { rule: "form.password_over_http", absent: "Password forms submit over HTTPS" },
     ]
   },
-  application: { label: "Application Findings", icon: "⚙", weight: 0.25,
+  application: { label: "Application Findings", icon: "⚙", weight: 0.22,
     positiveChecks: [
       { rule: "content.directory_listing",     absent: "Directory listing is disabled" },
       { rule: "content.mixed_content_active",  absent: "No active mixed content detected" },
@@ -4843,7 +4843,13 @@ const _SCORE_CATEGORY_META = {
       { rule: "form.password_get_method",      absent: "No passwords exposed in GET parameters" },
     ]
   },
-  scanHealth:  { label: "Scan Health",           icon: "📋", weight: 0.15,
+  identity:    { label: "Identity Risk",         icon: "👤", weight: 0.12,
+    positiveChecks: [
+      { rules: ["identity.public_admin_surface","identity.exposed_staging_or_control_panel"], absent: "No publicly exposed admin or control surfaces" },
+      { rule: "identity.multiple_auth_surfaces", absent: "Single authentication entry point" },
+    ]
+  },
+  scanHealth:  { label: "Scan Health",           icon: "📋", weight: 0.13,
     positiveChecks: []
   },
 };
@@ -4873,8 +4879,12 @@ function computeSecurityScore(findings, summary, scan) {
 
   // ── Collect per-finding deductions ──────────────────────────────────────────
   const allDeductions = [];
-  const catDeductTotals = { tls: 0, headers: 0, auth: 0, application: 0 };
-  const catExternalCaps = { tls: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, application: { critical: 0, high: 0, medium: 0, low: 0, info: 0 } };
+  const catDeductTotals = { tls: 0, headers: 0, auth: 0, application: 0, identity: 0 };
+  const catExternalCaps = {
+    tls: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+    application: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+    identity: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+  };
 
   for (const f of confirmedFindings) {
     const ruleId = f.rule_id || "";
@@ -4903,6 +4913,16 @@ function computeSecurityScore(findings, summary, scan) {
         catExternalCaps.application[sev] = (catExternalCaps.application[sev] || 0) + actual;
         catDeductTotals.application = (catDeductTotals.application || 0) + actual;
         allDeductions.push({ cat: "application", impact: f.title || ruleId, deduct: actual, severity: sev, ruleId });
+      }
+
+    } else if (ruleId.startsWith("identity.") || f.category === "identity") {
+      const deduct = _SCORE_SEVERITY_FALLBACK[sev] || 5;
+      const cap = _SCORE_SEVERITY_CAP[sev] || 15;
+      if ((catExternalCaps.identity[sev] || 0) < cap) {
+        const actual = Math.min(deduct, cap - (catExternalCaps.identity[sev] || 0));
+        catExternalCaps.identity[sev] = (catExternalCaps.identity[sev] || 0) + actual;
+        catDeductTotals.identity = (catDeductTotals.identity || 0) + actual;
+        allDeductions.push({ cat: "identity", impact: f.title || ruleId, deduct: actual, severity: sev, ruleId });
       }
     }
   }
@@ -4975,6 +4995,7 @@ function computeSecurityScore(findings, summary, scan) {
     headers:     { score: catScore("headers"),     label: _catScoreLabel(catScore("headers")),     color: _catScoreColor(catScore("headers")),     positives: buildPositives("headers"),     negatives: allDeductions.filter((d) => d.cat === "headers")     },
     auth:        { score: catScore("auth"),        label: _catScoreLabel(catScore("auth")),        color: _catScoreColor(catScore("auth")),        positives: buildPositives("auth"),        negatives: allDeductions.filter((d) => d.cat === "auth")        },
     application: { score: catScore("application"), label: _catScoreLabel(catScore("application")), color: _catScoreColor(catScore("application")), positives: buildPositives("application"), negatives: allDeductions.filter((d) => d.cat === "application") },
+    identity:    { score: catScore("identity"),    label: _catScoreLabel(catScore("identity")),    color: _catScoreColor(catScore("identity")),    positives: buildPositives("identity"),    negatives: allDeductions.filter((d) => d.cat === "identity")    },
     scanHealth:  { score: shScore,                 label: _catScoreLabel(shScore),                 color: _catScoreColor(shScore),                 positives: shPositives,                   negatives: shDeductions.map((d) => ({ ...d, cat: "scanHealth" })) },
   };
 
@@ -4984,6 +5005,7 @@ function computeSecurityScore(findings, summary, scan) {
     categories.headers.score     * _SCORE_CATEGORY_META.headers.weight +
     categories.auth.score        * _SCORE_CATEGORY_META.auth.weight +
     categories.application.score * _SCORE_CATEGORY_META.application.weight +
+    categories.identity.score    * _SCORE_CATEGORY_META.identity.weight +
     categories.scanHealth.score  * _SCORE_CATEGORY_META.scanHealth.weight;
 
   const overallScore = Math.max(0, Math.min(100, Math.round(overallRaw)));
@@ -5023,7 +5045,7 @@ function renderSecurityScoreBlock(secScore, scan) {
 
   const { overall, categories, hurtingScore, isEmpty } = secScore;
 
-  const CAT_ORDER = ["tls", "headers", "auth", "application", "scanHealth"];
+  const CAT_ORDER = ["tls", "headers", "auth", "application", "identity", "scanHealth"];
   const CAT_META = _SCORE_CATEGORY_META;
 
   const overallColorClass = `sss-overall-${overall.color}`;
@@ -5459,6 +5481,181 @@ function _attackSurfaceStatChip(value, label, variant) {
 
 function _attackSurfaceServiceIcon(category) {
   return { "CDN / WAF": "&#9636;", "Hosting": "&#9737;", "Web Server": "&#9670;", "Framework": "&#9670;", "Technology": "&#9670;" }[category] || "&#9670;";
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Identity Risk section — surfaces externally reachable login/admin/control
+// paths and the auth posture observed for each. Honours "not externally
+// confirmed" sentinel — never invents certainty.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const _IDENTITY_NOT_CONFIRMED = "not_externally_confirmed";
+
+const _IDENTITY_SIGNAL_LABEL = {
+  password_field: "Password input",
+  mfa_marker: "MFA prompt visible",
+  sso_marker: "SSO provider visible",
+  password_reset_marker: "Password-reset surface",
+};
+
+function _identitySignalChip(key, value) {
+  const label = _IDENTITY_SIGNAL_LABEL[key] || key;
+  let chipClass = "id-chip-unknown";
+  let valueText = "Not externally confirmed";
+  if (value === true) { chipClass = "id-chip-true"; valueText = "Observed"; }
+  else if (value === false) { chipClass = "id-chip-false"; valueText = "Not observed"; }
+  return `<span class="id-chip ${chipClass}" title="${escapeHtml(label)}: ${escapeHtml(valueText)}">
+    <span class="id-chip-label">${escapeHtml(label)}</span>
+    <span class="id-chip-value">${escapeHtml(valueText)}</span>
+  </span>`;
+}
+
+function _identityBucketIcon(bucket) {
+  switch (bucket) {
+    case "admin": return "🛠";
+    case "control": return "⚙";
+    case "login": return "🔑";
+    case "dashboard": return "📊";
+    case "password_reset": return "🔄";
+    case "sso_callback": return "🔗";
+    default: return "•";
+  }
+}
+
+function _identitySeverityBadge(sev) {
+  const s = String(sev || "info").toLowerCase();
+  return `<span class="badge badge-${s}">${escapeHtml(s)}</span>`;
+}
+
+function renderIdentityRiskSection(scan) {
+  if (!scan || scan.status !== "completed") return "";
+
+  const artifacts = (scan && scan.report && Array.isArray(scan.report.tool_outputs))
+    ? scan.report.tool_outputs : [];
+  const idArtifact = artifacts.find((a) => a && a.artifact_type === "identity-summary");
+  if (!idArtifact) return "";
+
+  let summary = (idArtifact.metadata && typeof idArtifact.metadata === "object")
+    ? idArtifact.metadata : null;
+  if (!summary && idArtifact.body) {
+    try { summary = JSON.parse(idArtifact.body); } catch { summary = null; }
+  }
+  if (!summary || typeof summary !== "object") return "";
+
+  const findings = (scan.report && Array.isArray(scan.report.findings))
+    ? scan.report.findings.filter((f) => f && (
+        f.category === "identity" || String(f.rule_id || "").startsWith("identity.")
+      ))
+    : [];
+
+  const loginCount   = Number(summary.login_surface_count) || 0;
+  const adminCount   = Number(summary.admin_surface_count) || 0;
+  const controlCount = Number(summary.control_surface_count) || 0;
+  const resetCount   = Number(summary.password_reset_surface_count) || 0;
+  const ssoCount     = Number(summary.sso_callback_count) || 0;
+  const jsAuthCount  = Number(summary.js_discovered_auth_count) || 0;
+
+  const totalSurfaces = loginCount + adminCount + controlCount + resetCount + ssoCount;
+  if (totalSurfaces === 0 && findings.length === 0) {
+    return `
+      <article class="artifact id-section">
+        <div class="finding-head">
+          <div>
+            <h3>Identity Risk</h3>
+            <p class="muted">Externally reachable authentication and admin surfaces</p>
+          </div>
+          <span class="badge badge-info">No surfaces</span>
+        </div>
+        <p class="id-empty">No login or admin surface discovered externally.</p>
+      </article>
+    `;
+  }
+
+  const observed = (summary.observed_signals && typeof summary.observed_signals === "object")
+    ? summary.observed_signals : {};
+  const signalChips = Object.keys(_IDENTITY_SIGNAL_LABEL)
+    .map((k) => _identitySignalChip(k, observed[k]))
+    .join("");
+
+  const statRow = `
+    <div class="id-stats-row">
+      <div class="id-stat"><span class="id-stat-num">${loginCount}</span><span class="id-stat-label">Login surfaces</span></div>
+      <div class="id-stat${adminCount > 0 ? " id-stat-warn" : ""}"><span class="id-stat-num">${adminCount}</span><span class="id-stat-label">Admin surfaces</span></div>
+      <div class="id-stat${controlCount > 0 ? " id-stat-warn" : ""}"><span class="id-stat-num">${controlCount}</span><span class="id-stat-label">Control panels</span></div>
+      <div class="id-stat"><span class="id-stat-num">${resetCount}</span><span class="id-stat-label">Password-reset</span></div>
+      <div class="id-stat"><span class="id-stat-num">${ssoCount}</span><span class="id-stat-label">SSO callbacks</span></div>
+      ${jsAuthCount > 0 ? `<div class="id-stat id-stat-warn"><span class="id-stat-num">${jsAuthCount}</span><span class="id-stat-label">JS-only auth</span></div>` : ""}
+    </div>
+  `;
+
+  const sortedFindings = [...findings].sort((a, b) => {
+    const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+    return (order[a.severity] || 5) - (order[b.severity] || 5);
+  });
+  const topFindings = sortedFindings.slice(0, 3);
+  const findingRows = topFindings.map((f) => `
+    <div class="id-finding-row">
+      ${_identitySeverityBadge(f.severity)}
+      <div class="id-finding-body">
+        <div class="id-finding-title">${escapeHtml(f.title || f.rule_id || "Identity finding")}</div>
+        ${f.url ? `<div class="id-finding-url" title="${escapeHtml(f.url)}">${escapeHtml(f.url)}</div>` : ""}
+      </div>
+    </div>
+  `).join("");
+
+  const surfaces = Array.isArray(summary.surfaces) ? summary.surfaces : [];
+  const surfaceRows = surfaces.slice(0, 25).map((s) => {
+    const url = String(s.url || "");
+    const bucket = String(s.bucket || "");
+    const source = String(s.discovery_source || "");
+    return `
+      <div class="id-surface-row">
+        <span class="id-surface-icon">${_identityBucketIcon(bucket)}</span>
+        <span class="id-surface-bucket">${escapeHtml(bucket)}</span>
+        <span class="id-surface-url" title="${escapeHtml(url)}">${escapeHtml(url)}</span>
+        <span class="id-surface-source id-source-${source === "js_rendered" ? "js" : "static"}">${escapeHtml(source === "js_rendered" ? "JS rendered" : "Static")}</span>
+      </div>
+    `;
+  }).join("");
+
+  return `
+    <article class="artifact id-section">
+      <div class="finding-head">
+        <div>
+          <h3>Identity Risk</h3>
+          <p class="muted">Externally reachable authentication and admin surfaces</p>
+        </div>
+        <span class="badge ${(adminCount + controlCount) > 0 ? "badge-high" : (loginCount > 0 ? "badge-info" : "badge-info")}">
+          ${totalSurfaces} surface${totalSurfaces === 1 ? "" : "s"}
+        </span>
+      </div>
+
+      ${statRow}
+
+      <div class="id-signals-row">
+        <span class="id-signals-label">Observed auth signals</span>
+        <div class="id-signals-chips">${signalChips}</div>
+      </div>
+
+      ${topFindings.length > 0 ? `
+        <div class="id-findings-block">
+          <div class="id-block-title">Top identity findings</div>
+          ${findingRows}
+          ${findings.length > topFindings.length ? `<p class="id-truncate-note">${findings.length - topFindings.length} more identity finding${(findings.length - topFindings.length) === 1 ? "" : "s"} in the findings list below.</p>` : ""}
+        </div>
+      ` : ""}
+
+      ${surfaces.length > 0 ? `
+        <details class="id-details">
+          <summary class="id-details-summary">All discovered identity surfaces <span class="id-detail-count">${surfaces.length}</span></summary>
+          <div class="id-details-body">
+            ${surfaceRows}
+            ${surfaces.length > 25 ? `<p class="id-truncate-note">Showing first 25 of ${surfaces.length}</p>` : ""}
+          </div>
+        </details>
+      ` : ""}
+    </article>
+  `;
 }
 
 function renderAttackSurfaceSection(scan) {
@@ -6019,6 +6216,8 @@ function renderScanDetail() {
     ${internal(renderCoverageBlock(coverageArtifact))}
 
     ${renderAttackSurfaceSection(scan)}
+
+    ${renderIdentityRiskSection(scan)}
 
     ${internal(`
       <article class="artifact">

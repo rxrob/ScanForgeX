@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 from sitewatch.config import AppConfig
 from sitewatch.scanners.base import Scanner
 from sitewatch.scanners import js_renderer
+from sitewatch.scanners.identity import analyse_identity_surface
 from sitewatch.scanners.models import (
     PageRecord,
     ScanArtifact,
@@ -197,10 +198,14 @@ class PassiveScanner(Scanner):
         scan_log: list[dict[str, Any]] = []
         all_headers: dict[str, dict[str, str]] = {}
         all_endpoints: list[str] = []
+        # Per-URL data captured for the identity-risk detector.
+        static_forms_by_url: dict[str, list[dict[str, Any]]] = {}
+        static_body_by_url: dict[str, str] = {}
 
         to_visit: deque[str] = deque([normalized_base])
         visited: set[str] = set()
         discovered: set[str] = {normalized_base}
+        js_discovered_urls: set[str] = set()
 
         # ── Phase 1: Transport checks ──────────────────────────────────────
         if base_parts.scheme != "https":
@@ -268,6 +273,20 @@ class PassiveScanner(Scanner):
             t1 = time.monotonic()
             self._analyze_headers(response, finding_groups, scan_log)
             self._analyze_html(response, finding_groups, scan_log)
+            response_url = str(response["url"])
+            forms = response.get("forms")
+            if forms:
+                form_list = list(forms)
+                static_forms_by_url[response_url] = form_list
+                # Also key by the originally requested URL so identity-risk
+                # lookup finds evidence even when the page redirected.
+                if current_url != response_url:
+                    static_forms_by_url[current_url] = form_list
+            body = response.get("body")
+            if body:
+                static_body_by_url[response_url] = body
+                if current_url != response_url:
+                    static_body_by_url[current_url] = body
             self._log_check(
                 scan_log, f"analyze:{current_url}", "ok",
                 int((time.monotonic() - t1) * 1000),
@@ -332,6 +351,7 @@ class PassiveScanner(Scanner):
                             ):
                                 to_visit.append(candidate)
                                 discovered.add(candidate)
+                                js_discovered_urls.add(candidate)
                                 js_endpoints_added += 1
 
                         js_api_routes.extend(
@@ -399,6 +419,18 @@ class PassiveScanner(Scanner):
             t1 = time.monotonic()
             self._analyze_headers(response, finding_groups, scan_log)
             self._analyze_html(response, finding_groups, scan_log)
+            response_url = str(response["url"])
+            forms = response.get("forms")
+            if forms:
+                form_list = list(forms)
+                static_forms_by_url[response_url] = form_list
+                if current_url != response_url:
+                    static_forms_by_url[current_url] = form_list
+            body = response.get("body")
+            if body:
+                static_body_by_url[response_url] = body
+                if current_url != response_url:
+                    static_body_by_url[current_url] = body
             self._log_check(
                 scan_log, f"analyze:{current_url}", "ok",
                 int((time.monotonic() - t1) * 1000),
@@ -417,6 +449,36 @@ class PassiveScanner(Scanner):
         # ── Phase 4: Finalize findings with evidence capture ───────────────
         evidence_map = self._build_evidence_map(all_headers, js_network_evidence)
         findings = self._finalize_findings(finding_groups, evidence_map=evidence_map)
+
+        # ── Phase 4.5: Identity-risk analysis ──────────────────────────────
+        js_forms_by_url: dict[str, list[dict[str, Any]]] = {}
+        js_body_by_url: dict[str, str] = {}
+        if js_render_result and js_render_result.pages:
+            for js_page in js_render_result.pages:
+                page_url = self._normalize_url(js_page.final_url or js_page.url)
+                if js_page.forms:
+                    js_forms_by_url[page_url] = list(js_page.forms)
+                if js_page.rendered_html_snippet:
+                    js_body_by_url[page_url] = js_page.rendered_html_snippet
+        try:
+            identity_analysis = analyse_identity_surface(
+                base_url=normalized_base,
+                endpoints=all_endpoints,
+                static_forms_by_url=static_forms_by_url,
+                static_body_by_url=static_body_by_url,
+                js_forms_by_url=js_forms_by_url,
+                js_body_by_url=js_body_by_url,
+                js_discovered_urls=js_discovered_urls,
+            )
+            findings.extend(identity_analysis.findings)
+            self._log_check(
+                scan_log, "identity.analysis", "ok", 0,
+                f"{len(identity_analysis.surfaces)} surfaces, "
+                f"{len(identity_analysis.findings)} findings",
+            )
+        except Exception as exc:  # noqa: BLE001 — never let identity analysis kill a scan
+            identity_analysis = None
+            self._log_check(scan_log, "identity.analysis", "error", 0, str(exc)[:200])
 
         # ── Phase 5: Build artifacts ───────────────────────────────────────
         skipped_count = len(discovered) - len(visited)
@@ -459,6 +521,19 @@ class PassiveScanner(Scanner):
             raw_data_artifact,
             endpoint_inventory_artifact,
         ]
+
+        if identity_analysis is not None:
+            identity_summary_payload = identity_analysis.summary
+            artifacts.append(
+                ScanArtifact(
+                    scanner=self.scanner_id,
+                    artifact_type="identity-summary",
+                    label="identity-summary",
+                    content_type="application/json",
+                    body=json.dumps(identity_summary_payload, indent=2, sort_keys=True),
+                    metadata=identity_summary_payload,
+                )
+            )
 
         return normalize_scan_result(
             ScanResult(

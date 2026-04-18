@@ -1,0 +1,232 @@
+You are working on a cybersecurity SaaS platform (SiteWatch / ScanForge). Your task is to finalize onboarding, permissions, and UX flow so a brand-new paying customer can go from signup → first scan → report → share with ZERO confusion.
+
+Follow these steps EXACTLY in order.
+
+---
+
+### STEP 1 — FIX ROLE / PERMISSIONS (CRITICAL)
+
+Problem: New users are being created as VIEWER and cannot add assets.
+
+Fix:
+- On user creation:
+  - Create a workspace automatically
+  - Assign the user role = "admin"
+
+Implementation:
+- Ensure every new user becomes admin of their own workspace
+- Add fallback: if a workspace has no admins, auto-promote first user
+
+---
+
+### STEP 2 — ADD HARD RESET FOR TESTING
+
+Create endpoint:
+POST /api/dev/reset-onboarding
+
+This should:
+- Delete all assets for user
+- Delete scans
+- Reset onboarding_complete = false
+- Keep user role as admin
+
+Purpose: allow clean onboarding testing every time
+
+---
+
+### STEP 3 — FIX ASSET INPUT NORMALIZATION
+
+Before saving asset:
+- Strip "https://"
+- Strip "http://"
+- Lowercase everything
+- Remove trailing slash
+
+Example:
+https://PeptivaFit.com/ → peptivafit.com
+
+Add validation:
+- Disable submit button if invalid
+- Show inline error (not toast)
+
+---
+
+### STEP 4 — IMPROVE DOMAIN VERIFICATION UX
+
+When DNS verification fails:
+DO NOT show raw error
+
+Instead show:
+- Exact TXT record to add
+- Where to add it (DNS provider hint)
+- Message:
+  "Add this record to your domain DNS, wait 1–5 minutes, then click verify again"
+
+Make verification retry button obvious
+
+---
+
+### STEP 5 — ENFORCE SINGLE ACTION PER STEP
+
+Each onboarding step must have ONE primary CTA only.
+
+Steps:
+1. Add site → button: "Add Site"
+2. Verify ownership → button: "Verify Ownership"
+3. Run scan → button: "Run Scan"
+4. View results → button: "View Results"
+5. Share report → button: "Share Report"
+
+Remove or hide secondary buttons during onboarding
+
+---
+
+### STEP 6 — BUILD GLOBAL "NEXT STEP" ENGINE
+
+Backend logic:
+
+if no asset:
+  step = "add_site"
+elif asset not verified:
+  step = "verify"
+elif no scan:
+  step = "run_scan"
+elif scan incomplete:
+  step = "run_scan"
+elif no report viewed:
+  step = "view_results"
+elif no share:
+  step = "share"
+else:
+  step = "complete"
+
+Frontend:
+- Always show:
+  "Next Step: [Primary Button]"
+
+---
+
+### STEP 7 — FIX SCAN STATUS VISIBILITY
+
+Every scan must show:
+- status: success / failed / skipped
+- reason (human readable)
+- next action
+
+Examples:
+- "Scan skipped — missing dependency (openssl)"
+- "Scan timed out — try again"
+
+Ensure backend error codes map to friendly UI labels
+
+---
+
+### STEP 8 — ADD DEMO / SAMPLE MODE
+
+Add button:
+"Try with sample data (no setup needed)"
+
+This should:
+- Create demo asset
+- Skip verification
+- Populate findings
+- Show full report instantly
+
+Purpose: instant value for new users
+
+---
+
+### STEP 9 — SIMPLIFY DASHBOARD (FIRST RUN)
+
+When onboarding is incomplete:
+ONLY show:
+- Hero card
+- Progress steps
+- Next step button
+
+HIDE:
+- integrations
+- alerts
+- schedules
+- advanced tabs
+
+Unlock progressively after:
+- asset verified
+- scan completed
+
+---
+
+### STEP 10 — ADD SECURITY VERDICT (TOP LEVEL)
+
+At top of dashboard show:
+
+ONE of:
+- 🔴 At Risk
+- 🟡 Needs Attention
+- 🟢 Secure
+
+Include:
+- 1 sentence summary
+- 1 action button
+
+---
+
+### STEP 11 — CLEAN TERMINOLOGY
+
+Replace:
+- "Findings" → "Issues"
+- "Identity Exposure" → "Login & Admin Exposure"
+- Hide internal terms like "scan_group"
+
+---
+
+### STEP 12 — ADD LOADING + STATE FEEDBACK
+
+For every action:
+- Show loading spinner
+- Prevent double clicks
+- Show completion confirmation
+
+No blank states allowed
+
+---
+
+### STEP 13 — ADD LAST SCAN TIMESTAMP
+
+Display:
+"Last scan: X minutes ago"
+
+---
+
+### STEP 14 — FIX MOBILE UX
+
+Ensure:
+- Buttons have spacing
+- Toasts don’t block inputs
+- Forms are scrollable
+- CTA always visible
+
+---
+
+### FINAL VALIDATION CHECKLIST
+
+Before marking complete, confirm:
+
+- New user is admin automatically
+- Reset endpoint works
+- Asset creation works cleanly
+- Verification shows clear instructions
+- Next step always visible
+- Scan results are readable
+- Errors are human-friendly
+- Dashboard is simplified
+- Verdict is visible
+- Demo mode works instantly
+
+---
+
+Do NOT add new features.
+Do NOT change core backend logic unless required.
+Focus ONLY on onboarding, UX clarity, and reliability.
+
+Return a summary of what was fixed and any remaining gaps.

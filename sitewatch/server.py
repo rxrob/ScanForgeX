@@ -484,6 +484,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/scans":
             self._queue_scan()
             return
+        if parsed.path.startswith("/api/scans/") and parsed.path.endswith("/cancel"):
+            self._cancel_scan_route(parsed.path)
+            return
         if parsed.path.startswith("/api/scans/") and parsed.path.endswith("/retry"):
             self._retry_scan(parsed.path)
             return
@@ -1420,6 +1423,42 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 entry["templates"] = manager.nuclei_template_diagnostics() if hasattr(manager, "nuclei_template_diagnostics") else None
             out.append(entry)
         return {"scanners": out, "generated_at": utc_now()}
+
+    def _cancel_scan_route(self, path: str) -> None:
+        # Permission: anyone who can create scans can cancel one (their own
+        # team's). Admins always can. We deliberately don't gate behind
+        # job.manage so an analyst can stop a scan they kicked off.
+        user = self._require_permission("scan.create")
+        if not user:
+            return
+        try:
+            scan_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_scan_id", "Invalid scan id",
+                             category="validation", phase="request")
+            return
+        db = self.server.state.database
+        scan = db.get_scan(scan_id)
+        if not scan:
+            self._json_error("scan_not_found", "Scan not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        result = self.server.state.scan_manager.request_cancel(scan_id)
+        self._audit("scan.cancel", "scan", str(scan_id), metadata={
+            "in_process": result.get("in_process"),
+            "killed_processes": result.get("killed"),
+            "prior_status": scan.get("status"),
+            "outcome_status": result.get("status"),
+        })
+        if not result.get("cancelled"):
+            self._json_response({
+                "ok": False,
+                "reason": result.get("reason", "not_cancellable"),
+                "status": result.get("status"),
+            }, HTTPStatus.CONFLICT)
+            return
+        self._json_response({"ok": True, **result})
 
     def _retry_scan(self, path: str) -> None:
         if not self._require_permission("scan.create"):

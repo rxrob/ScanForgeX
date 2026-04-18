@@ -20,6 +20,7 @@ from sitewatch.scanners.models import (
     finding_fingerprint,
     normalize_scan_result,
 )
+from sitewatch.scanners.models import ScannerCancelledError
 from sitewatch.scanners.subprocess_runner import SafeSubprocessRunner, SubprocessExecutionError
 from sitewatch.scanners.tooling import resolve_configured_tool
 
@@ -220,6 +221,10 @@ class NucleiScanner(Scanner):
                             )
                     completed_batches += 1
                 except SubprocessExecutionError as exc:
+                    if exc.cancelled:
+                        # Operator cancelled — abort the whole scan immediately,
+                        # don't keep firing more batches.
+                        raise ScannerCancelledError("nuclei scan cancelled by operator") from exc
                     if batch_output_path.exists():
                         # Salvage any findings emitted before the timeout.
                         combined_jsonl.append(batch_output_path.read_text(encoding="utf-8"))

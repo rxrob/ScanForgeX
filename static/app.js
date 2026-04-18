@@ -2051,6 +2051,11 @@ function renderSingleScanCard(scan) {
             <button type="button" class="btn-sm primary" data-retry-scan-id="${scan.id}" data-retry-scanner="${escapeHtml(scan.scanner)}">Retry ${escapeHtml(scan.scanner)}</button>
           </div>
         ` : ""}
+        ${scan.status === "running" || scan.status === "queued" || scan.status === "requested" ? `
+          <div class="failed-scan-actions">
+            <button type="button" class="btn-sm btn-danger" data-cancel-scan-id="${scan.id}" title="Stop this scan and any subprocesses it is running">Cancel scan</button>
+          </div>
+        ` : ""}
       </article>
     `;
 }
@@ -3233,6 +3238,32 @@ function bindScanDetailClicks(root) {
         alert(`Retry failed: ${err.message || err}`);
         btn.disabled = false;
         btn.textContent = `Retry ${scannerName}`;
+      }
+    });
+  });
+  root.querySelectorAll("[data-cancel-scan-id]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const scanId = Number(btn.dataset.cancelScanId);
+      if (!confirm(`Cancel scan #${scanId}? Any subprocesses it is running will be killed.`)) return;
+      btn.disabled = true;
+      const original = btn.textContent;
+      btn.textContent = "Cancelling…";
+      try {
+        const resp = await fetch(`/api/scans/${scanId}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const data = await resp.json();
+        if (!resp.ok || data.ok === false) {
+          alert(data?.error?.message || data?.reason || `Cancel failed (HTTP ${resp.status})`);
+          btn.disabled = false;
+          btn.textContent = original;
+          return;
+        }
+        btn.textContent = data.in_process ? "Cancelling…" : "Cancelled";
+        try { await loadData(); } catch (_) {}
+      } catch (err) {
+        alert(`Cancel failed: ${err.message || err}`);
+        btn.disabled = false;
+        btn.textContent = original;
       }
     });
   });

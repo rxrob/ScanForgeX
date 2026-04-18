@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import contextvars
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -18,6 +19,7 @@ from sitewatch.scanners.models import (
     ScanArtifact,
     ScanError,
     ScanResult,
+    ScannerCancelledError,
     ScannerExecutionError,
     ScannerSkippedError,
     UnifiedFinding,
@@ -25,6 +27,11 @@ from sitewatch.scanners.models import (
     normalize_scan_result,
 )
 from sitewatch.scanners.registry import ScannerRegistry
+from sitewatch.scanners.subprocess_runner import (
+    cancel_subprocesses_for_scan,
+    reset_current_scan_id,
+    set_current_scan_id,
+)
 
 
 class ScanManager:
@@ -50,6 +57,20 @@ class ScanManager:
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self._stop_event = threading.Event()
         self._submission_lock = threading.Lock()
+        # Active scan registry: scan_id -> {"cancel_event": threading.Event}.
+        # Used by request_cancel() to (a) flip an in-process flag the runner
+        # polls, and (b) kill any subprocesses the scan has spawned.
+        self._active_scans: dict[int, dict[str, Any]] = {}
+        self._active_lock = threading.Lock()
+        # Wire the shared registry runner with a cancellation check that
+        # consults the per-scan cancel event of whichever scan is currently
+        # bound to this execution context.
+        try:
+            shared_runner = self.scanner_registry.runner  # type: ignore[attr-defined]
+            if shared_runner is not None and hasattr(shared_runner, "set_cancel_check"):
+                shared_runner.set_cancel_check(self._current_scan_cancelled)
+        except Exception:
+            pass
         # JobQueue is injected post-construction by app bootstrap so scans
         # can be persisted in the `jobs` table and survive restarts.
         self.job_queue = None  # type: ignore[assignment]
@@ -446,7 +467,135 @@ class ScanManager:
             finally:
                 self._queue.task_done()
 
+    # ---- Cancellation API ------------------------------------------------
+
+    def _current_scan_cancelled(self) -> bool:
+        """Cancel-check installed on the shared subprocess runner. Returns
+        True when the scan currently bound to this execution context has
+        been cancelled. Subprocesses spawned during scanner execution use
+        this to drop out within ~1s of a cancel request."""
+        from sitewatch.scanners.subprocess_runner import _current_scan_id
+        scan_id = _current_scan_id.get()
+        if scan_id is None:
+            return False
+        with self._active_lock:
+            entry = self._active_scans.get(int(scan_id))
+        if entry is None:
+            # Not registered locally — fall back to the persistent flag so
+            # we still honour cancels that arrived before registration.
+            try:
+                return self.database.is_scan_cancellation_requested(int(scan_id))
+            except Exception:
+                return False
+        return bool(entry["cancel_event"].is_set())
+
+    def request_cancel(self, scan_id: int, *, reason: str = "Cancelled by operator") -> dict[str, Any]:
+        """Initiate cancellation of a non-terminal scan.
+
+        Steps:
+        1. Persist the cancellation_requested flag (durable, survives restart).
+        2. If the scan is currently running in this process, set its in-process
+           cancel event AND killpg every subprocess registered against it.
+        3. The scan's worker thread will catch the resulting SubprocessExecution
+           error (or check the flag at a safe point) and translate it to
+           ScannerCancelledError, which the handler turns into a clean
+           `cancelled` terminal state.
+
+        Returns a small status dict for the caller to surface to the API.
+        """
+        scan_id = int(scan_id)
+        flag_set = self.database.request_scan_cancellation(scan_id)
+        with self._active_lock:
+            entry = self._active_scans.get(scan_id)
+        in_process = entry is not None
+        if entry is not None:
+            entry["cancel_event"].set()
+        killed = cancel_subprocesses_for_scan(scan_id)
+        if not flag_set and not in_process:
+            # Scan was already terminal; nothing to do.
+            current = self.database.get_scan_status(scan_id) or "unknown"
+            self._log_info(self.logger, "SCAN_CANCEL", "scan already terminal",
+                           scan_id=scan_id, status=current)
+            return {"cancelled": False, "in_process": False, "killed": 0,
+                    "status": current, "reason": "already_terminal"}
+        self._log_info(self.logger, "SCAN_CANCEL", "scan cancellation requested",
+                       scan_id=scan_id, in_process=in_process, killed=killed)
+        # If the scan is queued (not yet picked up), nothing is running to kill;
+        # the worker will see the flag immediately on entry and write `cancelled`.
+        # If nothing is currently bound in-process, write the terminal state now
+        # for queued/orphaned scans so the UI updates immediately.
+        if not in_process:
+            self.database.mark_scan_cancelled(scan_id, reason)
+        return {"cancelled": True, "in_process": in_process, "killed": killed,
+                "status": "cancelling" if in_process else "cancelled"}
+
+    def _register_active_scan(self, scan_id: int) -> threading.Event:
+        cancel_event = threading.Event()
+        # If the cancel flag was set BEFORE we registered, prime the event
+        # so the very first check inside the handler trips.
+        try:
+            if self.database.is_scan_cancellation_requested(scan_id):
+                cancel_event.set()
+        except Exception:
+            pass
+        with self._active_lock:
+            self._active_scans[int(scan_id)] = {"cancel_event": cancel_event}
+        return cancel_event
+
+    def _deregister_active_scan(self, scan_id: int) -> None:
+        with self._active_lock:
+            self._active_scans.pop(int(scan_id), None)
+
+    def _check_cancelled(self, scan_id: int, cancel_event: threading.Event) -> None:
+        """Call at safe points inside execute_scan_payload. Raises
+        ScannerCancelledError if cancellation was requested."""
+        if cancel_event.is_set() or self.database.is_scan_cancellation_requested(scan_id):
+            raise ScannerCancelledError("Scan cancelled by operator")
+
+    # ---- Main scan execution --------------------------------------------
+
     def execute_scan_payload(self, job: dict[str, Any]) -> None:
+        """Outer wrapper that guarantees a terminal status for every scan.
+
+        Invariants enforced here:
+        * The active-scan registry is always cleared (so cancel can't leak).
+        * The current_scan_id contextvar is always reset (so subprocess
+          registration leaks can't happen across scans).
+        * If the inner handler exits without writing a terminal status — for
+          any reason, including a thread kill — we force `failed` so the row
+          never stays `running` indefinitely.
+        """
+        scan_id = int(job["scan_id"])
+        cancel_event = self._register_active_scan(scan_id)
+        token = set_current_scan_id(scan_id)
+        try:
+            self._execute_scan_payload_inner(job, cancel_event)
+        finally:
+            reset_current_scan_id(token)
+            self._deregister_active_scan(scan_id)
+            # Defensive terminal-state guard. If the handler somehow exited
+            # without writing a terminal status (raised before the try block,
+            # or a bug introduced in a future refactor), force it now so the
+            # row never lingers in 'running' or 'requested'.
+            try:
+                final_status = self.database.get_scan_status(scan_id)
+                if final_status in self.database.NON_TERMINAL_SCAN_STATUSES:
+                    self._log_error(
+                        self.logger, "SCAN_ERROR",
+                        "handler exited without terminal status; forcing failed",
+                        scan_id=scan_id, last_status=final_status,
+                        code="missing_terminal_status",
+                    )
+                    self.database.mark_scan_failed(
+                        scan_id,
+                        "[missing_terminal_status] worker exited without writing a terminal scan status",
+                    )
+            except Exception:
+                self.logger.warning(
+                    "terminal-state guard failed for scan_id=%s", scan_id, exc_info=True,
+                )
+
+    def _execute_scan_payload_inner(self, job: dict[str, Any], cancel_event: threading.Event) -> None:
         """Run a scan job described by `job` synchronously on the calling
         thread. Used by both the legacy in-process worker loop and the
         persistent JobQueue handler. Validation/gating failures are recorded
@@ -530,6 +679,14 @@ class ScanManager:
             if scanner_id == "nuclei":
                 asset = self._enrich_asset_with_endpoints(asset)
 
+            # Cancel-check: if the operator cancelled before we picked the
+            # job up, write `cancelled` immediately and skip execution.
+            if cancel_event.is_set() or self.database.is_scan_cancellation_requested(scan_id):
+                self.database.mark_scan_cancelled(scan_id, "Cancelled by operator before start")
+                self._log_info(self.logger, "SCAN_CANCEL", "scan cancelled before start",
+                               scan_id=scan_id, scanner=scanner_id, mode=mode)
+                return
+
             self.database.mark_scan_started(scan_id)
             self.logger.info(
                 "scan started id=%s scanner=%s mode=%s asset_id=%s target=%s endpoints=%d",
@@ -542,6 +699,28 @@ class ScanManager:
             )
             try:
                 result = self._execute_scan_job(scanner, asset, mode, max_runtime_seconds)
+                # Cancellation precedence: if the operator cancelled while
+                # the scanner was wrapping up, the scan must land in
+                # `cancelled`, not `complete` / `partial_complete`. This closes
+                # the narrow race between subprocess completion and terminal
+                # write.
+                if cancel_event.is_set() or self.database.is_scan_cancellation_requested(scan_id):
+                    cancel_result = self._result_from_error(
+                        scanner_id, mode,
+                        ScannerCancelledError("Cancelled by operator after scan finished but before write."),
+                        existing_result=result,
+                    )
+                    try:
+                        self._persist_result(scan_id, int(asset["id"]), cancel_result)
+                    except Exception:
+                        self.logger.warning(
+                            "persist on late cancel failed scan_id=%s", scan_id, exc_info=True,
+                        )
+                    self._log_info(self.logger, "SCAN_CANCEL",
+                                   "scan cancelled after execution finished",
+                                   scan_id=scan_id, scanner=scanner_id, mode=mode)
+                    self.database.mark_scan_cancelled(scan_id, "Cancelled by operator")
+                    return
                 self._persist_result(scan_id, int(asset["id"]), result)
                 partial_errors = list(getattr(result, "errors", None) or [])
                 if partial_errors:
@@ -567,6 +746,22 @@ class ScanManager:
                     len(result.findings),
                     len(result.artifacts),
                 )
+            except ScannerCancelledError as exc:
+                # Persist whatever was salvaged (often nothing) and write the
+                # clean `cancelled` terminal state. No failure alert.
+                cancel_result = self._result_from_error(
+                    scanner_id, mode, exc, existing_result=getattr(exc, "result", None),
+                )
+                try:
+                    self._persist_result(scan_id, int(asset["id"]), cancel_result)
+                except Exception:
+                    self.logger.warning(
+                        "persist on cancel failed scan_id=%s", scan_id, exc_info=True,
+                    )
+                self._log_info(self.logger, "SCAN_CANCEL", "scan cancelled mid-execution",
+                               scan_id=scan_id, scanner=scanner_id, mode=mode,
+                               code=exc.code)
+                self.database.mark_scan_cancelled(scan_id, f"[{exc.code}] {exc}")
             except ScannerSkippedError as exc:
                 skip_result = self._result_from_error(
                     scanner_id,
@@ -585,37 +780,54 @@ class ScanManager:
                 )
                 self.database.mark_scan_skipped(scan_id, f"[{exc.code}] {exc}")
             except ScannerExecutionError as exc:
-                failure_result = self._result_from_error(
-                    scanner_id,
-                    mode,
-                    exc,
-                    existing_result=exc.result,
-                )
-                self._persist_result(scan_id, int(asset["id"]), failure_result)
-                self._log_error(self.logger, "SCAN_ERROR", "scanner execution error",
-                                scan_id=scan_id, scanner=scanner_id, mode=mode,
-                                code=exc.code, error=str(exc))
-                self.database.mark_scan_failed(scan_id, f"[{exc.code}] {exc}")
-                try:
-                    self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))
-                except Exception:
-                    self.logger.warning("scan failure alert creation failed", exc_info=True)
+                # If cancellation was requested, an execution error here is
+                # almost certainly a side-effect of us killing the subprocess.
+                # Treat it as a clean cancel rather than a real failure.
+                if cancel_event.is_set() or self.database.is_scan_cancellation_requested(scan_id):
+                    self._log_info(self.logger, "SCAN_CANCEL",
+                                   "scanner execution error during cancel; treating as cancelled",
+                                   scan_id=scan_id, scanner=scanner_id, mode=mode,
+                                   code=exc.code)
+                    self.database.mark_scan_cancelled(scan_id, f"[scan_cancelled] {exc}")
+                else:
+                    failure_result = self._result_from_error(
+                        scanner_id,
+                        mode,
+                        exc,
+                        existing_result=exc.result,
+                    )
+                    self._persist_result(scan_id, int(asset["id"]), failure_result)
+                    self._log_error(self.logger, "SCAN_ERROR", "scanner execution error",
+                                    scan_id=scan_id, scanner=scanner_id, mode=mode,
+                                    code=exc.code, error=str(exc))
+                    self.database.mark_scan_failed(scan_id, f"[{exc.code}] {exc}")
+                    try:
+                        self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))
+                    except Exception:
+                        self.logger.warning("scan failure alert creation failed", exc_info=True)
             except Exception as exc:
-                failure_result = self._result_from_error(
-                    scanner_id,
-                    mode,
-                    exc,
-                )
-                self._persist_result(scan_id, int(asset["id"]), failure_result)
-                self._log_error(self.logger, "SCAN_ERROR", "unhandled scanner exception",
-                                scan_id=scan_id, scanner=scanner_id, mode=mode,
-                                code="scanner_unhandled_exception", error=str(exc),
-                                exc_info=True)
-                self.database.mark_scan_failed(scan_id, f"[scanner_unhandled_exception] {exc}")
-                try:
-                    self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))
-                except Exception:
-                    self.logger.warning("scan failure alert creation failed", exc_info=True)
+                if cancel_event.is_set() or self.database.is_scan_cancellation_requested(scan_id):
+                    self._log_info(self.logger, "SCAN_CANCEL",
+                                   "unhandled exception during cancel; treating as cancelled",
+                                   scan_id=scan_id, scanner=scanner_id, mode=mode,
+                                   error=str(exc))
+                    self.database.mark_scan_cancelled(scan_id, f"[scan_cancelled] {exc}")
+                else:
+                    failure_result = self._result_from_error(
+                        scanner_id,
+                        mode,
+                        exc,
+                    )
+                    self._persist_result(scan_id, int(asset["id"]), failure_result)
+                    self._log_error(self.logger, "SCAN_ERROR", "unhandled scanner exception",
+                                    scan_id=scan_id, scanner=scanner_id, mode=mode,
+                                    code="scanner_unhandled_exception", error=str(exc),
+                                    exc_info=True)
+                    self.database.mark_scan_failed(scan_id, f"[scanner_unhandled_exception] {exc}")
+                    try:
+                        self.database.create_scan_failure_alert(scan_id, int(asset["id"]), asset.get("name", ""), str(exc))
+                    except Exception:
+                        self.logger.warning("scan failure alert creation failed", exc_info=True)
 
     def _persist_result(self, scan_id: int, asset_id: int, result: ScanResult) -> None:
         normalized = normalize_scan_result(
@@ -713,8 +925,14 @@ class ScanManager:
             except BaseException as exc:  # pragma: no cover - defensive worker capture
                 error_holder["error"] = exc
 
+        # Snapshot the caller's context (including the _current_scan_id contextvar
+        # set by execute_scan_payload) so the worker thread inherits it. Without
+        # this, the subprocess registry can't bind PIDs to a scan and cancel
+        # requests can't kill in-flight tools.
+        ctx = contextvars.copy_context()
         worker = threading.Thread(
-            target=_run,
+            target=ctx.run,
+            args=(_run,),
             name=f"sitewatch-task-{scanner.scanner_id}-{asset.get('id')}",
             daemon=True,
         )

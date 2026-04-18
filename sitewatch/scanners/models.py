@@ -269,6 +269,28 @@ class ScannerExecutionError(RuntimeError):
         self.details = dict(details or {})
 
 
+class ScannerCancelledError(RuntimeError):
+    """Raised when a scan is cancelled by an operator while running. The
+    handler catches this and writes a clean `cancelled` terminal status."""
+
+    def __init__(
+        self,
+        message: str = "Scan cancelled by operator",
+        result: ScanResult | None = None,
+        *,
+        code: str = "scan_cancelled",
+        category: str = "cancellation",
+        phase: str = "execution",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.result = result
+        self.code = code
+        self.category = category
+        self.phase = phase
+        self.details = dict(details or {})
+
+
 class ScannerSkippedError(RuntimeError):
     """Raised when a scanner cannot run due to a missing prerequisite
     (e.g. system dependency, template bundle) and should be reported as

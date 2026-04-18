@@ -438,6 +438,16 @@ th {
   background: var(--brand);
 }
 
+.badge-cancelled {
+  background: rgba(120, 120, 120, 0.16);
+  color: var(--muted, #6b7280);
+  border: 1px solid var(--border);
+}
+.badge-requested {
+  background: rgba(37, 99, 235, 0.10);
+  color: var(--blue, #2563eb);
+  border: 1px solid rgba(37, 99, 235, 0.25);
+}
 .badge-failed {
   background: var(--high);
 }

@@ -11,6 +11,7 @@ from sitewatch.scanners.testssl import TestsslScanner
 class ScannerRegistry:
     def __init__(self, config: AppConfig, runner: SafeSubprocessRunner | None = None) -> None:
         shared_runner = runner or SafeSubprocessRunner()
+        self.runner = shared_runner
         scanners: list[Scanner] = [
             PassiveScanner(config),
             NucleiScanner(config, runner=shared_runner),

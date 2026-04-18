@@ -26,6 +26,10 @@ def main() -> None:
     # We still re-queue any 'running' jobs left over from the previous
     # process so workers in the new process can pick them up.
     recovered = database.requeue_running_jobs(note="process restart")
+    # Reset scans left in 'running' from the dead process back to 'requested'
+    # so the UI doesn't show ghost progress while we wait for a worker to
+    # re-claim the requeued job (which then flips it back to 'running').
+    orphaned_scans = database.requeue_orphaned_running_scans()
     admin = database.seed_admin_user()
     database.seed_workspace_user("Rob", "rob@peptivafit.com", "Summer69!", role="admin")
 
@@ -51,6 +55,8 @@ def main() -> None:
         print(f"Admin user: {admin['email']} (role: {admin['role']})")
     if recovered:
         print(f"Requeued {recovered} interrupted job(s) from prior process.")
+    if orphaned_scans:
+        print(f"Reset {orphaned_scans} orphaned running scan(s) to 'requested'.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

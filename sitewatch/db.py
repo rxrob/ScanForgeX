@@ -451,6 +451,7 @@ class Database:
             self._ensure_column(connection, "scans", "scan_group_id", "TEXT")
             self._ensure_column(connection, "scans", "partial_error_count", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(connection, "scans", "error_summary", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(connection, "scans", "cancellation_requested", "INTEGER NOT NULL DEFAULT 0")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_scans_group ON scans(scan_group_id)")
             self._ensure_column(connection, "findings", "scanner", "TEXT NOT NULL DEFAULT 'builtin-passive'")
             self._ensure_column(connection, "findings", "category", "TEXT NOT NULL DEFAULT ''")
@@ -1369,6 +1370,85 @@ class Database:
             metadata={"error": error},
             created_at=completed_at,
         )
+
+    # --- Lifecycle: cancellation -----------------------------------------
+
+    # Statuses that mean "scan is in flight" and may still transition.
+    # `queued` is the initial status set by `create_scan`; `requested` is what
+    # `requeue_orphaned_running_scans` flips a previously-running scan to at
+    # restart so the UI shows "waiting to resume". Both must be cancellable.
+    NON_TERMINAL_SCAN_STATUSES = ("queued", "requested", "running")
+    TERMINAL_SCAN_STATUSES = ("completed", "partial_complete", "skipped", "failed", "cancelled")
+
+    def mark_scan_cancelled(self, scan_id: int, reason: str = "Cancelled by operator") -> None:
+        """Mark a scan as terminally cancelled. Idempotent — only writes if
+        the scan is still in a non-terminal state."""
+        with self._lock, self._connect() as connection:
+            completed_at = utc_now()
+            cur = connection.execute(
+                """
+                UPDATE scans
+                SET status = 'cancelled', completed_at = ?, error = ?
+                WHERE id = ? AND status IN ('queued', 'requested', 'running')
+                """,
+                (completed_at, reason, int(scan_id)),
+            )
+            connection.commit()
+            wrote = cur.rowcount > 0
+        if wrote:
+            self.add_scan_event(
+                scan_id,
+                "cancelled",
+                "Security assessment cancelled.",
+                metadata={"reason": reason},
+                created_at=completed_at,
+            )
+
+    def request_scan_cancellation(self, scan_id: int) -> bool:
+        """Set the cancellation_requested flag on a non-terminal scan.
+        Returns True if the flag was set (i.e. the scan was eligible)."""
+        with self._lock, self._connect() as connection:
+            cur = connection.execute(
+                """
+                UPDATE scans SET cancellation_requested = 1
+                WHERE id = ? AND status IN ('queued', 'requested', 'running')
+                """,
+                (int(scan_id),),
+            )
+            connection.commit()
+            return cur.rowcount > 0
+
+    def is_scan_cancellation_requested(self, scan_id: int) -> bool:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT cancellation_requested FROM scans WHERE id = ?",
+                (int(scan_id),),
+            ).fetchone()
+            return bool(row and int(row["cancellation_requested"] or 0))
+
+    def get_scan_status(self, scan_id: int) -> str | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT status FROM scans WHERE id = ?", (int(scan_id),)
+            ).fetchone()
+            return row["status"] if row else None
+
+    def requeue_orphaned_running_scans(self) -> int:
+        """Reset scans left in 'running' from a dead process back to
+        'requested'. The persistent JobQueue requeues their jobs separately;
+        when a worker re-claims the job it will call mark_scan_started which
+        flips the status back to 'running'. This keeps the UI honest in the
+        gap between restart and pickup. Idempotent — safe to call at startup."""
+        with self._lock, self._connect() as connection:
+            cur = connection.execute(
+                """
+                UPDATE scans
+                SET status = 'requested', started_at = NULL
+                WHERE status = 'running'
+                """
+            )
+            connection.commit()
+            return cur.rowcount
 
     def fail_incomplete_scans(self, reason: str) -> int:
         failed_ids: list[int] = []

@@ -20,6 +20,7 @@ from sitewatch.scanners.models import (
 )
 
 
+from sitewatch.scanners.models import ScannerCancelledError
 from sitewatch.scanners.subprocess_runner import SafeSubprocessRunner, SubprocessExecutionError
 from sitewatch.scanners.tooling import resolve_configured_tool
 
@@ -118,6 +119,10 @@ class TestsslScanner(Scanner):
                     env={"OFFENSIVE": "false"},
                 )
             except SubprocessExecutionError as exc:
+                if exc.cancelled:
+                    # Operator cancel — surface the standardized signal so
+                    # ScanManager writes `cancelled` rather than `failed`.
+                    raise ScannerCancelledError("testssl scan cancelled by operator") from exc
                 raw_output = output_path.read_text(encoding="utf-8") if output_path.exists() else ""
                 artifacts = self._build_artifacts(raw_output, exc.command, exc.stdout, exc.stderr, exc.returncode, exc.duration_ms)
                 raise ScannerExecutionError(

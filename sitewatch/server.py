@@ -286,15 +286,36 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return user.get("name", "")
         return "local-operator"
 
+    def _safe_dispatch(self, fn, parsed) -> None:
+        try:
+            fn(parsed)
+        except Exception as exc:
+            try:
+                self.server.state.logger.error(
+                    "Unhandled error serving %s %s: %s", self.command, self.path, exc, exc_info=True
+                )
+            except Exception:
+                pass
+            try:
+                self._json_error(
+                    "internal_error",
+                    "Something went wrong on our side. Please try again.",
+                    category="server",
+                    phase="request",
+                    status=HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
+            except Exception:
+                pass
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         self._current_user = self._extract_session_user()
         if parsed.path.startswith("/share/"):
-            self._handle_share_get(parsed)
+            self._safe_dispatch(self._handle_share_get, parsed)
             return
         # Client portal routes (public surface authenticated by sw_client cookie).
         if parsed.path.startswith("/client/auth/verify"):
-            self._client_auth_verify(parsed)
+            self._safe_dispatch(self._client_auth_verify, parsed)
             return
         if parsed.path == "/client" or parsed.path == "/client/" or parsed.path.startswith("/client/"):
             # Static portal page (single SPA file). The page itself calls /api/client/me
@@ -302,14 +323,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._serve_client_portal()
             return
         if parsed.path.startswith("/api/client/"):
-            self._handle_client_api_get(parsed)
+            self._safe_dispatch(self._handle_client_api_get, parsed)
             return
         if parsed.path.startswith("/api/"):
             if parsed.path not in PUBLIC_PATHS and not any(parsed.path.startswith(p) for p in PUBLIC_PREFIXES):
                 if not self._current_user:
                     self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
                     return
-            self._handle_api_get(parsed)
+            self._safe_dispatch(self._handle_api_get, parsed)
             return
         self._serve_static(parsed.path)
 
@@ -320,13 +341,36 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("unauthorized", "Authentication required", category="auth", phase="request", status=HTTPStatus.UNAUTHORIZED)
             return
         if parsed.path.startswith("/api/findings/") and parsed.path.endswith("/ai-suggest"):
-            self._save_finding_ai_suggestion(parsed.path)
+            try:
+                self._save_finding_ai_suggestion(parsed.path)
+            except Exception as exc:
+                try:
+                    self.server.state.logger.error("PUT %s failed: %s", self.path, exc, exc_info=True)
+                except Exception:
+                    pass
+                try:
+                    self._json_error("internal_error", "Something went wrong on our side. Please try again.", category="server", phase="request", status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                except Exception:
+                    pass
             return
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         self._current_user = self._extract_session_user()
+        try:
+            self._do_post_dispatch(parsed)
+        except Exception as exc:
+            try:
+                self.server.state.logger.error("POST %s failed: %s", self.path, exc, exc_info=True)
+            except Exception:
+                pass
+            try:
+                self._json_error("internal_error", "Something went wrong on our side. Please try again.", category="server", phase="request", status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            except Exception:
+                pass
+
+    def _do_post_dispatch(self, parsed) -> None:
         if parsed.path.startswith("/share/"):
             self._handle_share_post(parsed)
             return

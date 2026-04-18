@@ -6064,7 +6064,14 @@ function renderScanDetail() {
             client_name: _reportMeta.clientName || "",
           }),
         });
-      } catch {}
+        window.__brandingSaveErrorShown = false;
+      } catch (err) {
+        console.warn("Could not save report branding:", err);
+        if (!window.__brandingSaveErrorShown) {
+          window.__brandingSaveErrorShown = true;
+          flash("Could not save report branding — your changes will be retried on the next edit.", true);
+        }
+      }
     }, 800);
   };
   const bindMetaInput = (id, key) => {

@@ -2225,12 +2225,71 @@ function renderChangeTrackingSection(scan, comparison) {
   const bullets = insights.bullets || [];
 
   const scoreDeltaHtml = (() => {
-    if (!scoreDelta) return "";
-    const { delta } = scoreDelta;
-    if (delta === 0) return `<span class="ct-score-delta ct-score-delta-flat">score unchanged</span>`;
-    if (delta > 0)   return `<span class="ct-score-delta ct-score-delta-up">score ▲${delta} pts</span>`;
-    return             `<span class="ct-score-delta ct-score-delta-down">score ▼${Math.abs(delta)} pts</span>`;
+    // Prefer the server-side authoritative score delta when present (Step 7);
+    // fall back to the locally-computed _ctScoreDelta for older payloads.
+    const hasServer = Number.isInteger(comparison.score_delta)
+      && Number.isInteger(comparison.current_score)
+      && Number.isInteger(comparison.previous_score);
+    let delta, prev, curr;
+    if (hasServer) {
+      delta = comparison.score_delta;
+      prev  = comparison.previous_score;
+      curr  = comparison.current_score;
+    } else if (scoreDelta) {
+      delta = scoreDelta.delta;
+      prev  = scoreDelta.prevScore;
+      curr  = scoreDelta.currScore;
+    } else {
+      return "";
+    }
+    const cls = delta === 0 ? "ct-score-delta-flat"
+      : delta > 0 ? "ct-score-delta-up"
+      : "ct-score-delta-down";
+    const arrow = delta === 0 ? "•" : delta > 0 ? "▲" : "▼";
+    const sign = delta === 0 ? "unchanged" : `${arrow}${Math.abs(delta)} pts`;
+    return `<span class="ct-score-delta ${cls}" title="Security score: ${prev} → ${curr}">score ${prev} → ${curr} (${sign})</span>`;
   })();
+
+  // Step 7: identity-surface drift block (added/removed login/admin/control surfaces).
+  const identityDrift = comparison.identity_drift || {};
+  const addedSurfaces = identityDrift.added_surfaces || [];
+  const removedSurfaces = identityDrift.removed_surfaces || [];
+  const idDriftCount = (identityDrift.added_count ?? addedSurfaces.length) + (identityDrift.removed_count ?? removedSurfaces.length);
+  const _bucketLabel = (b) => {
+    const map = {
+      login: "login", admin: "admin", control: "control panel",
+      dashboard: "dashboard", password_reset: "password reset", sso_callback: "SSO callback",
+    };
+    return map[b] || (b || "other");
+  };
+  const _bucketCls = (b) =>
+    (b === "admin" || b === "control" || b === "dashboard") ? "ct-id-bucket-elevated"
+      : b === "login" ? "ct-id-bucket-login"
+      : "ct-id-bucket-other";
+  const _idSurfaceRow = (s, variant) => `
+    <div class="ct-id-row ct-id-row-${variant}">
+      <span class="ct-id-icon">${variant === "added" ? "+" : "−"}</span>
+      <span class="ct-id-bucket ${_bucketCls(s.bucket)}">${escapeHtml(_bucketLabel(s.bucket))}</span>
+      <span class="ct-id-url" title="${escapeHtml(s.url || "")}">${escapeHtml(s.url || "")}</span>
+      ${s.discovery_source === "js_rendered" ? `<span class="ct-id-source">JS-rendered</span>` : ""}
+    </div>
+  `;
+  const identityBlock = idDriftCount > 0 ? `
+    <div class="ct-group ct-group-identity">
+      <div class="ct-group-header">
+        <span class="ct-group-icon">⚷</span>
+        <span class="ct-group-label">Identity changes</span>
+        <span class="ct-group-subtext">externally-reachable login/admin/control surfaces appeared or disappeared</span>
+        <span class="ct-group-count ct-group-count-identity">${idDriftCount}</span>
+      </div>
+      <div class="ct-id-list">
+        ${addedSurfaces.slice(0, 10).map((s) => _idSurfaceRow(s, "added")).join("")}
+        ${addedSurfaces.length > 10 ? `<p class="ct-truncate">+ ${addedSurfaces.length - 10} more added</p>` : ""}
+        ${removedSurfaces.slice(0, 10).map((s) => _idSurfaceRow(s, "removed")).join("")}
+        ${removedSurfaces.length > 10 ? `<p class="ct-truncate">+ ${removedSurfaces.length - 10} more removed</p>` : ""}
+      </div>
+    </div>
+  ` : "";
 
   const riskTrendHtml = (() => {
     const cls = riskTrend === "increased" ? "ct-trend-up"
@@ -2367,6 +2426,7 @@ function renderChangeTrackingSection(scan, comparison) {
       ${statusBanner}
       ${newFindingsBlock}
       ${sevChangeBlock}
+      ${identityBlock}
       ${resolvedBlock}
       ${persistentNote}
       ${notRecheckedNote}

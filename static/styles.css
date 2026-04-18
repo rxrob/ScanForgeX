@@ -7433,3 +7433,40 @@ body:not(.is-admin) #section-jobs { display: none !important; }
 .id-surface-source { padding: 0.15rem 0.5rem; border-radius: 4px; font-size: 0.72rem; font-weight: 600; }
 .id-source-static { background: var(--border, #e5e7eb); color: var(--muted, #6b7280); }
 .id-source-js     { background: rgba(59, 130, 246, 0.12); color: #1d4ed8; }
+
+/* ─── Change Tracking — Identity drift block (Step 7) ─── */
+.ct-group-identity { border-color: #f59e0b; }
+.ct-group-count-identity { background: rgba(245, 158, 11, 0.12); color: #b45309; }
+.ct-id-list { padding: 0.4rem 0.6rem; }
+.ct-id-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+  font-size: 0.86rem;
+}
+.ct-id-row:last-child { border-bottom: none; }
+.ct-id-row-added .ct-id-icon { color: #b45309; font-weight: 700; }
+.ct-id-row-removed .ct-id-icon { color: #047857; font-weight: 700; }
+.ct-id-icon { width: 1rem; text-align: center; }
+.ct-id-bucket {
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+.ct-id-bucket-elevated { background: rgba(220, 38, 38, 0.1); color: #b91c1c; }
+.ct-id-bucket-login    { background: rgba(59, 130, 246, 0.12); color: #1d4ed8; }
+.ct-id-bucket-other    { background: var(--border, #e5e7eb); color: var(--muted, #6b7280); }
+.ct-id-url { flex: 1; min-width: 0; word-break: break-all; color: var(--text, #111827); }
+.ct-id-source {
+  padding: 0.1rem 0.45rem;
+  border-radius: 4px;
+  background: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+  font-size: 0.7rem;
+  font-weight: 600;
+}

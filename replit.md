@@ -36,6 +36,15 @@ Key settings in `config.json`:
 - Risk score: `_SCORE_CATEGORY_META` rebalanced — tls 0.22, headers 0.18, auth 0.13, application 0.22, identity 0.12, scanHealth 0.13 (sum 1.00). `computeSecurityScore` handles `identity.*` rules with the same severity-cap pattern as nuclei/zap.
 - UI: `renderIdentityRiskSection` plugged into `renderScanDetail` after attack surface. Stats row, signal chips that render the sentinel as the literal phrase "Not externally confirmed", top 3 findings, collapsible all-surfaces list, empty state. Honours `_reportCleanMode` (no internal scanner names leaked).
 
+## Continuous Monitoring + Drift Detection (Step 7)
+
+- `Database._build_scan_comparison` now emits `current_score` / `previous_score` / `score_delta` (via `_quick_score`) plus `identity_drift` (added/removed surfaces, per-bucket counts, `comparable` flag) for any `comparable` scan.
+- `_compute_identity_drift` matches surfaces by canonical URL (the same key shipped in Step 6). Drift is silently degraded (`comparable=False`, empty add/remove) whenever either side lacks an `identity-summary` artifact — prevents false-positive alerts on first rollout / partial scans.
+- `Database.list_asset_scan_history` attaches a per-scan `score` (0–100) for completed rows; `null` for non-completed states. No schema changes — score is computed on the fly under the existing `LIMIT 12`.
+- `Database.generate_scan_alerts` adds `identity_surface_expansion`: **high** when a new admin/control/dashboard surface appears, **medium** when login surfaces grow by ≥2. Distinct title/message per trigger (`elevated_surface` vs `login_expansion`); deduped via existing `_alert_exists`.
+- Executive statement enrichment lives in shared `Database._append_drift_clauses` and runs on **all** code paths (including the clean-scan early return), so a clean scan that introduced a new admin surface still calls it out. Mirrored in `pdf_report._build_exec_summary`.
+- UI: `renderChangeTrackingSection` prefers the server-side authoritative `score_delta` over the local `_ctScoreDelta` and renders an "Identity changes" subsection with bucket pills (admin/control/dashboard tinted red, login blue) when surfaces were added or removed. CSS in `static/styles.css` (`.ct-group-identity`, `.ct-id-row`, `.ct-id-bucket-*`).
+
 ## Frontend state handling (Step 5 — defensive UI)
 
 - `api()` reads body via `.text()` then `JSON.parse`, so non-JSON error pages (e.g. 502 from a proxy) no longer crash the helper. Errors carry `.status`.

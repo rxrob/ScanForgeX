@@ -1166,7 +1166,24 @@ class Database:
                 """,
                 (asset_id, limit),
             ).fetchall()
-            return [self._normalize_scan_row(dict(row)) for row in rows]
+            normalised = [self._normalize_scan_row(dict(row)) for row in rows]
+            # Step 7: attach a per-scan security score so the timeline can
+            # render a risk trend without an extra round-trip per scan.
+            # Only completed scans get a score; others stay at None to avoid
+            # implying a meaningful baseline from an aborted run.
+            with self._connect() as score_conn:
+                for item in normalised:
+                    if item.get("status") != "completed":
+                        item["score"] = None
+                        continue
+                    finding_rows = score_conn.execute(
+                        "SELECT rule_id, severity FROM findings WHERE scan_id = ?",
+                        (item["id"],),
+                    ).fetchall()
+                    item["score"] = self._quick_score(
+                        [{"rule_id": r["rule_id"], "severity": r["severity"]} for r in finding_rows]
+                    )
+            return normalised
 
     def count_active_scans(self) -> int:
         with self._connect() as connection:
@@ -2458,7 +2475,12 @@ class Database:
         info = severity_counts.get("info", 0)
 
         if total_findings == 0:
-            return "This scan completed with no security findings."
+            statement = "This scan completed with no security findings."
+            # Step 7: even on a clean scan, surface drift since the last
+            # scan when present (e.g. a new admin surface appeared but no
+            # finding fired yet). Without this, a clean baseline could
+            # mask a material expansion event.
+            return Database._append_drift_clauses(statement, comparison)
 
         if crit > 0 and high > 0:
             parts = []
@@ -2503,20 +2525,62 @@ class Database:
                 f"recorded. No actionable security risks identified."
             )
 
-        if comparison and comparison.get("status") == "comparable":
-            insights = comparison.get("change_insights", {})
-            trend = insights.get("risk_trend")
-            if trend == "increased":
-                if statement.endswith("."):
-                    statement = statement[:-1] + ", and overall risk has increased since the previous scan."
-                else:
-                    statement += " — overall risk has increased since the previous scan."
-            elif trend == "decreased":
-                if statement.endswith("."):
-                    statement = statement[:-1] + ", though overall risk has decreased since the previous scan."
-                else:
-                    statement += " — overall risk has decreased since the previous scan."
+        return Database._append_drift_clauses(statement, comparison)
 
+    @staticmethod
+    def _append_drift_clauses(
+        statement: str, comparison: dict[str, Any] | None,
+    ) -> str:
+        """Append risk-trend, score-delta, and identity-drift clauses to a
+        security statement. Safe no-op if comparison is missing/baseline."""
+        if not (comparison and comparison.get("status") == "comparable"):
+            return statement
+
+        insights = comparison.get("change_insights", {}) or {}
+        trend = insights.get("risk_trend")
+        if trend == "increased":
+            if statement.endswith("."):
+                statement = statement[:-1] + ", and overall risk has increased since the previous scan."
+            else:
+                statement += " — overall risk has increased since the previous scan."
+        elif trend == "decreased":
+            if statement.endswith("."):
+                statement = statement[:-1] + ", though overall risk has decreased since the previous scan."
+            else:
+                statement += " — overall risk has decreased since the previous scan."
+
+        # Step 7: explicit "since last scan" enrichments.
+        score_delta = comparison.get("score_delta")
+        cur_score = comparison.get("current_score")
+        prev_score = comparison.get("previous_score")
+        if (
+            isinstance(score_delta, int)
+            and score_delta != 0
+            and isinstance(cur_score, int)
+            and isinstance(prev_score, int)
+        ):
+            statement += f" Security score: {prev_score} → {cur_score} ({score_delta:+d})."
+
+        identity_drift = comparison.get("identity_drift") or {}
+        added = identity_drift.get("added_surfaces") or []
+        elevated = [s for s in added if s.get("bucket") in ("admin", "control", "dashboard")]
+        if elevated:
+            first = elevated[0].get("bucket", "admin").replace("_", " ")
+            if len(elevated) == 1:
+                statement += f" A new {first} surface was discovered since the previous scan."
+            else:
+                statement += (
+                    f" {len(elevated)} new admin/control surfaces were discovered "
+                    f"since the previous scan."
+                )
+        elif added:
+            cur_login = (identity_drift.get("current_counts") or {}).get("login", 0)
+            prev_login = (identity_drift.get("previous_counts") or {}).get("login", 0)
+            if (cur_login - prev_login) >= 2:
+                statement += (
+                    f" Externally reachable login surfaces grew from {prev_login} "
+                    f"to {cur_login} since the previous scan."
+                )
         return statement
 
     def _build_asset_comparison_summary(self, asset: dict[str, Any]) -> dict[str, Any]:
@@ -2713,6 +2777,17 @@ class Database:
             new_findings, recurring_findings, resolved_findings, severity_changes,
         )
 
+        # Score delta — uses the same _quick_score the alerts/timeline use.
+        current_score = self._quick_score(current_findings)
+        previous_score = self._quick_score(previous_findings)
+        score_delta = current_score - previous_score
+
+        # Identity-surface drift. Compares the identity-summary artifact
+        # (canonical-keyed surfaces) between current and previous comparable
+        # scan. Silently degrades to empty drift if either side lacks the
+        # artifact (e.g. older scans run before Step 6 shipped).
+        identity_drift = self._compute_identity_drift(scan, int(previous_scan_row["id"]))
+
         return {
             "status": "comparable",
             "reason": "",
@@ -2730,6 +2805,141 @@ class Database:
             "not_rechecked_count": 0,
             "severity_change_count": len(severity_changes),
             "change_insights": change_insights,
+            "current_score": current_score,
+            "previous_score": previous_score,
+            "score_delta": score_delta,
+            "identity_drift": identity_drift,
+        }
+
+    # ------------------------------------------------------------------
+    # Identity drift helpers (Step 7)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _identity_surfaces_from_metadata(metadata: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Return the surface list from an identity-summary artifact metadata,
+        normalising fields and skipping malformed rows. Empty list if absent."""
+        if not isinstance(metadata, dict):
+            return []
+        raw = metadata.get("surfaces")
+        if not isinstance(raw, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url")
+            bucket = item.get("bucket")
+            if not url or not bucket:
+                continue
+            out.append({
+                "url": str(url),
+                "bucket": str(bucket),
+                "discovery_source": str(item.get("discovery_source") or "static_html"),
+            })
+        return out
+
+    def _identity_surfaces_for_scan(self, scan_id: int) -> list[dict[str, Any]]:
+        """Read the identity-summary artifact for a scan and return its
+        normalised surface list. Empty list if the artifact does not exist."""
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT metadata_json
+                FROM scan_artifacts
+                WHERE scan_id = ? AND artifact_type = 'identity-summary'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (scan_id,),
+            ).fetchone()
+        if not row:
+            return []
+        try:
+            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+        except (TypeError, ValueError):
+            return []
+        return self._identity_surfaces_from_metadata(metadata)
+
+    def _compute_identity_drift(
+        self, current_scan: dict[str, Any], previous_scan_id: int,
+    ) -> dict[str, Any]:
+        """Diff identity surfaces between current and previous scan.
+
+        Surfaces are matched by canonical URL (already canonicalised by
+        sitewatch.scanners.identity._canonical_surface_key). Returns a stable
+        structure even if one or both sides lack the identity-summary artifact.
+        """
+        # Determine artifact presence on each side. We must distinguish
+        # "scan ran identity scanner and found 0 surfaces" from "scan never
+        # produced an identity-summary artifact at all" — the latter cannot
+        # be diffed safely (would generate spurious added/removed signals
+        # and feed false alerts). We probe the row separately so an empty
+        # surface list still counts as a present, comparable side.
+        def _has_identity_artifact(scan_id: int) -> bool:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM scan_artifacts WHERE scan_id = ? AND artifact_type = 'identity-summary' LIMIT 1",
+                    (scan_id,),
+                ).fetchone()
+            return row is not None
+
+        current_id = int(current_scan["id"]) if current_scan.get("id") is not None else None
+
+        current_has = False
+        current_surfaces: list[dict[str, Any]] = []
+        for art in current_scan.get("artifacts", []) or []:
+            if (art or {}).get("artifact_type") == "identity-summary":
+                current_has = True
+                current_surfaces = self._identity_surfaces_from_metadata(art.get("metadata"))
+                break
+        if not current_has and current_id is not None:
+            current_has = _has_identity_artifact(current_id)
+            if current_has:
+                current_surfaces = self._identity_surfaces_for_scan(current_id)
+
+        previous_has = _has_identity_artifact(previous_scan_id)
+        previous_surfaces = self._identity_surfaces_for_scan(previous_scan_id) if previous_has else []
+
+        # Silently degrade if either side lacks the artifact entirely — no
+        # diff, no false alerts on first-rollout / partial-scan boundaries.
+        if not current_has or not previous_has:
+            return {
+                "added_surfaces": [],
+                "removed_surfaces": [],
+                "added_count": 0,
+                "removed_count": 0,
+                "current_counts": {},
+                "previous_counts": {},
+                "comparable": False,
+            }
+
+        cur_by_url = {s["url"]: s for s in current_surfaces}
+        prev_by_url = {s["url"]: s for s in previous_surfaces}
+
+        added = [cur_by_url[u] for u in cur_by_url.keys() - prev_by_url.keys()]
+        removed = [prev_by_url[u] for u in prev_by_url.keys() - cur_by_url.keys()]
+
+        def _bucket_counts(surfaces: list[dict[str, Any]]) -> dict[str, int]:
+            counts: dict[str, int] = {}
+            for s in surfaces:
+                b = s.get("bucket", "other")
+                counts[b] = counts.get(b, 0) + 1
+            return counts
+
+        # Stable ordering: high-impact buckets first, then alphabetical.
+        bucket_priority = {"admin": 0, "control": 1, "dashboard": 2, "login": 3,
+                           "password_reset": 4, "sso_callback": 5}
+        sort_key = lambda s: (bucket_priority.get(s.get("bucket"), 99), s.get("url", ""))
+        added.sort(key=sort_key)
+        removed.sort(key=sort_key)
+
+        return {
+            "added_surfaces": added,
+            "removed_surfaces": removed,
+            "added_count": len(added),
+            "removed_count": len(removed),
+            "current_counts": _bucket_counts(current_surfaces),
+            "previous_counts": _bucket_counts(previous_surfaces),
+            "comparable": True,
         }
 
     @staticmethod
@@ -4061,6 +4271,62 @@ class Database:
                 metadata={"resolved_count": resolved_count},
             )
             alert_ids.append(aid)
+
+        # Step 7: identity-surface expansion alert. High-signal only — fires
+        # when the identity drift introduces a new admin/control/dashboard
+        # surface, OR when login surfaces grow by ≥ 2 (sudden multi-surface
+        # appearance, suggestive of a new exposed app or staging deploy).
+        identity_drift = comparison.get("identity_drift") or {}
+        added_surfaces = identity_drift.get("added_surfaces") or []
+        if added_surfaces and not self._alert_exists(scan_id, "identity_surface_expansion"):
+            elevated_buckets = {"admin", "control", "dashboard"}
+            elevated_added = [s for s in added_surfaces if s.get("bucket") in elevated_buckets]
+            cur_login = (identity_drift.get("current_counts") or {}).get("login", 0)
+            prev_login = (identity_drift.get("previous_counts") or {}).get("login", 0)
+            login_jump = (cur_login - prev_login) >= 2
+            should_alert = bool(elevated_added) or login_jump
+            if should_alert:
+                severity = "high" if elevated_added else "medium"
+                bucket_summary: dict[str, int] = {}
+                for s in added_surfaces:
+                    b = s.get("bucket", "other")
+                    bucket_summary[b] = bucket_summary.get(b, 0) + 1
+                bucket_text = ", ".join(
+                    f"{c} {b.replace('_', ' ')}" + ("s" if c != 1 else "")
+                    for b, c in sorted(bucket_summary.items())
+                )
+                # Distinct wording per trigger so the operator can tell the
+                # cases apart at a glance — avoids miscalling a login-only
+                # expansion as a new admin surface.
+                if elevated_added:
+                    title = f"New admin/control surface discovered on {asset_name}"
+                    message = (
+                        f"Scan #{scan_id} discovered {len(added_surfaces)} new externally "
+                        f"reachable identity surface{'s' if len(added_surfaces) != 1 else ''} "
+                        f"({bucket_text})."
+                    )
+                else:
+                    title = f"Externally reachable login surfaces expanded on {asset_name}"
+                    message = (
+                        f"Scan #{scan_id} found login surfaces grew from {prev_login} "
+                        f"to {cur_login} ({bucket_text})."
+                    )
+                aid = self.create_alert(
+                    scan_id=scan_id,
+                    asset_id=asset_id,
+                    alert_type="identity_surface_expansion",
+                    severity=severity,
+                    title=title,
+                    message=message,
+                    metadata={
+                        "added_count": len(added_surfaces),
+                        "bucket_counts": bucket_summary,
+                        "added_urls": [s.get("url", "") for s in added_surfaces[:10]],
+                        "login_count_change": {"previous": prev_login, "current": cur_login},
+                        "trigger": "elevated_surface" if elevated_added else "login_expansion",
+                    },
+                )
+                alert_ids.append(aid)
 
         if not self._alert_exists(scan_id, "score_drop"):
             current_score = self._quick_score(findings)

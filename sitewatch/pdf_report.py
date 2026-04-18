@@ -396,6 +396,9 @@ def _build_exec_summary(findings: list[dict], summary: dict, comparison: dict, s
     parts = []
     if total == 0:
         parts.append("No security findings were identified during this assessment.")
+        # Step 7: even on a clean assessment, surface drift since the last
+        # scan if present (e.g. a new admin surface appeared without a
+        # corresponding finding) so the executive summary doesn't go silent.
     else:
         parts.append(f"This assessment identified {total} security finding{'s' if total != 1 else ''}.")
         breakdown = []
@@ -420,6 +423,32 @@ def _build_exec_summary(findings: list[dict], summary: dict, comparison: dict, s
             parts.append("No changes from the previous assessment baseline.")
         if risk_label:
             parts.append(risk_label + ".")
+
+        # Step 7: mirror the "since last scan" enrichments from
+        # generate_scan_security_statement so PDF + dashboard stay aligned.
+        score_delta = comparison.get("score_delta")
+        cur_score = comparison.get("current_score")
+        prev_score = comparison.get("previous_score")
+        if (
+            isinstance(score_delta, int)
+            and score_delta != 0
+            and isinstance(cur_score, int)
+            and isinstance(prev_score, int)
+        ):
+            parts.append(f"Security score: {prev_score} → {cur_score} ({score_delta:+d}).")
+
+        identity_drift = comparison.get("identity_drift") or {}
+        added = identity_drift.get("added_surfaces") or []
+        elevated = [s for s in added if s.get("bucket") in ("admin", "control", "dashboard")]
+        if elevated:
+            first = elevated[0].get("bucket", "admin").replace("_", " ")
+            if len(elevated) == 1:
+                parts.append(f"A new {first} surface was discovered since the previous scan.")
+            else:
+                parts.append(
+                    f"{len(elevated)} new admin/control surfaces were discovered "
+                    f"since the previous scan."
+                )
 
     parts.append(f"Overall security score: {score['overall']}/100 ({score['label']}).")
     return " ".join(parts)

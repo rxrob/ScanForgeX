@@ -604,10 +604,12 @@
         </div>
         <div id="scanner-diagnostics-section" style="display:none">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-top:1.5rem">
-            <h3 class="subsection-title" style="margin:0">Scanner diagnostics</h3>
+            <h3 class="subsection-title" style="margin:0">System health</h3>
             <button class="btn-sm" id="refresh-scanner-diag-btn">Refresh</button>
           </div>
-          <p class="muted" style="margin:0.25rem 0 0.75rem;font-size:0.78rem">Runtime telemetry for active scanners — partial rate, last failure, and template/binary state.</p>
+          <p class="muted" style="margin:0.25rem 0 0.75rem;font-size:0.78rem">Live operational view — scanner availability, queue depth, last successful run, dependency status.</p>
+          <div id="system-health-summary" class="stack" style="margin-bottom:0.75rem"></div>
+          <h4 class="subsection-title" style="margin:0.75rem 0 0.4rem;font-size:0.82rem">Scanners</h4>
           <div id="scanner-diagnostics-list" class="stack"></div>
         </div>
         <h3 class="subsection-title" style="margin-top:1.5rem">Audit log</h3>

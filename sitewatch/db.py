@@ -1022,6 +1022,21 @@ class Database:
                         except Exception:
                             pass
                 avg_duration_ms = int(sum(durations) / len(durations)) if durations else None
+                last_success_row = connection.execute(
+                    """
+                    SELECT id, completed_at FROM scans
+                    WHERE scanner = ? AND status IN ('completed', 'partial_complete')
+                          AND completed_at IS NOT NULL
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (scanner_id,),
+                ).fetchone()
+                last_success = None
+                if last_success_row:
+                    last_success = {
+                        "scan_id": int(last_success_row["id"]),
+                        "at": last_success_row["completed_at"],
+                    }
                 stats[scanner_id] = {
                     "total_runs": len(rows),
                     "completed": counts["completed"],
@@ -1032,8 +1047,53 @@ class Database:
                     "last_failure": last_failure,
                     "last_partial": last_partial,
                     "last_run_at": last_run_at,
+                    "last_success": last_success,
                 }
             return stats
+
+    def get_job_queue_health(self, recent_failure_limit: int = 5) -> dict[str, Any]:
+        """Aggregate job-queue counts and most recent failures for the system-health panel."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT status, COUNT(*) AS n FROM jobs GROUP BY status"
+            ).fetchall()
+            counts: dict[str, int] = {}
+            for r in rows:
+                counts[str(r["status"] or "unknown")] = int(r["n"] or 0)
+            recent = connection.execute(
+                """
+                SELECT id, type, last_error, completed_at, attempt_count
+                FROM jobs
+                WHERE status = 'failed'
+                ORDER BY id DESC LIMIT ?
+                """,
+                (int(recent_failure_limit),),
+            ).fetchall()
+            recent_failures = [
+                {
+                    "job_id": int(r["id"]),
+                    "type": r["type"],
+                    "error": r["last_error"] or "",
+                    "at": r["completed_at"],
+                    "attempts": int(r["attempt_count"] or 0),
+                }
+                for r in recent
+            ]
+            oldest_queued_row = connection.execute(
+                """
+                SELECT MIN(run_after) AS oldest FROM jobs WHERE status = 'queued'
+                """
+            ).fetchone()
+            return {
+                "queued": counts.get("queued", 0),
+                "running": counts.get("running", 0),
+                "failed": counts.get("failed", 0),
+                "completed": counts.get("completed", 0),
+                "cancelled": counts.get("cancelled", 0),
+                "by_status": counts,
+                "recent_failures": recent_failures,
+                "oldest_queued_at": (oldest_queued_row["oldest"] if oldest_queued_row else None),
+            }
 
     def list_scans(self, asset_id: int | None = None) -> list[dict[str, Any]]:
         query = """

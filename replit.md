@@ -337,3 +337,9 @@ No changes to the share link system — `#report:scanId` still works unchanged.
 - **Tagged events**: All privileged HTTP denials emit `[AUTH_DENIED]` (user/role/permission/route/method/reason). HTTP exception paths emit `[HTTP_ERROR]`. Background subsystems tag `[JOB_ERROR]` / `[JOB_WARN]` / `[JOB_FAILED]` / `[JOB_REAPED]` (job_queue), `[NOTIFY_RETRY]` / `[NOTIFY_FAILED]` (notifier), `[AI_ERROR]` (ai_service), `[SCAN_ERROR]` (scan_manager).
 - **Auth-deny coverage**: top-level do_GET/do_PUT/do_POST guards, `_require_permission`, `_require_admin` (both branches), and onboarding endpoints all route through `_log_auth_denied(...)`. Architect PASS.
 - **Formatter**: `sitewatch/logging_setup.py` provides StructuredFormatter (default) and JSONFormatter (toggle via `SITEWATCH_LOG_JSON=1`). Helpers `log_event/log_info/log_warn/log_error` emit `[TAG] key=val ... message`. Existing `logger.warning/error` calls were prefix-tagged in place — no signature changes — to keep diff minimal and risk low.
+
+### System Health panel (2026-04-18)
+- **Endpoint**: `GET /api/admin/system-health` (admin-gated). Single source of truth for the admin "System health" page under Team/Settings.
+- **Payload**: `scanners[]` (availability, installed_path, missing_dependencies, last_success, last_failure, last_run_at, avg_duration_ms, run counts) + `job_queue` (queued/running/failed/completed/cancelled, by_status, recent_failures[5], oldest_queued_at) + `binary_dependencies` (hexdump/openssl/dig/nslookup via shutil.which) + `nuclei_templates` (template count + last bootstrap).
+- **DB helpers**: `db.get_job_queue_health()` aggregates jobs by status with recent failure list. `db.get_scanner_runtime_stats()` extended with `last_success`.
+- **UI**: Renamed legacy "Scanner diagnostics" to "System health"; queue + dependency summary cards render above per-scanner cards; both feed from the same endpoint to eliminate the previous schema mismatch. Architect PASS.

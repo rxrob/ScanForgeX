@@ -827,6 +827,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_response(self._scanner_diagnostics_payload())
             return
 
+        if parsed_url.path == "/api/admin/system-health":
+            if not self._require_admin():
+                return
+            self._json_response(self._system_health_payload())
+            return
+
         if parsed_url.path.startswith("/api/scans/"):
             if parsed_url.path.endswith("/export.json"):
                 if not self._require_permission("scan.view"):
@@ -1335,6 +1341,51 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             "status_counts": statuses,
             "scanner_outcomes": scanner_outcomes,
             "members": member_views,
+        }
+
+    _SYSTEM_HEALTH_BINARIES = ("hexdump", "openssl", "dig", "nslookup")
+
+    def _system_health_payload(self) -> dict[str, Any]:
+        import shutil
+        db = self.server.state.database
+        manager = self.server.state.scan_manager
+        scanners_meta = manager.list_scanners()
+        runtime_stats = db.get_scanner_runtime_stats()
+        scanner_view: list[dict[str, Any]] = []
+        for meta in scanners_meta:
+            sid = meta.get("id")
+            stats = runtime_stats.get(sid, {})
+            scanner_view.append({
+                "id": sid,
+                "available": meta.get("available"),
+                "installed_path": meta.get("installed_path"),
+                "missing_dependencies": meta.get("missing_dependencies", []),
+                "last_success": stats.get("last_success"),
+                "last_failure": stats.get("last_failure"),
+                "last_run_at": stats.get("last_run_at"),
+                "avg_duration_ms": stats.get("avg_duration_ms"),
+                "total_runs": stats.get("total_runs", 0),
+                "completed": stats.get("completed", 0),
+                "partial": stats.get("partial", 0),
+                "failed": stats.get("failed", 0),
+                "skipped": stats.get("skipped", 0),
+            })
+        deps = []
+        for name in self._SYSTEM_HEALTH_BINARIES:
+            path = shutil.which(name)
+            deps.append({"name": name, "available": path is not None, "path": path or ""})
+        nuclei_templates = None
+        if hasattr(manager, "nuclei_template_diagnostics"):
+            try:
+                nuclei_templates = manager.nuclei_template_diagnostics()
+            except Exception:
+                nuclei_templates = None
+        return {
+            "generated_at": utc_now(),
+            "scanners": scanner_view,
+            "job_queue": db.get_job_queue_health(),
+            "binary_dependencies": deps,
+            "nuclei_templates": nuclei_templates,
         }
 
     def _scanner_diagnostics_payload(self) -> dict[str, Any]:

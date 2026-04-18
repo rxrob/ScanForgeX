@@ -8627,13 +8627,85 @@ async function loadTeamUsers() {
   } catch (e) {}
 }
 
+let _systemHealthCache = null;
+
+async function loadSystemHealthSummary() {
+  const summary = document.getElementById("system-health-summary");
+  if (!summary) return null;
+  try {
+    const data = await api("/api/admin/system-health");
+    _systemHealthCache = data;
+    const q = data.job_queue || {};
+    const deps = data.binary_dependencies || [];
+    const tpl = data.nuclei_templates || null;
+    const fmtTime = (s) => s ? new Date(s).toLocaleString() : "—";
+    const queueCard = `
+      <article class="diag-card">
+        <div class="diag-head"><strong>Job queue</strong>
+          <span class="diag-pill ${q.failed > 0 ? "diag-fail" : "diag-ok"}">${q.failed || 0} failed</span>
+        </div>
+        <div class="diag-grid">
+          <div class="diag-row"><span>Queued</span><strong>${q.queued || 0}</strong></div>
+          <div class="diag-row"><span>Running</span><strong>${q.running || 0}</strong></div>
+          <div class="diag-row"><span>Completed</span><strong>${q.completed || 0}</strong></div>
+          <div class="diag-row"><span>Cancelled</span><strong>${q.cancelled || 0}</strong></div>
+          <div class="diag-row"><span>Oldest queued</span><span class="muted">${fmtTime(q.oldest_queued_at)}</span></div>
+        </div>
+        ${(q.recent_failures || []).length ? `
+          <div style="margin-top:0.5rem">
+            <div class="muted" style="font-size:0.72rem;margin-bottom:0.2rem">Recent failures</div>
+            ${q.recent_failures.map((f) => `
+              <div class="diag-row"><span>#${f.job_id} ${escapeHtml(f.type || "")}</span>
+                <code style="font-size:0.7rem">${escapeHtml((f.error || "").slice(0,140))}</code>
+                <span class="muted" style="font-size:0.7rem">${escapeHtml(f.at || "")}</span>
+              </div>`).join("")}
+          </div>` : ""}
+      </article>`;
+    const depsCard = `
+      <article class="diag-card">
+        <div class="diag-head"><strong>System dependencies</strong>
+          <span class="diag-pill ${deps.some((d) => !d.available) ? "diag-fail" : "diag-ok"}">
+            ${deps.filter((d) => d.available).length}/${deps.length} present
+          </span>
+        </div>
+        <div class="diag-grid">
+          ${deps.map((d) => `
+            <div class="diag-row">
+              <span>${escapeHtml(d.name)}</span>
+              ${d.available
+                ? `<code style="font-size:0.7rem">${escapeHtml(d.path)}</code>`
+                : `<span class="diag-pill diag-fail">missing</span>`}
+            </div>`).join("")}
+          ${tpl ? `
+            <div class="diag-row"><span>Nuclei templates</span><strong>${tpl.templates_loaded ?? 0}</strong></div>
+            <div class="diag-row"><span>Last bootstrap</span><span class="muted" style="font-size:0.72rem">${escapeHtml(tpl.last_bootstrap_attempt || "—")} · ${escapeHtml(tpl.last_bootstrap_result || "—")}</span></div>
+          ` : ""}
+        </div>
+      </article>`;
+    summary.innerHTML = queueCard + depsCard;
+    return data;
+  } catch (err) {
+    summary.innerHTML = `<p class="muted" style="font-size:0.78rem">Could not load system health: ${escapeHtml(err.message || String(err))}</p>`;
+    return null;
+  }
+}
+
 async function loadScannerDiagnostics() {
+  const data = (await loadSystemHealthSummary()) || _systemHealthCache;
   const list = document.getElementById("scanner-diagnostics-list");
   if (!list) return;
   list.innerHTML = '<p class="muted" style="font-size:0.78rem">Loading scanner diagnostics…</p>';
   try {
-    const data = await api("/api/admin/scanner-diagnostics");
-    const scanners = data.scanners || [];
+    if (!data) throw new Error("system health unavailable");
+    const tpl = data.nuclei_templates || null;
+    const scanners = (data.scanners || []).map((s) => ({
+      ...s,
+      missing_deps: s.missing_dependencies || s.missing_deps || [],
+      partial_rate: (s.total_runs && s.total_runs > 0)
+        ? ((s.partial || 0) / s.total_runs)
+        : null,
+      nuclei: s.id === "nuclei" ? tpl : null,
+    }));
     if (!scanners.length) {
       list.innerHTML = '<p class="muted" style="font-size:0.78rem">No scanner data available yet.</p>';
       return;
@@ -8645,8 +8717,11 @@ async function loadScannerDiagnostics() {
       const partialPct = (s.partial_rate != null) ? `${(s.partial_rate * 100).toFixed(1)}%` : "—";
       const avg = s.avg_duration_ms != null ? `${Math.round(s.avg_duration_ms)} ms` : "—";
       const fail = s.last_failure
-        ? `<div class="diag-row"><span>Last failure</span><code>${escapeHtml(s.last_failure.message || "")}</code><span class="muted" style="font-size:0.7rem">${escapeHtml(s.last_failure.timestamp || "")}</span></div>`
+        ? `<div class="diag-row"><span>Last failure</span><code>${escapeHtml(s.last_failure.message || "")}</code><span class="muted" style="font-size:0.7rem">${escapeHtml(s.last_failure.timestamp || s.last_failure.at || "")}</span></div>`
         : `<div class="diag-row"><span>Last failure</span><span class="muted">none recorded</span></div>`;
+      const success = s.last_success
+        ? `<div class="diag-row"><span>Last success</span><span class="muted" style="font-size:0.72rem">scan #${s.last_success.scan_id} · ${escapeHtml(s.last_success.at || "")}</span></div>`
+        : `<div class="diag-row"><span>Last success</span><span class="muted">none recorded</span></div>`;
       const nucleiExtra = s.nuclei
         ? `<div class="diag-row"><span>Templates loaded</span><strong>${s.nuclei.templates_loaded ?? 0}</strong></div>
            <div class="diag-row"><span>Last bootstrap</span><span>${escapeHtml(s.nuclei.last_bootstrap_attempt || "—")} · ${escapeHtml(s.nuclei.last_bootstrap_result || "—")}</span></div>
@@ -8666,6 +8741,7 @@ async function loadScannerDiagnostics() {
             <div class="diag-row"><span>Installed path</span><code>${escapeHtml(s.installed_path || "—")}</code></div>
             <div class="diag-row"><span>Avg duration (last 50)</span><strong>${avg}</strong></div>
             <div class="diag-row"><span>Partial rate</span><strong>${partialPct}</strong></div>
+            ${success}
             ${missing}
             ${nucleiExtra}
             ${fail}

@@ -238,10 +238,23 @@ function flash(message, isError = false) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  let response;
+  try {
+    response = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      ...options,
+    });
+  } catch (fetchErr) {
+    if (fetchErr.name === "AbortError") {
+      throw new Error("Request timed out — please check your connection and try again.");
+    }
+    throw fetchErr;
+  } finally {
+    clearTimeout(timeoutId);
+  }
   if (response.status === 401 && !path.startsWith("/api/auth/")) {
     state.currentUser = null;
     showAuthScreen();
@@ -8529,12 +8542,16 @@ function setupAuthForms() {
     authError.style.display = "none";
     const email = document.getElementById("auth-email").value;
     const password = document.getElementById("auth-password").value;
+    const submitBtn = loginForm.querySelector("[type=submit]");
+    const originalLabel = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Signing in…"; }
     try {
       await doLogin(email, password);
       await routeAfterAuth();
     } catch (err) {
       authError.textContent = err.message;
       authError.style.display = "";
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = originalLabel; }
     }
   });
 
@@ -8544,12 +8561,16 @@ function setupAuthForms() {
     const name = document.getElementById("reg-name").value;
     const email = document.getElementById("reg-email").value;
     const password = document.getElementById("reg-password").value;
+    const submitBtn = registerForm.querySelector("[type=submit]");
+    const originalLabel = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Creating account…"; }
     try {
       await doRegister(name, email, password);
       await routeAfterAuth();
     } catch (err) {
       authError.textContent = err.message;
       authError.style.display = "";
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = originalLabel; }
     }
   });
 }

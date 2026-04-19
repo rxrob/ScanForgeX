@@ -3179,6 +3179,7 @@ function renderFixFirst(report) {
         <div>
           <p class="eyebrow">Fix these in order</p>
           <h3>Top ${ranked.length} ${ranked.length === 1 ? "issue" : "issues"} prioritized by business impact</h3>
+          ${report && report._scopeLabel ? `<p class="ff-scope-meta">${escapeHtml(report._scopeLabel)}</p>` : ""}
         </div>
       </header>
       <ol class="ff-list">${cards}</ol>
@@ -3216,11 +3217,14 @@ function renderHeroState() {
     return tb - ta;
   })[0];
 
-  // Rank unresolved findings by the same logic as Fix-First so the dashboard
-  // and the scan-detail page agree on what's "next".
+  // Rank unresolved findings by the EXACT same filter renderFixFirst uses,
+  // so the severity chip in the hero header and the Top Risks card it
+  // sits above can never disagree about how bad things are. (A finding
+  // marked remediation_status="fixed" but not yet verified by a re-scan
+  // is still a live risk and stays in both surfaces until resolved.)
   const openFindings = findings.filter((f) => {
     const sev = String(f.severity || "info").toLowerCase();
-    return sev !== "info" && f.observation_state !== "resolved" && f.remediation_status !== "fixed";
+    return sev !== "info" && f.observation_state !== "resolved";
   });
   const topThree = openFindings.slice().sort((a, b) => _rankFinding(b) - _rankFinding(a)).slice(0, 3);
 
@@ -3257,9 +3261,29 @@ function renderHeroState() {
   };
 
   const ctaScanId = lastScan && lastScan.id;
+  // Action-led wording. "Review" implies the user is about to do
+  // triage work, not just navigate; "Run a scan" already implies
+  // action so it stays as-is.
   const ctaHtml = ctaScanId
-    ? `<button type="button" class="hero-state-cta primary" data-action="open-report" data-scan-id="${ctaScanId}">Open latest report →</button>`
+    ? `<button type="button" class="hero-state-cta primary" data-action="open-report" data-scan-id="${ctaScanId}">Review latest findings →</button>`
     : `<button type="button" class="hero-state-cta primary" data-action="run-scan">Run a scan →</button>`;
+
+  // Compact severity chip computed from the same openFindings dataset
+  // that drives the Top Risks card below — guarantees the two surfaces
+  // never disagree about how bad things are.
+  let critCount = 0, highCount = 0;
+  openFindings.forEach((f) => {
+    const sev = String(f.severity || "info").toLowerCase();
+    if (sev === "critical") critCount++;
+    else if (sev === "high") highCount++;
+  });
+  const sevChipHtml = (critCount + highCount) > 0
+    ? `<span class="hero-state-sev-chip" title="Critical and high severity open findings across all assets">
+         ${critCount > 0 ? `<span class="hero-state-sev-crit">${critCount} critical</span>` : ""}
+         ${critCount > 0 && highCount > 0 ? `<span class="hero-state-sev-sep">·</span>` : ""}
+         ${highCount > 0 ? `<span class="hero-state-sev-high">${highCount} high</span>` : ""}
+       </span>`
+    : "";
 
   const sevPill = (sev) => `<span class="hero-state-pill hero-state-pill-${escapeHtml(sev)}">${escapeHtml(sev.toUpperCase())}</span>`;
 
@@ -3279,7 +3303,7 @@ function renderHeroState() {
   host.innerHTML = `
     <div class="hero-state-main">
       <p class="eyebrow">Workspace status</p>
-      <h2 class="hero-state-title">${escapeHtml(assetName)} <span class="hero-state-meta">${totalOpen} open finding${totalOpen === 1 ? "" : "s"} · last scan ${escapeHtml(lastScanLabel)}</span></h2>
+      <h2 class="hero-state-title">${escapeHtml(assetName)} ${sevChipHtml}<span class="hero-state-meta">${totalOpen} open finding${totalOpen === 1 ? "" : "s"} · last scan ${escapeHtml(lastScanLabel)}</span></h2>
       ${emptyHtml}
       <div class="hero-state-actions">${ctaHtml}</div>
     </div>`;
@@ -3323,10 +3347,28 @@ function renderDashboardTopRisks() {
   // renderFixFirst reads `report.scan_id` (not `report.scan.id`) for the
   // copy-payload footer and for the `scan_id:finding_id` copy-key, so we
   // pass it under that exact name. Both fields kept for forward-safety.
+  // _scopeLabel is rendered as a small meta line under the title so the
+  // user knows the card spans every asset and which scan it draws from —
+  // matches the same `latest` scan used to build the payload above.
+  const _fmtRel = (iso) => {
+    if (!iso) return "no scans yet";
+    const d = Date.parse(iso); if (!d) return "no scans yet";
+    const mins = Math.max(0, Math.round((Date.now() - d) / 60000));
+    if (mins < 1) return "just now";
+    if (mins < 60) return `${mins} min ago`;
+    const hrs = Math.round(mins / 60);
+    if (hrs < 24) return `${hrs} hr${hrs === 1 ? "" : "s"} ago`;
+    const days = Math.round(hrs / 24);
+    return `${days} day${days === 1 ? "" : "s"} ago`;
+  };
+  const scopeLabel = latest
+    ? `Across all assets · last scan ${_fmtRel(latest.completed_at || latest.created_at)}`
+    : `Across all assets`;
   const synthetic = {
     findings,
     scan_id: latest ? latest.id : null,
     scan: latest ? { id: latest.id } : null,
+    _scopeLabel: scopeLabel,
   };
   const html = (typeof renderFixFirst === "function") ? renderFixFirst(synthetic) : "";
   if (!html) {

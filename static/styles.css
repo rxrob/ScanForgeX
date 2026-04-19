@@ -8178,3 +8178,62 @@ body.has-hero-state #summary-cards .card.metric.severity-card > strong {
 #dashboard-fix-first .fix-first-card {
   margin-bottom: 16px;
 }
+
+/* ============================================================
+   Pass 3 — Signal consolidation & clarity
+   ============================================================ */
+
+/* Top Risks scope meta — small contextual line under the card title */
+.fix-first-card .ff-scope-meta {
+  margin: 4px 0 0 0;
+  font-size: 12px;
+  color: var(--muted, #6b7280);
+  letter-spacing: 0.01em;
+}
+
+/* Hero state severity chip (computed from the same dataset as Top Risks).
+   Visually distinct but compact — sits inline next to the asset name. */
+.hero-state-sev-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.18);
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.hero-state-sev-crit { color: #991b1b; }
+.hero-state-sev-high { color: #b45309; }
+.hero-state-sev-sep  { color: var(--muted, #9ca3af); font-weight: 400; }
+
+/* Visual elevation of the dashboard Top Risks card — slightly more
+   breathing room and contrast than the surrounding blocks so it
+   reads as the primary decision surface, without changing layout. */
+body.has-hero-state #dashboard-fix-first {
+  margin-top: 14px;
+  margin-bottom: 18px;
+}
+body.has-hero-state #dashboard-fix-first .fix-first-card {
+  border: 1px solid rgba(17, 24, 39, 0.12);
+  box-shadow: 0 4px 14px rgba(17, 24, 39, 0.06), 0 1px 2px rgba(17, 24, 39, 0.04);
+  padding: 22px 24px;
+  background: #fff;
+}
+body.has-hero-state #dashboard-fix-first .section-head {
+  margin-bottom: 14px;
+}
+
+/* Suppress redundant actionable summaries below the fold. The hero
+   state header + Top Risks card now own the "what should I do next"
+   surface; these legacy bars repeat the same signal in different
+   shapes and add scroll noise. They remain available on their own
+   detail pages — only the dashboard placement is suppressed. */
+body.has-hero-state #remediation-summary-bar,
+body.has-hero-state #remediation-widget,
+body.has-hero-state #security-summary-statement {
+  display: none !important;
+}

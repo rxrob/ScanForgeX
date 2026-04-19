@@ -3055,6 +3055,100 @@ function renderRemediationWidget(widget) {
 
 // Step 8 — On-screen "Recommended Actions" block, mirrored from the PDF.
 // Renders the `top_actions` array from /api/scans/{id}.
+// Part 4 — "Fix these in order". Ranks the top 3 actionable findings
+// directly from the scan's findings list and renders them with an
+// expandable "Show fix" panel and a one-click "Copy fix summary" button
+// for sharing with a developer. Reuses impactExplanation() for the
+// business-impact line and FINDING_HOW_TO_FIX for structured guidance.
+const _SEV_RANK = { critical: 5, high: 4, medium: 3, low: 2, info: 1 };
+function _rankFinding(f) {
+  const sev = _SEV_RANK[String(f.severity || "info").toLowerCase()] || 0;
+  // Prefer new findings over recurring/resolved when severity ties.
+  const stateBoost = f.observation_state === "new" ? 0.3
+                   : f.observation_state === "recurring" ? 0.1
+                   : 0;
+  return sev + stateBoost;
+}
+function renderFixFirst(report) {
+  const findings = (report && Array.isArray(report.findings)) ? report.findings : [];
+  // Skip resolved findings and pure-info noise — the user wants action items.
+  const actionable = findings.filter((f) => {
+    const sev = String(f.severity || "info").toLowerCase();
+    if (sev === "info") return false;
+    if (f.observation_state === "resolved") return false;
+    return true;
+  });
+  if (!actionable.length) return "";
+  const ranked = actionable.slice().sort((a, b) => _rankFinding(b) - _rankFinding(a)).slice(0, 3);
+  const cards = ranked.map((f, idx) => {
+    const sev = String(f.severity || "info").toLowerCase();
+    const sevLabel = sev.toUpperCase();
+    const impact = (function () { try { return impactExplanation(f); } catch (_) { return ""; } })();
+    const title = f.title || f.rule_id || "Untitled finding";
+    const recommendation = (f.recommendation || f.remediation || "").trim();
+    const fix = (typeof FINDING_HOW_TO_FIX !== "undefined" && f.rule_id) ? FINDING_HOW_TO_FIX[f.rule_id] : null;
+    const fixSummary = (fix && fix.summary) || recommendation || "No specific remediation guidance recorded for this rule yet.";
+    const fixExample = (fix && fix.example) || "";
+    const affected = f.url || (f.metadata && (f.metadata.affected_url || f.metadata.url)) || "";
+    // Bundle for the developer-friendly clipboard copy.
+    const copyPayload = [
+      `Issue: ${title}`,
+      `Severity: ${sevLabel}`,
+      `Why it matters: ${impact}`,
+      affected ? `Affected: ${affected}` : "",
+      "",
+      `Recommendation:`,
+      fixSummary,
+      fixExample ? "" : "",
+      fixExample ? `Example:` : "",
+      fixExample,
+      "",
+      `— Generated from SiteWatch scan #${report && report.scan_id ? report.scan_id : ""}`,
+    ].filter((s) => s !== null && s !== undefined).join("\n");
+    // Stash the payload on the button via data-attr (base64 to survive HTML).
+    const encoded = (function () {
+      try { return btoa(unescape(encodeURIComponent(copyPayload))); }
+      catch (_) { return ""; }
+    })();
+    return `
+      <li class="ff-item ff-sev-${escapeHtml(sev)}">
+        <div class="ff-rank" aria-hidden="true">${idx + 1}</div>
+        <div class="ff-body">
+          <div class="ff-head">
+            <span class="ff-sev-badge ff-sev-badge-${escapeHtml(sev)}">${escapeHtml(sevLabel)}</span>
+            <h4 class="ff-title">${escapeHtml(title)}</h4>
+          </div>
+          <p class="ff-impact">${escapeHtml(impact)}</p>
+          ${affected ? `<p class="ff-affected"><span class="ff-label">Affected:</span> <code>${escapeHtml(affected)}</code></p>` : ""}
+          <details class="ff-details">
+            <summary class="ff-show-fix">Show fix</summary>
+            <div class="ff-fix-body">
+              <p class="ff-fix-summary">${escapeHtml(fixSummary)}</p>
+              ${fixExample ? `<pre class="ff-fix-code"><code>${escapeHtml(fixExample)}</code></pre>` : ""}
+              <div class="ff-fix-actions">
+                <button type="button" class="ff-copy-btn" data-fix-payload="${encoded}">
+                  Copy fix summary for developer
+                </button>
+                <span class="ff-copy-status" aria-live="polite"></span>
+              </div>
+            </div>
+          </details>
+        </div>
+      </li>`;
+  }).join("");
+  return `
+    <section class="card fix-first-card no-print" data-fix-first="1">
+      <header class="section-head">
+        <div>
+          <p class="eyebrow">Fix these in order</p>
+          <h3>Top ${ranked.length} ${ranked.length === 1 ? "issue" : "issues"} prioritized by business impact</h3>
+        </div>
+      </header>
+      <ol class="ff-list">${cards}</ol>
+    </section>
+  `;
+}
+
 function renderTopActions(report) {
   const actions = (report && report.top_actions) || [];
   if (!actions.length) return "";
@@ -6780,7 +6874,12 @@ function renderScanDetail() {
   // Step 8 — Recommended Actions block (mirrors the PDF section). Above
   // change-tracking so the operator sees "what to do next" before "what
   // changed since last scan".
-  const topActionsHtml = renderTopActions(report);
+  // Part 4 — render the new "Fix these in order" card. When it produces
+  // content (i.e. the scan has actionable findings), suppress the older
+  // flat `top_actions` table so we don't show two stacked CTAs that say
+  // the same thing.
+  const fixFirstHtml = renderFixFirst(report);
+  const topActionsHtml = fixFirstHtml ? "" : renderTopActions(report);
 
   detailEl.innerHTML = `
     ${internal(progressBanner)}
@@ -6788,6 +6887,7 @@ function renderScanDetail() {
 
     ${execRiskBlockHtml}
     ${secScoreBlockHtml}
+    ${fixFirstHtml}
     ${topActionsHtml}
     ${changeTrackingHtml}
 
@@ -10867,6 +10967,43 @@ async function captureTrustSnapshot() {
     const dismiss = document.getElementById("pdf-error-dismiss");
     if (dismiss) dismiss.addEventListener("click", () => box.remove());
   }
+  // Part 4 — "Copy fix summary" handler. Reads the base64-encoded payload
+  // off the button (set by renderFixFirst) and copies a developer-ready
+  // multi-line summary to the clipboard. Falls back to legacy execCommand
+  // when the async clipboard API is unavailable (older Safari, http://).
+  document.addEventListener("click", async (event) => {
+    const btn = event.target.closest && event.target.closest(".ff-copy-btn");
+    if (!btn) return;
+    event.preventDefault();
+    const encoded = btn.getAttribute("data-fix-payload") || "";
+    let text = "";
+    try { text = decodeURIComponent(escape(atob(encoded))); } catch (_) { text = ""; }
+    if (!text) return;
+    const status = btn.parentElement && btn.parentElement.querySelector(".ff-copy-status");
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "absolute";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+    } catch (_) { ok = false; }
+    if (status) {
+      status.textContent = ok ? "Copied — paste into Slack, email, or a ticket." : "Copy failed — select the text manually.";
+      status.style.color = ok ? "#15803d" : "#b91c1c";
+      setTimeout(() => { if (status) status.textContent = ""; }, 4000);
+    }
+  }, true);
+
   document.addEventListener("click", async (event) => {
     const anchor = event.target.closest && event.target.closest('a[href*="/report.pdf"]');
     if (!anchor) return;

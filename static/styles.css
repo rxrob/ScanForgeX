@@ -8637,6 +8637,127 @@ body.exec-mode .nav-links a[href="#scanners"],
 body.exec-mode .nav-links a[href="#auth-profiles"],
 body.exec-mode .nav-links a[href="#test-target"] { display: none; }
 
+/* ─────────────────────────────────────────────────────────────────────────────
+   Client-Ready Report Mode
+   Wraps the existing asset detail in a print-safe, share-ready layout.
+   Activated by the "Report Mode" toggle on the hero. Stacks on top of
+   exec-mode (operator clutter already hidden) and adds:
+     • Light, paper-style canvas
+     • Cover header ("Authorized Security Assessment / Prepared for …")
+     • Hidden site chrome (marketing nav, workspace nav, other dashboard cards)
+     • Page-break-aware sections so File→Print produces a clean PDF
+   ───────────────────────────────────────────────────────────────────────── */
+
+.threat-hero__toggles { display: inline-flex; gap: 8px; margin-left: auto; }
+.threat-hero__report-toggle {
+  font-size: 12px; font-weight: 600; letter-spacing: 0.04em;
+  text-transform: uppercase; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid currentColor; background: transparent; color: inherit;
+  cursor: pointer; opacity: 0.85;
+}
+.threat-hero__report-toggle:hover { opacity: 1; }
+.threat-hero__report-toggle[aria-pressed="true"] {
+  background: rgba(255,255,255,0.18); opacity: 1;
+}
+
+/* Report cover — only rendered when report mode is on. */
+.report-cover {
+  background: #ffffff;
+  color: #111827;
+  border: 1px solid #d1d5db;
+  border-radius: 14px;
+  padding: 36px 40px 32px;
+  margin: 0 0 20px;
+  font-family: Georgia, "Times New Roman", serif;
+}
+.report-cover__eyebrow {
+  margin: 0 0 8px; font-family: -apple-system, "Segoe UI", sans-serif;
+  font-size: 11px; font-weight: 700; letter-spacing: 0.18em;
+  text-transform: uppercase; color: #6b7280;
+}
+.report-cover__title {
+  margin: 0 0 20px; font-size: 28px; line-height: 1.2;
+  font-weight: 700; color: #0f172a;
+}
+.report-cover__meta {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 24px; margin: 0 0 18px; padding: 16px 0;
+  border-top: 1px solid #e5e7eb; border-bottom: 1px solid #e5e7eb;
+}
+.report-cover__meta div { margin: 0; }
+.report-cover__meta dt {
+  font-family: -apple-system, "Segoe UI", sans-serif;
+  font-size: 10px; font-weight: 700; letter-spacing: 0.14em;
+  text-transform: uppercase; color: #6b7280; margin-bottom: 4px;
+}
+.report-cover__meta dd { margin: 0; font-size: 15px; color: #111827; }
+.report-cover__note {
+  margin: 0; font-size: 13px; line-height: 1.55; color: #4b5563;
+  font-style: italic;
+}
+
+/* Report mode — global presentation rules.
+   Self-contained: re-applies exec-mode operator hides so that turning
+   exec-mode off (via its own toggle) cannot expose operator sections in a
+   client-facing report. Also hides the exec toggle while report mode is on. */
+body.report-mode [data-buyer-hide="operator"] { display: none !important; }
+body.report-mode #scan-controls,
+body.report-mode #scan-policy,
+body.report-mode #scanner-catalog,
+body.report-mode #raw-evidence,
+body.report-mode #tool-diagnostics,
+body.report-mode #informational-output,
+body.report-mode #raw-artifacts { display: none !important; }
+body.report-mode .nav-links a[href="#scans"],
+body.report-mode .nav-links a[href="#scanners"],
+body.report-mode .nav-links a[href="#auth-profiles"],
+body.report-mode .nav-links a[href="#test-target"] { display: none; }
+body.report-mode .threat-hero__exec-toggle { display: none !important; }
+body.report-mode { background: #f3f4f6 !important; }
+body.report-mode .marketing-nav,
+body.report-mode #workspace-nav,
+body.report-mode .marketing-footer,
+body.report-mode #section-overview,
+body.report-mode #section-zap,
+body.report-mode #section-attack-surface,
+body.report-mode #section-protection,
+body.report-mode #section-assets > .card:first-child,
+body.report-mode #section-jobs,
+body.report-mode #section-alerts,
+body.report-mode #section-scans,
+body.report-mode #section-scanners,
+body.report-mode #section-test-target,
+body.report-mode #section-auth-profiles,
+body.report-mode #section-findings,
+body.report-mode #section-discovery { display: none !important; }
+body.report-mode main, body.report-mode .workspace-main { padding-top: 0 !important; }
+body.report-mode #section-assets .card,
+body.report-mode #asset-detail .card {
+  background: #ffffff !important; color: #111827;
+  border: 1px solid #e5e7eb; box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+}
+body.report-mode #asset-detail { gap: 18px; }
+body.report-mode #asset-detail > * { page-break-inside: avoid; break-inside: avoid; }
+body.report-mode #asset-detail .threat-hero { page-break-after: auto; }
+body.report-mode .threat-hero__report-toggle[aria-pressed="true"] {
+  background: rgba(255,255,255,0.28);
+}
+
+/* Print rules — File → Print produces a clean PDF. */
+@media print {
+  body.report-mode {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  body.report-mode .marketing-nav,
+  body.report-mode #workspace-nav,
+  body.report-mode .threat-hero__toggles { display: none !important; }
+  body.report-mode #asset-detail > * { page-break-inside: avoid; }
+  body.report-mode .report-cover { page-break-after: always; border: none; }
+  body.report-mode .threat-hero { box-shadow: none; }
+  @page { margin: 18mm; }
+}
+
 /* Internal-only demo page banner. */
 .demo-internal-banner {
   background: #f5c459;

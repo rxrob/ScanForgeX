@@ -4623,14 +4623,20 @@ function _threatHeroHtml(ts) {
   const isSafe = tone === "safe";
   const icon = isSafe ? "&#10003;" : tone === "critical" ? "&#9888;" : "&#9679;";
   const execActive = document.body.classList.contains("exec-mode");
+  const reportActive = document.body.classList.contains("report-mode");
   return `
-    <section class="threat-hero threat-hero--${tone}" aria-label="Security Assessment" data-asset-id="${escapeHtml(String(ts.asset_id ?? ""))}">
+    <section class="threat-hero threat-hero--${tone}" aria-label="Security Assessment" data-asset-id="${escapeHtml(String(ts.asset_id ?? ""))}" data-asset-name="${escapeHtml(ts.asset_name || "")}">
       <header class="threat-hero__top">
         <span class="threat-hero__eyebrow">Security Assessment</span>
         <span class="threat-hero__asset">${escapeHtml(ts.asset_name || "")}</span>
-        <button type="button" class="threat-hero__exec-toggle" data-exec-toggle aria-pressed="${execActive ? "true" : "false"}">
-          ${execActive ? "Exit Executive View" : "Executive View"}
-        </button>
+        <span class="threat-hero__toggles">
+          <button type="button" class="threat-hero__exec-toggle" data-exec-toggle aria-pressed="${execActive ? "true" : "false"}">
+            ${execActive ? "Exit Executive View" : "Executive View"}
+          </button>
+          <button type="button" class="threat-hero__report-toggle" data-report-toggle aria-pressed="${reportActive ? "true" : "false"}">
+            ${reportActive ? "Exit Report Mode" : "Report Mode"}
+          </button>
+        </span>
       </header>
       <div class="threat-hero__verdict">
         <span class="threat-hero__icon" aria-hidden="true">${icon}</span>
@@ -4669,6 +4675,8 @@ async function loadThreatSummary(assetId) {
     if (!current || String(current.dataset.assetId) !== String(assetId)) return;
     current.outerHTML = _threatHeroHtml(ts);
     _bindExecToggle();
+    _bindReportToggle();
+    _renderReportCover();
     loadNextSteps(assetId);
   } catch (err) {
     const current = document.getElementById("threat-summary-hero");
@@ -4726,14 +4734,71 @@ function _bindExecToggle() {
   });
 }
 
-// Restore exec-mode preference on load.
-(function _restoreExecMode() {
+// Restore exec-mode / report-mode preference on load.
+// Invariant: report-mode always implies exec-mode (operator clutter hidden).
+(function _restoreModes() {
   try {
-    if (localStorage.getItem("sw_exec_mode") === "1") {
-      document.body.classList.add("exec-mode");
+    const reportOn = localStorage.getItem("sw_report_mode") === "1";
+    const execOn = reportOn || localStorage.getItem("sw_exec_mode") === "1";
+    if (execOn) document.body.classList.add("exec-mode");
+    if (reportOn) {
+      document.body.classList.add("report-mode");
+      localStorage.setItem("sw_exec_mode", "1");
     }
   } catch (_) {}
 })();
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Client-Ready Report Mode — presentation-only wrapper around existing data.
+// Injects an "Authorized Security Assessment" cover header above the hero,
+// applies a print-safe layout, and ensures File→Print produces a clean PDF.
+// No backend, scoring, or contract changes.
+// ─────────────────────────────────────────────────────────────────────────────
+
+function _bindReportToggle() {
+  const btn = document.querySelector("[data-report-toggle]");
+  if (!btn || btn.dataset.bound === "1") return;
+  btn.dataset.bound = "1";
+  btn.addEventListener("click", () => {
+    const on = !document.body.classList.contains("report-mode");
+    document.body.classList.toggle("report-mode", on);
+    if (on) document.body.classList.add("exec-mode");
+    try {
+      localStorage.setItem("sw_report_mode", on ? "1" : "0");
+      if (on) localStorage.setItem("sw_exec_mode", "1");
+    } catch (_) {}
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    btn.textContent = on ? "Exit Report Mode" : "Report Mode";
+    _renderReportCover();
+  });
+}
+
+function _renderReportCover() {
+  const existing = document.getElementById("report-cover");
+  if (existing) existing.remove();
+  if (!document.body.classList.contains("report-mode")) return;
+  const hero = document.querySelector("#asset-detail .threat-hero");
+  if (!hero) return;
+  const assetName = hero.getAttribute("data-asset-name") || "";
+  const today = new Date().toLocaleDateString(undefined, {
+    year: "numeric", month: "long", day: "numeric",
+  });
+  const cover = document.createElement("section");
+  cover.id = "report-cover";
+  cover.className = "report-cover";
+  cover.setAttribute("aria-label", "Report cover");
+  cover.innerHTML = `
+    <p class="report-cover__eyebrow">Authorized Security Assessment</p>
+    <h1 class="report-cover__title">${escapeHtml(assetName)}</h1>
+    <dl class="report-cover__meta">
+      <div><dt>Prepared for</dt><dd>${escapeHtml(assetName)}</dd></div>
+      <div><dt>Assessment date</dt><dd>${escapeHtml(today)}</dd></div>
+      <div><dt>Prepared by</dt><dd>SiteWatch &mdash; scanforgex.com</dd></div>
+    </dl>
+    <p class="report-cover__note">This assessment was conducted with explicit authorization from the asset owner. Findings reflect the most recent verified scan and are intended for the recipient&rsquo;s internal review.</p>
+  `;
+  hero.parentNode.insertBefore(cover, hero);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Business insight mapping — derived from rule_id + severity + category.

@@ -4740,6 +4740,7 @@ async function loadNextSteps(assetId) {
       // Still surface remediation progress (e.g. all clear / completed counts)
       // even when no open recommendations exist for this asset.
       _renderRemediationProgress(assetId, fp, []);
+      _renderRemediationOwnership(assetId, fp, []);
       loadTrendProgress(assetId);
       return;
     }
@@ -4781,12 +4782,14 @@ async function loadNextSteps(assetId) {
     // Render the Remediation Progress section using existing finding statuses
     // and the same fix-plan payload — no new endpoints, no invented workflow.
     _renderRemediationProgress(assetId, fp, steps);
+    _renderRemediationOwnership(assetId, fp, steps);
     loadTrendProgress(assetId);
   } catch (err) {
     // Silent — the hero still tells the buyer what to do next.
     const cur = document.getElementById("threat-next-steps");
     if (cur) cur.hidden = true;
     _renderRemediationProgress(assetId, null, []);
+    _renderRemediationOwnership(assetId, null, []);
     loadTrendProgress(assetId);
   }
 }

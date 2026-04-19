@@ -8925,6 +8925,74 @@ body.report-mode .remediation-progress__recent-list li::before { color: #15803d;
 .report-footer__sep { opacity: 0.5; }
 
 /* ───────────────────────────────────────────────────────────────────────────
+   Remediation Ownership — recommendation -> responsible team + status
+   ─────────────────────────────────────────────────────────────────────────── */
+.rem-ownership {
+  margin: 16px 0 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 12px;
+  background: var(--surface, #fff);
+}
+.rem-ownership__head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; margin-bottom: 10px;
+}
+.rem-ownership__eyebrow {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--muted, #6b7280);
+}
+.rem-ownership__sub { font-size: 12px; color: var(--muted, #6b7280); }
+.rem-ownership__table { display: flex; flex-direction: column; }
+.rem-ownership__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 0.8fr minmax(0, 1.2fr);
+  gap: 12px; padding: 10px 0;
+  border-top: 1px solid var(--border, #e5e7eb);
+  align-items: center; font-size: 13px;
+}
+.rem-ownership__row--head {
+  border-top: none;
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--muted, #6b7280); font-weight: 700;
+  padding-top: 0;
+}
+.rem-ownership__rec { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.rem-ownership__num {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 22px; height: 22px; border-radius: 999px;
+  background: var(--surface-alt, #f3f4f6); color: var(--ink, #111827);
+  font-size: 11px; font-weight: 700;
+}
+.rem-ownership__title { font-weight: 600; color: var(--ink, #111827); }
+.rem-ownership__owner { color: var(--ink, #111827); }
+.rem-ownership__status {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 3px 10px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
+  width: fit-content;
+}
+.rem-ownership__status--good    { background: #dcfce7; color: #166534; }
+.rem-ownership__status--warn    { background: #fef3c7; color: #92400e; }
+.rem-ownership__status--neutral { background: #e5e7eb; color: #374151; }
+.rem-ownership__remaining { color: var(--muted, #6b7280); }
+.rem-ownership__note { margin: 10px 0 0; font-size: 12px; }
+
+body.report-mode .rem-ownership {
+  background: #fff; border-color: #d1d5db; color: #111827;
+  page-break-inside: avoid;
+}
+body.report-mode .rem-ownership__eyebrow,
+body.report-mode .rem-ownership__sub,
+body.report-mode .rem-ownership__remaining,
+body.report-mode .rem-ownership__row--head { color: #4b5563; }
+body.report-mode .rem-ownership__num { background: #e5e7eb; color: #111827; }
+
+@media print {
+  .rem-ownership { page-break-inside: avoid; }
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
    Trend + Proof — Progress Over Time
    ─────────────────────────────────────────────────────────────────────────── */
 .trend-progress {

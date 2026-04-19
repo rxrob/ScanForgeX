@@ -51,6 +51,11 @@
   .panel p { line-height: 1.55; color: #1f2937; margin: 0 0 8px; }
 
   .next-steps { margin: 0; padding-left: 1.2rem; }
+  .own-teams { margin-top: 16px; padding-top: 14px; border-top: 1px dashed #d1d5db; }
+  .own-teams__eyebrow { display:block; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6b7280; margin-bottom:6px; }
+  .own-teams__lead { margin: 0 0 8px; color:#374151; font-size: 13px; }
+  .own-teams__list { margin: 0; padding-left: 1.1rem; font-size: 13px; color:#111827; }
+  .own-teams__list li { margin: 2px 0; }
   .next-steps li { margin: 0.35rem 0; line-height: 1.55; color: #1f2937; }
 
   /* Business Impact list */
@@ -189,6 +194,15 @@
       <span class="eyebrow">Recommended Next Steps</span>
       <h2>What to do next</h2>
       <ol class="next-steps" id="next-steps"></ol>
+      <div class="own-teams" aria-label="Responsible teams">
+        <span class="own-teams__eyebrow">Responsible Teams</span>
+        <p class="own-teams__lead">Route the items above to the team that maintains each layer of this site:</p>
+        <ul class="own-teams__list">
+          <li><strong>Web application owner</strong> &mdash; site code, content, and security headers</li>
+          <li><strong>Identity / authentication owner</strong> &mdash; login, sessions, and access controls</li>
+          <li><strong>Infrastructure / hosting owner</strong> &mdash; DNS, TLS, hosting, and network exposure</li>
+        </ul>
+      </div>
     </section>
 
     <!-- 5. Remediation Progress -->

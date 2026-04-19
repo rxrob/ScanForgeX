@@ -1128,11 +1128,54 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                  status=HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
+        # Tier 4 — Executive Security Narrative Layer. Pure interpretation
+        # over the Tier 3 fix-plan + the trust scorecard. Does not recompute
+        # scoring, does not duplicate DB reads beyond what fix_plan / trust
+        # already perform.
+        if parsed_url.path == "/api/executive-summary":
+            if not self._require_permission("report.view"):
+                return
+            from sitewatch import executive_summary as _es
+            params = parse_qs(parsed_url.query)
+            asset_id = None
+            if params.get("asset_id"):
+                try:
+                    asset_id = int(params["asset_id"][0])
+                except (ValueError, TypeError):
+                    self._json_error("invalid_asset_id", "Invalid asset id",
+                                     category="validation", phase="request")
+                    return
+            db = self.server.state.database
+            if asset_id is not None and not db.get_asset(asset_id):
+                self._json_error("not_found", "Asset not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+                return
+            try:
+                _es_payload = _es.build_executive_summary(db, asset_id)
+                # Same scrub as /api/fix-plan: strip any leading-underscore
+                # keys before serializing to the HTTP client.
+                _es_public = {k: v for k, v in _es_payload.items() if not k.startswith("_")}
+                self._json_response(_es_public)
+            except Exception as exc:
+                self.server.state.logger.error(
+                    "[EXEC_SUMMARY] %s failed: %s", parsed_url.path, exc, exc_info=True,
+                )
+                self._json_error("executive_summary_failed",
+                                 "Failed to build executive summary",
+                                 category="internal", phase="request",
+                                 status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
         # Tier 3 — Fix prioritization & decision engine. Synthesis lives in
         # ``sitewatch.fix_plan`` and reads only from existing repositories
         # (findings, attack surface, asset, attack chains). Same auth tier
         # and IDOR guard as /api/attack-chains.
         if parsed_url.path == "/api/fix-plan":
+            # NB: build_fix_plan returns an internal `_context` block (raw
+            # surface URLs etc.) intended ONLY for in-process consumption
+            # by Tier 4. It is stripped below before serializing to the
+            # client to prevent leaking the internal endpoint map.
             if not self._require_permission("report.view"):
                 return
             from sitewatch import fix_plan as _fp
@@ -1152,7 +1195,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                  status=HTTPStatus.NOT_FOUND)
                 return
             try:
-                self._json_response(_fp.build_fix_plan(db, asset_id))
+                _plan = _fp.build_fix_plan(db, asset_id)
+                # Strip every leading-underscore key (today: `_context`).
+                # These carry raw URLs / internal denominators meant only for
+                # sibling Tier-4 in-process consumers, never for HTTP clients.
+                _public_plan = {k: v for k, v in _plan.items() if not k.startswith("_")}
+                self._json_response(_public_plan)
             except Exception as exc:
                 self.server.state.logger.error(
                     "[FIX_PLAN] %s failed: %s", parsed_url.path, exc, exc_info=True,

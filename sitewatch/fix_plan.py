@@ -496,6 +496,11 @@ def build_fix_plan(db: Any,
             now_ts=now_ts,
         )
         impact = business_impact(f, chains_for_f)
+        # Whether this finding sits on the public attack surface — surfaced
+        # so Tier 4 (executive_summary) can classify Active vs Latent Risk
+        # without needing to re-load the surface or echo raw URLs.
+        on_surface = bool((f.get("url") or "").strip()) \
+            and (f.get("url") in surface_urls)
         entry = {
             "finding_id": fid,
             "rule_id": f.get("rule_id"),
@@ -503,6 +508,7 @@ def build_fix_plan(db: Any,
             "severity": _sev(f),
             "category": _category(f),
             "remediation_status": _status(f),
+            "on_surface": on_surface,
             "priority": priority,
             "chain_impact": {
                 "chain_count": len(chains_for_f),
@@ -549,4 +555,11 @@ def build_fix_plan(db: Any,
         "prioritized_findings": public_prioritized,
         "fix_plan_steps": fix_plan_steps,
         "chains": chains,  # Echoed so the UI doesn't have to call /api/attack-chains too.
+        # Tier 4 (executive_summary) consumes this block instead of re-loading
+        # the asset row + attack surface — avoids duplicate DB calls.
+        "_context": {
+            "surface_summary": (surface or {}).get("summary") or {},
+            "surface_urls": sorted(surface_urls),
+            "threat_blocking_active": bool((asset or {}).get("threat_blocking_active")),
+        },
     }

@@ -403,23 +403,29 @@
   function renderTrend(change) {
     var panel = $("trend-panel");
     if (!change || !change.available) { panel.hidden = true; return; }
+    // Backend emits one of: improving|decreased / worsening|increased /
+    // stable / mixed. Map both vocabularies so the verdict pill is correct
+    // regardless of which producer wrote the comparison.
     var trend = String(change.risk_trend || "stable").toLowerCase();
     var verdict, tone, summary;
     var newC = Number(change.new_count || 0);
     var resC = Number(change.resolved_count || 0);
     var recC = Number(change.recurring_count || 0);
-    if (trend === "improving") {
+    if (trend === "improving" || trend === "decreased") {
       verdict = "Improving"; tone = "good";
       summary = (resC > 0 && newC === 0)
         ? "Risk is decreasing as issues are being resolved."
         : (resC > 0 && newC > 0)
           ? "Risk is decreasing overall — resolved items outpace new ones."
           : "Overall exposure is trending down since the last assessment.";
-    } else if (trend === "worsening") {
+    } else if (trend === "worsening" || trend === "increased") {
       verdict = "Regressed"; tone = "warn";
       summary = (newC > 0 && resC === 0)
         ? "New issues have appeared since the last assessment."
         : "Exposure has increased since the last assessment.";
+    } else if (trend === "mixed") {
+      verdict = "Mixed change"; tone = "warn";
+      summary = "Posture shifted in both directions — see counts below.";
     } else {
       verdict = "No meaningful change"; tone = "neutral";
       summary = "Exposure remains largely unchanged since the last assessment.";
@@ -586,8 +592,12 @@
     hide("loading"); hide("password"); hide("error");
     show("report");
 
-    // Re-show all panels in case we came back from index view.
-    ["impact-panel", "next-steps-panel", "appendix-panel", "evidence-panel"].forEach(function(id) {
+    // Re-show all panels in case we came back from index view. Both
+    // rem-panel and trend-panel ALSO get .hidden cleared here — their later
+    // visibility is controlled via the HTML `hidden` attribute by their
+    // renderers, and a lingering .hidden CSS class would override that.
+    ["impact-panel", "next-steps-panel", "appendix-panel", "evidence-panel",
+     "rem-panel", "trend-panel"].forEach(function(id) {
       $(id).classList.remove("hidden");
     });
     $("exec-summary").classList.remove("hidden");

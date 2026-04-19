@@ -888,6 +888,18 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             except (ValueError, TypeError):
                 self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
                 return
+            # IDOR hardening — when asset_id is supplied, confirm the
+            # asset exists. Without this, list_scans(asset_id=X)
+            # silently returns rows where asset_id=X regardless of
+            # ownership; today X is empty for unknown ids, but the
+            # moment a second tenant's asset is created with that id,
+            # this endpoint would leak their scans to anyone passing
+            # the right number.
+            if asset_id is not None and not self.server.state.database.get_asset(asset_id):
+                self._json_error("not_found", "Asset not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+                return
             self._json_response({"scans": self.server.state.database.list_scans(asset_id)})
             return
 
@@ -901,6 +913,16 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 return
             if not group_id:
                 self._json_error("invalid_group_id", "Invalid scan group id", category="validation", phase="request")
+                return
+            # IDOR hardening — _scan_group_payload returns a default
+            # "completed/empty" envelope for any string, including
+            # group ids that don't exist. Reject unknown group ids
+            # with 404 so the endpoint can't be used as an oracle and
+            # so future tenants' group ids can't be probed.
+            if not self.server.state.database.list_scans_by_group(group_id):
+                self._json_error("not_found", "Scan group not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
                 return
             self._json_response(self._scan_group_payload(group_id))
             return
@@ -988,6 +1010,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                  category="validation", phase="request")
                 return
             db = self.server.state.database
+            # IDOR hardening — verify asset existence before scoping
+            # the recommendations query, matching /api/scans + trust.
+            if asset_id is not None and not db.get_asset(asset_id):
+                self._json_error("not_found", "Asset not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+                return
             findings = (db.list_open_findings_for_asset(asset_id)
                         if asset_id is not None else db.list_open_findings_all())
             recos = derive_recommendations(findings)
@@ -1091,6 +1120,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 asset_id = int(params["asset_id"][0]) if params.get("asset_id") else None
             except (ValueError, TypeError):
                 self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
+                return
+            # IDOR hardening — verify asset existence before scoping
+            # findings, matching /api/scans + trust endpoints.
+            if asset_id is not None and not self.server.state.database.get_asset(asset_id):
+                self._json_error("not_found", "Asset not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
                 return
             remediation_status = params.get("remediation_status", [None])[0] or None
             assignee_uid_raw = params.get("assignee_user_id", [""])[0]

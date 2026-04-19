@@ -24,6 +24,7 @@ Honesty constraints baked in:
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -63,8 +64,20 @@ def _parse_iso(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        # SiteWatch stores UTC ISO 8601 with trailing Z.
-        return datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+        # SiteWatch stores UTC ISO 8601 — usually with trailing 'Z', sometimes
+        # with explicit '+00:00', and occasionally with milliseconds. Use
+        # fromisoformat (3.11+) which handles all of those without losing
+        # precision. Fall back to a tolerant strptime as last resort.
+        s = str(value).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(s)
+        except ValueError:
+            dt = datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S")
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
     except (ValueError, TypeError):
         return None
 
@@ -243,7 +256,9 @@ def compute_scorecard(db, asset_id: int | None = None) -> dict[str, Any]:
     id_score, id_count = _score_identity(findings)
     prot_score, prot_text = _score_protection(asset, blocked_24h)
 
-    overall = round((vuln_score * 0.5) + (id_score * 0.3) + (prot_score * 0.2))
+    # Defensive clamp: weights sum to 1.0 today but if anyone tweaks them the
+    # output must still fit the 0–100 contract that the UI / grade fn assumes.
+    overall = max(0, min(100, round((vuln_score * 0.5) + (id_score * 0.3) + (prot_score * 0.2))))
 
     scan_count, days_since = _scan_signal(db, asset_id)
     confidence = confidence_label(scan_count, days_since)
@@ -416,12 +431,20 @@ def compute_compliance(db, asset_id: int | None = None) -> list[dict[str, Any]]:
 # Public: shareable client-safe snapshot
 # ---------------------------------------------------------------------------
 
+_TITLE_TAIL_RE = re.compile(
+    r"\s+(?:at|on|for|in)\s+(?:https?://|ftp://|www\.|/|\d{1,3}(?:\.\d{1,3}){3})",
+    re.IGNORECASE,
+)
+
+
 def _safe_finding_title(title: str) -> str:
     """Strip URLs, IPs, and request payloads from a finding title so it stays
-    presentable to a non-technical client."""
+    presentable to a non-technical client. Only truncates when an English
+    preposition is followed by clearly technical content (URL, path, or IP) —
+    natural phrasings like "SQL Injection on login page" stay intact."""
     if not title:
         return "Security finding"
-    safe = title.split(" at ")[0].split(" on ")[0]
+    safe = _TITLE_TAIL_RE.split(title, maxsplit=1)[0]
     safe = safe.split(" — ")[0].split(" -- ")[0]
     return safe.strip()[:120] or "Security finding"
 

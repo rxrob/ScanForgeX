@@ -388,5 +388,70 @@
   loadData();
 })();
 </script>
+<script>
+// Friendly PDF download UX — mirrors the main app interceptor so public
+// share-link viewers get a loading state and a readable error message
+// instead of a raw JSON blob if PDF generation ever fails.
+(function () {
+  function showErr(anchor, message) {
+    var box = document.getElementById("pdf-download-error");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "pdf-download-error";
+      box.setAttribute("role", "alert");
+      box.style.cssText = "margin:12px 0;padding:12px 14px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#7f1d1d;font-size:14px;line-height:1.45;";
+      var parent = anchor.parentElement || document.body;
+      parent.appendChild(box);
+    }
+    box.innerHTML = '<strong>Couldn\u2019t generate the PDF.</strong> ' + (message ? String(message).replace(/[<>]/g, "") : "Please try again in a moment.") + ' <button type="button" id="pdf-error-dismiss" style="margin-left:8px;background:none;border:none;color:#7f1d1d;text-decoration:underline;cursor:pointer;font-size:13px;">Dismiss</button>';
+    var dismiss = document.getElementById("pdf-error-dismiss");
+    if (dismiss) dismiss.addEventListener("click", function () { box.remove(); });
+  }
+  document.addEventListener("click", async function (event) {
+    var anchor = event.target.closest && event.target.closest('a[href*="/report.pdf"]');
+    if (!anchor) return;
+    if (anchor.dataset.pdfDownloading === "1") { event.preventDefault(); return; }
+    event.preventDefault();
+    var url = anchor.getAttribute("href");
+    if (!url || url === "#") return;
+    var existing = document.getElementById("pdf-download-error");
+    if (existing) existing.remove();
+    var originalLabel = anchor.textContent;
+    anchor.dataset.pdfDownloading = "1";
+    anchor.style.opacity = "0.7";
+    anchor.style.pointerEvents = "none";
+    anchor.textContent = "Generating PDF\u2026";
+    try {
+      var resp = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/pdf" } });
+      if (!resp.ok) {
+        var detail = "";
+        try { var data = await resp.json(); detail = (data && data.error && data.error.message) ? data.error.message : ""; } catch (_) {}
+        if (resp.status === 401 || resp.status === 403) detail = detail || "This share link is no longer authorised for downloads.";
+        else if (resp.status === 404) detail = detail || "Report not found \u2014 the share link may have expired.";
+        else if (!detail) detail = "The report service returned an unexpected error.";
+        showErr(anchor, detail);
+        return;
+      }
+      var blob = await resp.blob();
+      var objectUrl = URL.createObjectURL(blob);
+      var tmp = document.createElement("a");
+      tmp.href = objectUrl;
+      var fname = (url.split("/").slice(-2, -1)[0] || "scan");
+      tmp.download = "sitewatch-report-" + fname + ".pdf";
+      document.body.appendChild(tmp);
+      tmp.click();
+      document.body.removeChild(tmp);
+      setTimeout(function () { URL.revokeObjectURL(objectUrl); }, 30000);
+    } catch (err) {
+      showErr(anchor, "Network error \u2014 check your connection and try again.");
+    } finally {
+      delete anchor.dataset.pdfDownloading;
+      anchor.style.opacity = "";
+      anchor.style.pointerEvents = "";
+      anchor.textContent = originalLabel;
+    }
+  }, true);
+})();
+</script>
 </body>
 </html>

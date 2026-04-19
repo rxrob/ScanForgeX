@@ -1,5 +1,6 @@
 {pkgs}: {
   deps = [
+    pkgs.zip
     pkgs.dnsutils
     pkgs.bind
     pkgs.util-linux

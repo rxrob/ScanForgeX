@@ -997,7 +997,10 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         # Step 10 — Trust scorecard / Security Proof endpoints (read).
         if parsed_url.path in ("/api/trust/scorecard", "/api/trust/compliance",
                                 "/api/trust/snapshot", "/api/trust/weekly"):
-            if not self._require_permission("finding.view"):
+            # Spec T002: gated on report.view (analyst/viewer/admin all carry it).
+            # Previously used finding.view which was too broad — workspace-level
+            # trust posture is a report-tier deliverable, not raw scanner data.
+            if not self._require_permission("report.view"):
                 return
             from sitewatch import trust as _trust
             params = parse_qs(parsed_url.query)

@@ -1072,10 +1072,25 @@ class ScanManager:
     _TRUST_CAPTURE_INTERVAL_SECONDS = 24 * 3600
 
     def _maybe_capture_trust_snapshots(self) -> None:
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         from sitewatch import trust as _trust
         now = datetime.now(timezone.utc)
         last = getattr(self, "_last_trust_capture_at", None)
+        # On the first tick after a process restart `_last_trust_capture_at`
+        # is None — without this rehydrate, every restart would force an
+        # immediate capture even if one was taken minutes ago. Read the most
+        # recent workspace snapshot's captured_at and use it as the baseline.
+        if last is None:
+            try:
+                latest = self.database.get_trust_snapshot_before(
+                    None, _trust._iso(now + timedelta(minutes=1)),
+                )
+                parsed = _trust._parse_iso((latest or {}).get("captured_at"))
+                if parsed is not None:
+                    last = parsed
+                    self._last_trust_capture_at = parsed
+            except Exception:
+                self.logger.debug("could not rehydrate _last_trust_capture_at", exc_info=True)
         if last is not None and (now - last).total_seconds() < self._TRUST_CAPTURE_INTERVAL_SECONDS:
             return
         try:

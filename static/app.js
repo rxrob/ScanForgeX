@@ -11082,3 +11082,248 @@ async function captureTrustSnapshot() {
     });
   });
 })();
+
+// =============================================================================
+// Parts 2 + 3 — Activation Tour (post-onboarding) and Quick Start checklist
+// -----------------------------------------------------------------------------
+// Self-contained module. Wraps existing renderDashboard / updateUserNav rather
+// than editing them inline so it can be removed in one block if needed.
+// All persistence is in localStorage (per-browser) — no schema/API changes.
+// =============================================================================
+(function activationLayer() {
+  const TOUR_KEY = "sw.tour_v1";
+  const QS_DISMISSED_KEY = "sw.quickstart_v1.dismissed";
+  const QS_DOWNLOAD_KEY = "sw.quickstart_v1.report_downloaded";
+  const QS_SHARE_KEY = "sw.quickstart_v1.share_created";
+
+  const TOUR_STEPS = [
+    { sel: '[data-nav-target="section-welcome"]',  title: "Dashboard", body: "See your current risk level, top issues, and what to fix next." },
+    { sel: '[data-nav-target="section-assets"]',   title: "Sites",     body: "Manage the websites and domains you monitor." },
+    { sel: '[data-nav-target="section-findings"]', title: "Scans",     body: "Run passive, quick, or full assessments and compare results over time." },
+    { sel: '[data-nav-target="section-tasks"]',    title: "Tasks",     body: "Track remediation work, ownership, and verification status." },
+    { sel: '[data-nav-target="section-detail"]',   title: "Reports",   body: "Generate branded client-ready reports and exports." },
+    { sel: '[data-nav-target="section-clients"]',  title: "Clients",   body: "Organise reports, branding, and share access by client." },
+    { sel: '#workspace-more',                       title: "More",      body: "Advanced controls for integrations, alerts, auth profiles, team access, and job health." },
+  ];
+
+  let tourState = { idx: 0, active: false };
+
+  function startTour(opts) {
+    const force = !!(opts && opts.force);
+    if (!force && localStorage.getItem(TOUR_KEY) === "done") return;
+    closeTour(false);
+    tourState = { idx: 0, active: true };
+    const wrap = document.createElement("div");
+    wrap.id = "sw-tour-overlay";
+    wrap.innerHTML = `
+      <div id="sw-tour-spotlight"></div>
+      <div id="sw-tour-card" role="dialog" aria-modal="true" aria-labelledby="sw-tour-title">
+        <div id="sw-tour-step"></div>
+        <h3 id="sw-tour-title"></h3>
+        <p id="sw-tour-body"></p>
+        <div id="sw-tour-controls">
+          <button type="button" id="sw-tour-skip">Skip tour</button>
+          <div class="sw-tour-nav">
+            <button type="button" id="sw-tour-back">Back</button>
+            <button type="button" id="sw-tour-next" class="primary">Next</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    showTourStep(0);
+  }
+
+  function showTourStep(i) {
+    const step = TOUR_STEPS[i];
+    if (!step) { closeTour(true); return; }
+    tourState.idx = i;
+    const target = document.querySelector(step.sel);
+    const spot = document.getElementById("sw-tour-spotlight");
+    const card = document.getElementById("sw-tour-card");
+    if (!spot || !card) return;
+    document.getElementById("sw-tour-step").textContent = `Step ${i + 1} of ${TOUR_STEPS.length}`;
+    document.getElementById("sw-tour-title").textContent = step.title;
+    document.getElementById("sw-tour-body").textContent = step.body;
+    document.getElementById("sw-tour-back").style.visibility = i === 0 ? "hidden" : "visible";
+    document.getElementById("sw-tour-next").textContent = (i === TOUR_STEPS.length - 1) ? "Finish" : "Next";
+    if (target && target.getBoundingClientRect) {
+      const r = target.getBoundingClientRect();
+      const pad = 8;
+      spot.style.cssText = `position:fixed;top:${r.top - pad}px;left:${r.left - pad}px;width:${r.width + pad * 2}px;height:${r.height + pad * 2}px;border-radius:8px;box-shadow:0 0 0 9999px rgba(8,12,24,0.72);transition:all .2s ease;pointer-events:none;z-index:10001;`;
+      const cardW = 320, gap = 12;
+      let top = r.bottom + gap, left = r.left;
+      if (top + 220 > window.innerHeight) top = Math.max(20, r.top - 220);
+      if (left + cardW > window.innerWidth - 16) left = window.innerWidth - cardW - 16;
+      if (left < 16) left = 16;
+      card.style.cssText = `position:fixed;top:${top}px;left:${left}px;width:${cardW}px;`;
+    } else {
+      // No target visible — fallback to centered card with full backdrop.
+      spot.style.cssText = `position:fixed;top:50%;left:50%;width:1px;height:1px;box-shadow:0 0 0 9999px rgba(8,12,24,0.72);pointer-events:none;z-index:10001;`;
+      card.style.cssText = `position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:340px;`;
+    }
+  }
+
+  function closeTour(completed) {
+    const overlay = document.getElementById("sw-tour-overlay");
+    if (overlay) overlay.remove();
+    tourState.active = false;
+    if (completed) {
+      try { localStorage.setItem(TOUR_KEY, "done"); } catch (_) {}
+    }
+  }
+
+  document.addEventListener("click", (e) => {
+    const t = e.target;
+    if (!t || !t.id) return;
+    if (t.id === "sw-tour-skip") closeTour(true);
+    else if (t.id === "sw-tour-next") {
+      if (tourState.idx >= TOUR_STEPS.length - 1) closeTour(true);
+      else showTourStep(tourState.idx + 1);
+    } else if (t.id === "sw-tour-back") {
+      showTourStep(Math.max(0, tourState.idx - 1));
+    }
+  });
+  window.addEventListener("resize", () => { if (tourState.active) showTourStep(tourState.idx); });
+
+  // ---------- Quick Start checklist ----------
+  function _esc(s) { try { return escapeHtml(String(s)); } catch (_) { return String(s); } }
+
+  function quickStartItems() {
+    const assets = (window.state && Array.isArray(state.assets)) ? state.assets : [];
+    const scans  = (window.state && Array.isArray(state.scans))  ? state.scans  : [];
+    const completedScans = scans.filter((s) => s && (s.status === "completed" || s.status === "partial_complete"));
+    const verified = assets.some((a) => a && a.verification_status === "verified");
+    const downloaded = localStorage.getItem(QS_DOWNLOAD_KEY) === "1";
+    const shared = localStorage.getItem(QS_SHARE_KEY) === "1";
+    return [
+      { id: "site",   done: assets.length > 0,          title: "Connect a site",             desc: "Add a domain you own or are authorised to assess.",                cta: "Add site",      action: "nav:section-assets" },
+      { id: "verify", done: verified,                   title: "Verify ownership",           desc: "Confirm DNS or upload the verification file to unlock active scans.", cta: "Verify",        action: "nav:section-assets" },
+      { id: "scan",   done: completedScans.length >= 1, title: "Run your first scan",        desc: "Start with a passive or quick scan to capture a baseline.",         cta: "Open scans",    action: "nav:section-findings" },
+      { id: "report", done: downloaded,                 title: "Download your first report", desc: "Generate a client-ready PDF deliverable from a completed scan.",    cta: "Open reports",  action: "nav:section-detail" },
+      { id: "share",  done: shared,                     title: "Create a share link",        desc: "Send a clean snapshot to a client, developer, or stakeholder.",     cta: "Open reports",  action: "nav:section-detail" },
+      { id: "rescan", done: completedScans.length >= 2, title: "Run a second scan",          desc: "Compare results over time and surface regressions.",                cta: "Open scans",    action: "nav:section-findings" },
+      { id: "tasks",  done: false,                      title: "Update remediation tasks",   desc: "Assign owners and track fixes for each finding.",                   cta: "Open tasks",    action: "nav:section-tasks" },
+    ];
+  }
+
+  function isReady() {
+    return !!(window.state && state.currentUser && state.currentUser.onboarding_complete);
+  }
+
+  function renderQuickStart() {
+    if (!isReady()) return;
+    const host = document.getElementById("section-welcome");
+    if (!host) return;
+    if (localStorage.getItem(QS_DISMISSED_KEY) === "1") {
+      const prior = document.getElementById("sw-quick-start"); if (prior) prior.remove();
+      return;
+    }
+    const items = quickStartItems();
+    const total = items.length;
+    const done = items.filter((it) => it.done).length;
+    // Auto-shrink when the user is essentially active. Manual reopen still works.
+    if (done >= total - 1) {
+      const prior = document.getElementById("sw-quick-start"); if (prior) prior.remove();
+      return;
+    }
+    let panel = document.getElementById("sw-quick-start");
+    if (!panel) {
+      panel = document.createElement("section");
+      panel.id = "sw-quick-start";
+      panel.className = "card sw-quick-start-card";
+      host.insertBefore(panel, host.firstChild);
+    }
+    panel.innerHTML = `
+      <header class="sw-qs-head">
+        <div>
+          <p class="eyebrow">Quick Start</p>
+          <h3>Get the most out of SiteWatch <span class="sw-qs-progress">${done} of ${total} done</span></h3>
+        </div>
+        <button type="button" class="sw-qs-dismiss" id="sw-qs-dismiss" title="Hide checklist" aria-label="Hide checklist">×</button>
+      </header>
+      <ol class="sw-qs-list">
+        ${items.map((it) => `
+          <li class="sw-qs-item ${it.done ? "is-done" : ""}">
+            <span class="sw-qs-check" aria-hidden="true">${it.done ? "✓" : ""}</span>
+            <div class="sw-qs-body">
+              <div class="sw-qs-title">${_esc(it.title)}</div>
+              <div class="sw-qs-desc">${_esc(it.desc)}</div>
+            </div>
+            ${it.done
+              ? `<span class="sw-qs-done-label">Done</span>`
+              : `<button type="button" class="sw-qs-cta" data-action="${_esc(it.action)}">${_esc(it.cta)}</button>`}
+          </li>`).join("")}
+      </ol>`;
+    document.getElementById("sw-qs-dismiss").addEventListener("click", () => {
+      try { localStorage.setItem(QS_DISMISSED_KEY, "1"); } catch (_) {}
+      panel.remove();
+    });
+    panel.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", (e) => {
+      const a = e.currentTarget.getAttribute("data-action") || "";
+      if (a.indexOf("nav:") === 0) {
+        const target = a.slice(4);
+        const link = document.querySelector(`[data-nav-target="${target}"]`);
+        if (link) link.click();
+      }
+    }));
+  }
+
+  // ---------- Hooks into existing app ----------
+  if (typeof window.renderDashboard === "function") {
+    const original = window.renderDashboard;
+    window.renderDashboard = function () {
+      const out = original.apply(this, arguments);
+      try { renderQuickStart(); } catch (_) {}
+      return out;
+    };
+  }
+  if (typeof window.updateUserNav === "function") {
+    const original = window.updateUserNav;
+    window.updateUserNav = function () {
+      const out = original.apply(this, arguments);
+      const el = document.getElementById("user-nav-info");
+      if (el && !el.querySelector(".sw-help-menu")) {
+        const menu = document.createElement("span");
+        menu.className = "sw-help-menu";
+        menu.innerHTML = `
+          <button type="button" class="sw-help-link" id="sw-replay-tour" title="Replay product tour">Tour</button>
+          <button type="button" class="sw-help-link" id="sw-show-qs" title="Show quick-start checklist">Checklist</button>`;
+        const logout = el.querySelector("#btn-logout");
+        if (logout) el.insertBefore(menu, logout); else el.appendChild(menu);
+        const r = document.getElementById("sw-replay-tour");
+        if (r) r.addEventListener("click", () => { try { localStorage.removeItem(TOUR_KEY); } catch (_) {} startTour({ force: true }); });
+        const q = document.getElementById("sw-show-qs");
+        if (q) q.addEventListener("click", () => {
+          try { localStorage.removeItem(QS_DISMISSED_KEY); } catch (_) {}
+          const dash = document.querySelector('[data-nav-target="section-welcome"]');
+          if (dash) dash.click();
+          renderQuickStart();
+        });
+      }
+      return out;
+    };
+  }
+
+  // Auto-fire tour on first ready state. Polls briefly because state.currentUser
+  // is populated async after auth + dashboard load.
+  let tries = 0;
+  const tick = setInterval(() => {
+    tries++;
+    if (isReady()) {
+      clearInterval(tick);
+      // Wait a beat so the nav is rendered/positioned.
+      setTimeout(() => startTour(), 600);
+    } else if (tries > 60) {
+      clearInterval(tick);
+    }
+  }, 500);
+
+  // Mark report download / share-link creation so the checklist updates without
+  // any backend state changes.
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest('a[href*="/report.pdf"]');
+    if (a) { try { localStorage.setItem(QS_DOWNLOAD_KEY, "1"); } catch (_) {} }
+    const sharebtn = e.target.closest && e.target.closest("#share-report-btn, #trust-share-create");
+    if (sharebtn) { try { localStorage.setItem(QS_SHARE_KEY, "1"); } catch (_) {} }
+  }, true);
+})();

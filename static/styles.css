@@ -8523,3 +8523,128 @@ body.has-hero-state #security-summary-statement {
     gap: 6px;
   }
 }
+
+/* ─────────────────────────────────────────────────────────────────────────
+   Threat Hero: Executive View toggle + Next Steps CTA + Exec Mode hiding.
+   No backend coupling. Pure presentation.
+   ───────────────────────────────────────────────────────────────────────── */
+.threat-hero__exec-toggle {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(245, 247, 251, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+  margin-left: 12px;
+}
+.threat-hero__exec-toggle:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.32);
+}
+.threat-hero__exec-toggle[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
+.threat-next-steps {
+  background: #111827;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 18px 22px;
+  margin-bottom: 18px;
+  color: #f5f7fb;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.threat-next-steps__eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: rgba(245, 247, 251, 0.55);
+}
+.threat-next-steps__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  counter-reset: nextstep;
+}
+.threat-next-steps__list li {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.threat-next-steps__num {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255, 138, 138, 0.18);
+  color: #ff8a8a;
+  font-weight: 700;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.threat-next-steps__item { flex: 1; }
+.threat-next-steps__item strong {
+  display: block;
+  font-size: 14px;
+  color: #f5f7fb;
+  margin-bottom: 4px;
+}
+.threat-next-steps__item p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(245, 247, 251, 0.72);
+}
+.threat-next-steps__count {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(245, 247, 251, 0.5);
+}
+
+/* Executive Mode — hide operator clutter so only the buyer-facing
+   sections (hero, next steps, asset header, findings/chains/fix plan)
+   remain. Triggered by the toggle button on the hero. */
+body.exec-mode [data-buyer-hide="operator"] { display: none !important; }
+body.exec-mode #scan-controls,
+body.exec-mode #scan-policy,
+body.exec-mode #scanner-catalog,
+body.exec-mode #raw-evidence,
+body.exec-mode #tool-diagnostics,
+body.exec-mode #informational-output,
+body.exec-mode #raw-artifacts { display: none !important; }
+body.exec-mode .nav-links a[href="#scans"],
+body.exec-mode .nav-links a[href="#scanners"],
+body.exec-mode .nav-links a[href="#auth-profiles"],
+body.exec-mode .nav-links a[href="#test-target"] { display: none; }
+
+/* Internal-only demo page banner. */
+.demo-internal-banner {
+  background: #f5c459;
+  color: #2a1c04;
+  text-align: center;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}

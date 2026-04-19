@@ -4345,6 +4345,10 @@ function renderAssetDetail() {
     <div id="threat-summary-hero" class="threat-hero threat-hero--loading" data-asset-id="${asset.id}">
       <div class="threat-hero__placeholder">Loading security assessment&hellip;</div>
     </div>
+    <div id="threat-next-steps" class="threat-next-steps threat-next-steps--loading" data-asset-id="${asset.id}" hidden>
+      <span class="threat-next-steps__eyebrow">Next Steps</span>
+      <ol class="threat-next-steps__list" data-role="list"></ol>
+    </div>
     <article class="artifact">
       <div class="finding-head">
         <div>
@@ -4417,7 +4421,7 @@ function renderAssetDetail() {
       ${renderVerificationChecks(verification.last_check)}
     </article>
     ${renderAssetProtectionCard(asset)}
-    <article class="artifact">
+    <article class="artifact" data-buyer-hide="operator">
       <div class="finding-head">
         <div>
           <h3>Verification Instructions</h3>
@@ -4426,7 +4430,7 @@ function renderAssetDetail() {
       </div>
       ${renderVerificationInstructionCards(verification)}
     </article>
-    <article class="artifact">
+    <article class="artifact" data-buyer-hide="operator">
       <div class="finding-head">
         <div>
           <h3>Authorized Scan Actions</h3>
@@ -4436,7 +4440,7 @@ function renderAssetDetail() {
       <p class="muted">${escapeHtml(renderPolicySummary())}</p>
       ${renderAssetScanActions(detail)}
     </article>
-    <article class="artifact">
+    <article class="artifact" data-buyer-hide="operator">
       <div class="finding-head">
         <div>
           <h3>Auth Profile</h3>
@@ -4618,11 +4622,15 @@ function _threatHeroHtml(ts) {
   const metric = ts.primary_metric || { value: 0, label: "" };
   const isSafe = tone === "safe";
   const icon = isSafe ? "&#10003;" : tone === "critical" ? "&#9888;" : "&#9679;";
+  const execActive = document.body.classList.contains("exec-mode");
   return `
-    <section class="threat-hero threat-hero--${tone}" aria-label="Security Assessment">
+    <section class="threat-hero threat-hero--${tone}" aria-label="Security Assessment" data-asset-id="${escapeHtml(String(ts.asset_id ?? ""))}">
       <header class="threat-hero__top">
         <span class="threat-hero__eyebrow">Security Assessment</span>
         <span class="threat-hero__asset">${escapeHtml(ts.asset_name || "")}</span>
+        <button type="button" class="threat-hero__exec-toggle" data-exec-toggle aria-pressed="${execActive ? "true" : "false"}">
+          ${execActive ? "Exit Executive View" : "Executive View"}
+        </button>
       </header>
       <div class="threat-hero__verdict">
         <span class="threat-hero__icon" aria-hidden="true">${icon}</span>
@@ -4657,10 +4665,11 @@ async function loadThreatSummary(assetId) {
   if (!host || String(host.dataset.assetId) !== String(assetId)) return;
   try {
     const ts = await api(`/api/threat-summary?asset_id=${encodeURIComponent(assetId)}`);
-    // Re-check: user may have switched assets while we awaited.
     const current = document.getElementById("threat-summary-hero");
     if (!current || String(current.dataset.assetId) !== String(assetId)) return;
     current.outerHTML = _threatHeroHtml(ts);
+    _bindExecToggle();
+    loadNextSteps(assetId);
   } catch (err) {
     const current = document.getElementById("threat-summary-hero");
     if (!current || String(current.dataset.assetId) !== String(assetId)) return;
@@ -4671,6 +4680,60 @@ async function loadThreatSummary(assetId) {
       `Run a scan to generate one.</div>`;
   }
 }
+
+// Top 1–3 fix steps from the existing /api/fix-plan endpoint. Read-only
+// pass-through: no scoring, no analysis, just a buyer-friendly CTA list.
+async function loadNextSteps(assetId) {
+  const block = document.getElementById("threat-next-steps");
+  if (!block || String(block.dataset.assetId) !== String(assetId)) return;
+  try {
+    const fp = await api(`/api/fix-plan?asset_id=${encodeURIComponent(assetId)}`);
+    const cur = document.getElementById("threat-next-steps");
+    if (!cur || String(cur.dataset.assetId) !== String(assetId)) return;
+    const steps = (fp.fix_plan_steps || []).slice(0, 3);
+    if (!steps.length) { cur.hidden = true; return; }
+    cur.querySelector('[data-role="list"]').innerHTML = steps.map((s, i) => `
+      <li>
+        <span class="threat-next-steps__num">${i + 1}</span>
+        <div class="threat-next-steps__item">
+          <strong>${escapeHtml(s.title || "")}</strong>
+          ${s.rationale ? `<p>${escapeHtml(s.rationale)}</p>` : ""}
+          ${typeof s.finding_count === "number"
+              ? `<span class="threat-next-steps__count">${s.finding_count} finding${s.finding_count === 1 ? "" : "s"}</span>`
+              : ""}
+        </div>
+      </li>
+    `).join("");
+    cur.classList.remove("threat-next-steps--loading");
+    cur.hidden = false;
+  } catch (err) {
+    // Silent — the hero still tells the buyer what to do next.
+    const cur = document.getElementById("threat-next-steps");
+    if (cur) cur.hidden = true;
+  }
+}
+
+function _bindExecToggle() {
+  const btn = document.querySelector("[data-exec-toggle]");
+  if (!btn || btn.dataset.bound === "1") return;
+  btn.dataset.bound = "1";
+  btn.addEventListener("click", () => {
+    const on = !document.body.classList.contains("exec-mode");
+    document.body.classList.toggle("exec-mode", on);
+    try { localStorage.setItem("sw_exec_mode", on ? "1" : "0"); } catch (_) {}
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    btn.textContent = on ? "Exit Executive View" : "Executive View";
+  });
+}
+
+// Restore exec-mode preference on load.
+(function _restoreExecMode() {
+  try {
+    if (localStorage.getItem("sw_exec_mode") === "1") {
+      document.body.classList.add("exec-mode");
+    }
+  } catch (_) {}
+})();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Business insight mapping — derived from rule_id + severity + category.

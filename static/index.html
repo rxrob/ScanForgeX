@@ -125,36 +125,13 @@
     <div id="first-run-path"></div>
 
     <main class="shell">
-      <section class="hero" id="section-welcome">
-        <div>
-          <p class="eyebrow">SiteWatch</p>
-          <h1>Security assessment workspace</h1>
-          <p class="lede">
-            Run authorized security assessments against verified assets — track findings across scans, compare results over time, and generate client-ready reports.
-          </p>
-          <div class="capability-row">
-            <span class="cap-chip">Passive validation</span>
-            <span class="cap-chip">Quick scans</span>
-            <span class="cap-chip">Full scans</span>
-            <span class="cap-chip">ZAP import</span>
-            <span class="cap-chip">Client reports</span>
-          </div>
-          <div class="trust-cues">
-            <span class="trust-chip">Scoped assets</span>
-            <span class="trust-chip">Ownership verification</span>
-            <span class="trust-chip">Evidence-based findings</span>
-            <span class="trust-chip">Exportable reports</span>
-          </div>
-        </div>
-        <aside class="hero-panel">
-          <h3 class="hero-panel-title">Authorization policy</h3>
-          <ul>
-            <li>Authorized scope only — assessments are bounded to registered, verified hostnames.</li>
-            <li>Verification gates access — quick and full modes require proof of ownership.</li>
-            <li>Evidence-based reporting — findings are observed, not inferred.</li>
-            <li>Imported data is labeled — ZAP reports are flagged as external imports.</li>
-          </ul>
-        </aside>
+      <!-- Static brochure hero replaced by a JS-rendered workspace state
+           snapshot. The container is kept (with the same id) so the Quick
+           Start checklist's insertBefore(host.firstChild) hook still works
+           and prepends above the snapshot. When state has nothing to show
+           the snapshot collapses cleanly via display:none. -->
+      <section class="hero hero-state-host" id="section-welcome">
+        <div id="hero-state" class="hero-state" style="display:none"></div>
       </section>
 
       <div id="security-summary-statement" style="display:none"></div>

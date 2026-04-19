@@ -1459,16 +1459,23 @@ function renderFirstRunPath() {
 }
 
 function renderOnboardingStrip() {
+  // Retired in favour of the unified Quick Start checklist (#sw-quick-start
+  // in the activation layer). Keeping the function as a no-op so existing
+  // call-sites elsewhere in the file don't have to be touched, and so any
+  // future regression is caught at one obvious spot rather than scattered.
   const el = document.getElementById("onboarding-strip");
-  if (!el) return;
-
+  if (el) { el.innerHTML = ""; el.style.display = "none"; }
+  return;
+  // eslint-disable-next-line no-unreachable
+  // ----- legacy renderer below kept for reference, never executed -----
+  // (intentionally left intact below until the next cleanup pass)
+  // ----------------------------------------------------------------------
+  // The block below would otherwise run; the early return above suppresses it.
+  /* legacy code retained intentionally: */
   const completedScans = state.scans.filter((s) => s.status === "completed");
   const dismissed = localStorage.getItem("sw_onboarding_dismissed") === "1";
   const hasDemo = (state.assets || []).some(isDemoAsset);
 
-  // Hide once the user has reached the "first value" milestone (a completed
-  // scan), or if they dismissed the strip manually — but only when there
-  // is no demo data left, so a returning user always has a way to clean up.
   if (!hasDemo && (dismissed || completedScans.length > 0)) {
     el.innerHTML = "";
     el.style.display = "none";
@@ -3143,10 +3150,9 @@ function renderFixFirst(report) {
               </div>
             </div>` : `
             <div class="ff-fix-body ff-fix-body-empty">
-              <p class="ff-fix-summary muted">No curated remediation steps for this rule yet.</p>
               <div class="ff-fix-actions">
                 <button type="button" class="ff-view-full" data-finding-id="${escapeHtml(String(f.id || ""))}">
-                  View full finding →
+                  Open full finding for details →
                 </button>
               </div>
             </div>`;
@@ -3160,7 +3166,7 @@ function renderFixFirst(report) {
             <span class="ff-copied-pill" aria-hidden="${wasCopied ? "false" : "true"}">Copied ✓</span>
           </div>
           <p class="ff-impact">${escapeHtml(impact)}</p>
-          ${affected ? `<p class="ff-affected"><span class="ff-label">Affected:</span> <code>${escapeHtml(affected)}</code></p>` : ""}
+          ${affected ? `<p class="ff-affected"><span class="ff-label">Affected:</span> <code class="ff-affected-url" title="${escapeHtml(affected)}" tabindex="0">${escapeHtml(affected)}</code></p>` : ""}
           <details class="ff-details">
             <summary class="ff-show-fix">Show fix</summary>${fixBody}
           </details>
@@ -3178,6 +3184,112 @@ function renderFixFirst(report) {
       <ol class="ff-list">${cards}</ol>
     </section>
   `;
+}
+
+// Workspace state snapshot — replaces the static brochure hero. Reads only
+// from existing in-memory state (state.assets, state.scans, state.findings)
+// so no new API calls are needed. Hides itself cleanly when there's nothing
+// useful to show, leaving the Quick Start checklist as the sole guidance.
+function renderHeroState() {
+  const host = document.getElementById("hero-state");
+  if (!host) return;
+  const assets = (window.state && Array.isArray(state.assets)) ? state.assets : [];
+  const scans  = (window.state && Array.isArray(state.scans))  ? state.scans  : [];
+  const findings = (window.state && Array.isArray(state.findings)) ? state.findings : [];
+  // Don't draw anything until the user has at least one asset; the Quick
+  // Start checklist owns the empty state.
+  if (!assets.length) { host.style.display = "none"; host.innerHTML = ""; return; }
+
+  const completedScans = scans.filter((s) => s && (s.status === "completed" || s.status === "partial_complete"));
+  const lastScan = completedScans.slice().sort((a, b) => {
+    const ta = Date.parse(a.completed_at || a.created_at || 0) || 0;
+    const tb = Date.parse(b.completed_at || b.created_at || 0) || 0;
+    return tb - ta;
+  })[0];
+
+  // Rank unresolved findings by the same logic as Fix-First so the dashboard
+  // and the scan-detail page agree on what's "next".
+  const openFindings = findings.filter((f) => {
+    const sev = String(f.severity || "info").toLowerCase();
+    return sev !== "info" && f.observation_state !== "resolved" && f.remediation_status !== "fixed";
+  });
+  const topThree = openFindings.slice().sort((a, b) => _rankFinding(b) - _rankFinding(a)).slice(0, 3);
+
+  // Highest-risk asset = asset with the most critical+high open findings.
+  const riskByAsset = new Map();
+  openFindings.forEach((f) => {
+    const sev = String(f.severity || "info").toLowerCase();
+    if (sev !== "critical" && sev !== "high") return;
+    const aid = f.asset_id || (f.asset && f.asset.id);
+    if (!aid) return;
+    riskByAsset.set(aid, (riskByAsset.get(aid) || 0) + (sev === "critical" ? 5 : 3));
+  });
+  let riskiest = null;
+  let riskiestScore = 0;
+  riskByAsset.forEach((score, aid) => {
+    if (score > riskiestScore) {
+      riskiestScore = score;
+      riskiest = assets.find((a) => a.id === aid) || null;
+    }
+  });
+  // Fallback to the first asset if no critical/high signal yet.
+  if (!riskiest) riskiest = assets[0];
+
+  const fmtRelative = (iso) => {
+    if (!iso) return "never";
+    const d = Date.parse(iso); if (!d) return "never";
+    const mins = Math.max(0, Math.round((Date.now() - d) / 60000));
+    if (mins < 1) return "just now";
+    if (mins < 60) return `${mins} min ago`;
+    const hrs = Math.round(mins / 60);
+    if (hrs < 24) return `${hrs} hr${hrs === 1 ? "" : "s"} ago`;
+    const days = Math.round(hrs / 24);
+    return `${days} day${days === 1 ? "" : "s"} ago`;
+  };
+
+  const ctaScanId = lastScan && lastScan.id;
+  const ctaHtml = ctaScanId
+    ? `<button type="button" class="hero-state-cta primary" data-action="open-report" data-scan-id="${ctaScanId}">Open latest report →</button>`
+    : `<button type="button" class="hero-state-cta primary" data-action="run-scan">Run a scan →</button>`;
+
+  const sevPill = (sev) => `<span class="hero-state-pill hero-state-pill-${escapeHtml(sev)}">${escapeHtml(sev.toUpperCase())}</span>`;
+
+  const findingsHtml = topThree.length
+    ? `<ol class="hero-state-findings">${topThree.map((f) => `
+        <li>
+          ${sevPill(String(f.severity || "info").toLowerCase())}
+          <span class="hero-state-finding-title" title="${escapeHtml(f.title || "")}">${escapeHtml(f.title || "Untitled finding")}</span>
+        </li>`).join("")}</ol>`
+    : `<p class="hero-state-empty muted">No unresolved findings — nice.</p>`;
+
+  const assetName = riskiest ? (riskiest.label || riskiest.hostname || riskiest.url || "this asset") : "—";
+  const totalOpen = openFindings.length;
+  const lastScanLabel = lastScan ? fmtRelative(lastScan.completed_at || lastScan.created_at) : "no scans yet";
+
+  host.style.display = "";
+  host.innerHTML = `
+    <div class="hero-state-main">
+      <p class="eyebrow">Workspace status</p>
+      <h2 class="hero-state-title">${escapeHtml(assetName)} <span class="hero-state-meta">${totalOpen} open finding${totalOpen === 1 ? "" : "s"} · last scan ${escapeHtml(lastScanLabel)}</span></h2>
+      ${findingsHtml}
+      <div class="hero-state-actions">${ctaHtml}</div>
+    </div>`;
+
+  host.querySelectorAll("[data-action]").forEach((btn) => btn.addEventListener("click", (e) => {
+    const action = e.currentTarget.getAttribute("data-action");
+    const sid = e.currentTarget.getAttribute("data-scan-id");
+    if (action === "open-report" && sid) {
+      const link = document.querySelector(`[data-nav-target="section-detail"]`);
+      if (link) link.click();
+      if (typeof loadScanDetail === "function") {
+        try { loadScanDetail(Number(sid)); } catch (_) {}
+      }
+    } else if (action === "run-scan") {
+      const link = document.querySelector(`[data-nav-target="section-findings"]`)
+                || document.querySelector(`[data-nav-target="section-register"]`);
+      if (link) link.click();
+    }
+  }));
 }
 
 function renderTopActions(report) {
@@ -11072,7 +11184,9 @@ async function captureTrustSnapshot() {
       }
     } catch (_) { ok = false; }
     if (status) {
-      status.textContent = ok ? "Copied — paste into Slack, email, or a ticket." : "Copy failed — select the text manually.";
+      // The persistent green "Copied ✓" pill on the row title now signals
+      // success, so we only surface text for the failure path here.
+      status.textContent = ok ? "" : "Copy failed — select the text manually.";
       status.style.color = ok ? "#15803d" : "#b91c1c";
       setTimeout(() => { if (status) status.textContent = ""; }, 4000);
     }
@@ -11157,6 +11271,12 @@ async function captureTrustSnapshot() {
       tmp.click();
       document.body.removeChild(tmp);
       setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+      // Notify the Quick Start checklist (and anyone else) that a report
+      // download actually succeeded — the click-capture in the activation
+      // layer would tick the box even on failed downloads, this wins.
+      try {
+        document.dispatchEvent(new CustomEvent("sw:report-downloaded", { detail: { url } }));
+      } catch (_) {}
     } catch (err) {
       _showPdfError(anchor, "Network error — check your connection and try again.");
     } finally {
@@ -11300,10 +11420,18 @@ async function captureTrustSnapshot() {
   function quickStartItems() {
     const assets = (window.state && Array.isArray(state.assets)) ? state.assets : [];
     const scans  = (window.state && Array.isArray(state.scans))  ? state.scans  : [];
+    const findings = (window.state && Array.isArray(state.findings)) ? state.findings : [];
     const completedScans = scans.filter((s) => s && (s.status === "completed" || s.status === "partial_complete"));
     const verified = assets.some((a) => a && a.verification_status === "verified");
     const downloaded = localStorage.getItem(QS_DOWNLOAD_KEY) === "1";
     const shared = localStorage.getItem(QS_SHARE_KEY) === "1";
+    // "Update remediation tasks" — auto-tick when the user has touched at
+    // least one finding's remediation status (anything other than the
+    // default "open"). Reads from already-loaded state.findings.
+    const remediationTouched = findings.some((f) => {
+      const s = String(f && f.remediation_status || "").toLowerCase();
+      return s && s !== "open";
+    });
     return [
       { id: "site",   done: assets.length > 0,          title: "Connect a site",             desc: "Add a domain you own or are authorised to assess.",                cta: "Add site",      action: "nav:section-assets" },
       { id: "verify", done: verified,                   title: "Verify ownership",           desc: "Confirm DNS or upload the verification file to unlock active scans.", cta: "Verify",        action: "nav:section-assets" },
@@ -11311,7 +11439,7 @@ async function captureTrustSnapshot() {
       { id: "report", done: downloaded,                 title: "Download your first report", desc: "Generate a client-ready PDF deliverable from a completed scan.",    cta: "Open reports",  action: "nav:section-detail" },
       { id: "share",  done: shared,                     title: "Create a share link",        desc: "Send a clean snapshot to a client, developer, or stakeholder.",     cta: "Open reports",  action: "nav:section-detail" },
       { id: "rescan", done: completedScans.length >= 2, title: "Run a second scan",          desc: "Compare results over time and surface regressions.",                cta: "Open scans",    action: "nav:section-findings" },
-      { id: "tasks",  done: false,                      title: "Update remediation tasks",   desc: "Assign owners and track fixes for each finding.",                   cta: "Open tasks",    action: "nav:section-tasks" },
+      { id: "tasks",  done: remediationTouched,         title: "Update remediation tasks",   desc: "Assign owners and track fixes for each finding.",                   cta: "Open tasks",    action: "nav:section-tasks" },
     ];
   }
 
@@ -11382,6 +11510,7 @@ async function captureTrustSnapshot() {
     const original = window.renderDashboard;
     window.renderDashboard = function () {
       const out = original.apply(this, arguments);
+      try { renderHeroState(); } catch (_) {}
       try { renderQuickStart(); } catch (_) {}
       return out;
     };
@@ -11429,10 +11558,16 @@ async function captureTrustSnapshot() {
 
   // Mark report download / share-link creation so the checklist updates without
   // any backend state changes.
+  // Share-link creation is fire-and-forget on click — fine.
   document.addEventListener("click", (e) => {
-    const a = e.target.closest && e.target.closest('a[href*="/report.pdf"]');
-    if (a) { try { localStorage.setItem(QS_DOWNLOAD_KEY, "1"); } catch (_) {} }
     const sharebtn = e.target.closest && e.target.closest("#share-report-btn, #trust-share-create");
     if (sharebtn) { try { localStorage.setItem(QS_SHARE_KEY, "1"); } catch (_) {} }
   }, true);
+  // Report download is now ticked only when the PDF interceptor confirms a
+  // successful blob download (sw:report-downloaded). The earlier href-based
+  // click capture would mark it done even when the download silently failed.
+  document.addEventListener("sw:report-downloaded", () => {
+    try { localStorage.setItem(QS_DOWNLOAD_KEY, "1"); } catch (_) {}
+    try { renderQuickStart(); } catch (_) {}
+  });
 })();

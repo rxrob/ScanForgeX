@@ -1252,6 +1252,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def _create_asset(self) -> None:
         if not self._require_permission("asset.manage"):
             return
+        # Anti-abuse: cap asset creation per user. A normal onboarding
+        # flow creates a handful of assets; 10/min is generous and stops
+        # row-flood attacks against the assets table.
+        if not self._throttle_authed("asset.create", max_hits=10, window_seconds=60):
+            return
         try:
             payload = self._read_json_body()
         except ValueError as exc:
@@ -1834,6 +1839,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
     def _queue_scan(self) -> None:
         if not self._require_permission("scan.create"):
+            return
+        # Anti-abuse: cap scan-queueing rate per user. Per-asset cooldown
+        # in scan_manager already prevents hammering one asset, but a
+        # caller could rotate asset_ids to flood the global queue and
+        # starve other tenants. 20 queued scans/min/user is well above
+        # any legitimate use.
+        if not self._throttle_authed("scan.queue", max_hits=20, window_seconds=60):
             return
         try:
             payload = self._read_json_body()
@@ -3172,6 +3184,31 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     # =====================================================================
     # Public share surface (no login required)
     # =====================================================================
+
+    def _throttle_authed(self, bucket: str, max_hits: int, window_seconds: float) -> bool:
+        """Per-user (falls back to IP) rate limit for authenticated write
+        endpoints. Returns True when the request should proceed; emits a
+        429 + audit log and returns False when throttled.
+
+        Keyed on user_id so a single attacker can't multiply throughput
+        by rotating IPs (and so a NAT'd organization isn't punished for
+        one bad actor). Falls back to IP for the rare unauthenticated
+        path that calls this.
+        """
+        user = self._current_user or {}
+        uid = user.get("id")
+        key_ip = f"u:{uid}" if uid else f"ip:{self._client_ip()}"
+        if not _rate_limit_check(bucket, key_ip, max_hits=max_hits, window_seconds=window_seconds):
+            self._audit("rate_limit.exceeded", "endpoint", bucket,
+                        {"max_hits": max_hits, "window_seconds": window_seconds})
+            self._json_error(
+                "rate_limited",
+                f"Too many {bucket} requests; slow down and retry shortly.",
+                category="rate_limit", phase="request",
+                status=HTTPStatus.TOO_MANY_REQUESTS,
+            )
+            return False
+        return True
 
     def _client_ip(self) -> str:
         # SECURITY: rate limiting on the public share surface keys on the real
@@ -4539,6 +4576,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         Admin-only because this writes to the audit-relevant trust history."""
         if not self._require_permission("user.manage"):
             return
+        # Anti-abuse: trust_snapshots is append-only history; a daily cron
+        # adds ~1 row/asset/day. Cap interactive captures to 10/min/user
+        # to prevent table-flood that would distort trend computations.
+        if not self._throttle_authed("trust.snapshot.capture", max_hits=10, window_seconds=60):
+            return
         body = self._read_json_body() or {}
         asset_id: int | None
         if body.get("asset_id") in (None, "", "all"):
@@ -4586,6 +4628,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         """Issues a public share token for one asset's trust snapshot. Reuses
         the existing share infrastructure (scope_type='trust_asset')."""
         if not self._require_permission("report.share"):
+            return
+        # Anti-abuse: each share creates a public URL stored forever
+        # unless explicitly revoked. Cap to 10/min/user — a human shares
+        # a handful of links per session, never dozens per minute.
+        if not self._throttle_authed("trust.share.create", max_hits=10, window_seconds=60):
             return
         try:
             body = self._read_json_body() or {}

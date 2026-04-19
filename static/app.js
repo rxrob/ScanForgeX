@@ -9287,13 +9287,13 @@ function renderOnbConnect(body) {
   body.innerHTML = `
     <div class="onb-step onb-fade-in">
       <h2 id="onb-title">Connect a site</h2>
-      <p class="onb-lead">Add a site you own. We'll verify ownership in the next click.</p>
+      <p class="onb-lead">Enter your site URL in the form below. We'll verify ownership in the next step.</p>
       <div class="onb-actions">
-        <button type="button" class="primary-cta" id="onb-connect-open">Connect site</button>
+        <button type="button" class="primary-cta" id="onb-connect-open">Open connect form</button>
       </div>
       <p class="onb-hint" id="onb-connect-hint"></p>
     </div>`;
-  document.getElementById("onb-connect-open").addEventListener("click", () => {
+  const launch = () => {
     openConnectSiteWizard({
       onComplete: async (asset, info) => {
         if (asset) _onboardingState.asset = asset;
@@ -9303,11 +9303,16 @@ function renderOnbConnect(body) {
           await advanceOnboarding(2);
         } else {
           const hint = document.querySelector("#onb-body .onb-hint");
-          if (hint) hint.textContent = "Asset saved but not yet verified — finish ownership verification, then reopen the wizard to continue.";
+          if (hint) hint.textContent = "Asset saved but not yet verified — finish ownership verification, then reopen the form to continue.";
         }
       },
     });
-  });
+  };
+  document.getElementById("onb-connect-open").addEventListener("click", launch);
+  // Auto-open the wizard so the user lands directly on the URL input
+  // instead of staring at a single button with no obvious next step.
+  // Slight delay lets the onboarding step finish its fade-in animation.
+  setTimeout(launch, 150);
 }
 
 function renderOnbScan(body) {

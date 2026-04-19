@@ -4342,6 +4342,9 @@ function renderAssetDetail() {
     allow_subdomains: !!asset.allow_subdomains,
   };
   detailEl.innerHTML = `
+    <div id="threat-summary-hero" class="threat-hero threat-hero--loading" data-asset-id="${asset.id}">
+      <div class="threat-hero__placeholder">Loading security assessment&hellip;</div>
+    </div>
     <article class="artifact">
       <div class="finding-head">
         <div>
@@ -4590,6 +4593,83 @@ function renderAssetDetail() {
   });
 
   bindScanDetailClicks(detailEl);
+  loadThreatSummary(asset.id);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Threat Summary Hero — purely presentational.
+// Consumes only the existing /api/threat-summary contract (verdict,
+// primary_metric, impact_line, business_impact, primary_action). Renders a
+// 5-second-readable executive card above the technical detail sections.
+// No backend changes, no new endpoints, no new analysis.
+// ─────────────────────────────────────────────────────────────────────────────
+function _threatTone(verdict) {
+  const v = (verdict || "").toLowerCase();
+  if (v.includes("no active attack paths") && !v.includes("hardening")) return "safe";
+  if (v.includes("hardening gaps remain") || v.includes("immediate-action")) return "warn";
+  if (v.includes("reopened") || v.includes("account takeover") ||
+      v.includes("unauthenticated") || v.includes("exposed and exploitable") ||
+      v.includes("attack paths are open")) return "critical";
+  return "warn";
+}
+
+function _threatHeroHtml(ts) {
+  const tone = _threatTone(ts.verdict);
+  const metric = ts.primary_metric || { value: 0, label: "" };
+  const isSafe = tone === "safe";
+  const icon = isSafe ? "&#10003;" : tone === "critical" ? "&#9888;" : "&#9679;";
+  return `
+    <section class="threat-hero threat-hero--${tone}" aria-label="Security Assessment">
+      <header class="threat-hero__top">
+        <span class="threat-hero__eyebrow">Security Assessment</span>
+        <span class="threat-hero__asset">${escapeHtml(ts.asset_name || "")}</span>
+      </header>
+      <div class="threat-hero__verdict">
+        <span class="threat-hero__icon" aria-hidden="true">${icon}</span>
+        <h2>${escapeHtml(ts.verdict || "")}</h2>
+      </div>
+      <div class="threat-hero__body">
+        <div class="threat-hero__metric" role="figure" aria-label="${escapeHtml(metric.label || "")}">
+          <span class="threat-hero__metric-value">${escapeHtml(String(metric.value ?? 0))}</span>
+          <span class="threat-hero__metric-label">${escapeHtml(metric.label || "")}</span>
+        </div>
+        <dl class="threat-hero__lines">
+          <div>
+            <dt>Exposure Summary</dt>
+            <dd>${escapeHtml(ts.impact_line || "")}</dd>
+          </div>
+          <div>
+            <dt>Business Impact</dt>
+            <dd>${escapeHtml(ts.business_impact || "")}</dd>
+          </div>
+        </dl>
+      </div>
+      <footer class="threat-hero__action">
+        <span class="threat-hero__action-label">Recommended Action</span>
+        <p class="threat-hero__action-text">${escapeHtml(ts.primary_action || "")}</p>
+      </footer>
+    </section>
+  `;
+}
+
+async function loadThreatSummary(assetId) {
+  const host = document.getElementById("threat-summary-hero");
+  if (!host || String(host.dataset.assetId) !== String(assetId)) return;
+  try {
+    const ts = await api(`/api/threat-summary?asset_id=${encodeURIComponent(assetId)}`);
+    // Re-check: user may have switched assets while we awaited.
+    const current = document.getElementById("threat-summary-hero");
+    if (!current || String(current.dataset.assetId) !== String(assetId)) return;
+    current.outerHTML = _threatHeroHtml(ts);
+  } catch (err) {
+    const current = document.getElementById("threat-summary-hero");
+    if (!current || String(current.dataset.assetId) !== String(assetId)) return;
+    current.classList.remove("threat-hero--loading");
+    current.classList.add("threat-hero--error");
+    current.innerHTML =
+      `<div class="threat-hero__placeholder">Security assessment unavailable. ` +
+      `Run a scan to generate one.</div>`;
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

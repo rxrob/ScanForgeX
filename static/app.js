@@ -2770,7 +2770,7 @@ function renderFindingCards(findings, emptyText) {
       const insight = findingBusinessInsight(finding);
       if (_reportCleanMode) {
         return `
-        <article class="artifact ${stateClass} finding-card-clean">
+        <article class="artifact ${stateClass} finding-card-clean" data-finding-row-id="${escapeHtml(String(finding.id || ""))}">
           <div class="finding-head">
             <div>
               <h3>${escapeHtml(finding.title)}</h3>
@@ -2849,7 +2849,7 @@ function renderFindingCards(findings, emptyText) {
           </div>`
         : "";
       return `
-      <article class="artifact ${stateClass}">
+      <article class="artifact ${stateClass}" data-finding-row-id="${escapeHtml(String(finding.id || ""))}">
         <div class="finding-head">
           <div>
             ${titleHtml}
@@ -3069,6 +3069,20 @@ function _rankFinding(f) {
                    : 0;
   return sev + stateBoost;
 }
+// Persistent "Copied ✓" memory across re-renders within the session.
+// Keyed by `${scan_id}:${rule_id|finding_id|title}` so it survives the report
+// refresh that happens when the user navigates back to a scan they've already
+// triaged. In-memory only — intentional, no localStorage noise.
+const _ffCopied = (typeof window !== "undefined" && window._ffCopied) || new Set();
+if (typeof window !== "undefined") window._ffCopied = _ffCopied;
+function _ffCopyKey(report, f) {
+  // Prefer the per-row finding id so duplicate rule_id rows don't share state.
+  // Fall back to rule_id, then title, only when no id is present.
+  const sid = (report && report.scan_id) || "";
+  const fid = (f && (f.id || f.rule_id || f.title)) || "";
+  return `${sid}:${fid}`;
+}
+
 function renderFixFirst(report) {
   const findings = (report && Array.isArray(report.findings)) ? report.findings : [];
   // Skip resolved findings and pure-info noise — the user wants action items.
@@ -3087,9 +3101,12 @@ function renderFixFirst(report) {
     const title = f.title || f.rule_id || "Untitled finding";
     const recommendation = (f.recommendation || f.remediation || "").trim();
     const fix = (typeof FINDING_HOW_TO_FIX !== "undefined" && f.rule_id) ? FINDING_HOW_TO_FIX[f.rule_id] : null;
-    const fixSummary = (fix && fix.summary) || recommendation || "No specific remediation guidance recorded for this rule yet.";
+    const curatedSummary = (fix && fix.summary) || recommendation || "";
+    const hasFix = !!curatedSummary;
     const fixExample = (fix && fix.example) || "";
     const affected = f.url || (f.metadata && (f.metadata.affected_url || f.metadata.url)) || "";
+    const copyKey = _ffCopyKey(report, f);
+    const wasCopied = _ffCopied.has(copyKey);
     // Bundle for the developer-friendly clipboard copy.
     const copyPayload = [
       `Issue: ${title}`,
@@ -3098,7 +3115,7 @@ function renderFixFirst(report) {
       affected ? `Affected: ${affected}` : "",
       "",
       `Recommendation:`,
-      fixSummary,
+      curatedSummary || "(no curated remediation — see full finding)",
       fixExample ? "" : "",
       fixExample ? `Example:` : "",
       fixExample,
@@ -3110,28 +3127,42 @@ function renderFixFirst(report) {
       try { return btoa(unescape(encodeURIComponent(copyPayload))); }
       catch (_) { return ""; }
     })();
+    // Disclosure body differs based on whether we actually have remediation
+    // guidance. Empty curated text used to render "No specific remediation
+    // guidance recorded for this rule yet." which read as a dead end — now
+    // the row simply offers a route to the full finding instead.
+    const fixBody = hasFix ? `
+            <div class="ff-fix-body">
+              <p class="ff-fix-summary">${escapeHtml(curatedSummary)}</p>
+              ${fixExample ? `<pre class="ff-fix-code"><code>${escapeHtml(fixExample)}</code></pre>` : ""}
+              <div class="ff-fix-actions">
+                <button type="button" class="ff-copy-btn primary" data-fix-payload="${encoded}">
+                  Copy for developer
+                </button>
+                <span class="ff-copy-status" aria-live="polite"></span>
+              </div>
+            </div>` : `
+            <div class="ff-fix-body ff-fix-body-empty">
+              <p class="ff-fix-summary muted">No curated remediation steps for this rule yet.</p>
+              <div class="ff-fix-actions">
+                <button type="button" class="ff-view-full" data-finding-id="${escapeHtml(String(f.id || ""))}">
+                  View full finding →
+                </button>
+              </div>
+            </div>`;
     return `
-      <li class="ff-item ff-sev-${escapeHtml(sev)}">
+      <li class="ff-item ff-sev-${escapeHtml(sev)} ${wasCopied ? "is-copied" : ""}" data-copy-key="${escapeHtml(copyKey)}">
         <div class="ff-rank" aria-hidden="true">${idx + 1}</div>
         <div class="ff-body">
           <div class="ff-head">
             <span class="ff-sev-badge ff-sev-badge-${escapeHtml(sev)}">${escapeHtml(sevLabel)}</span>
             <h4 class="ff-title">${escapeHtml(title)}</h4>
+            <span class="ff-copied-pill" aria-hidden="${wasCopied ? "false" : "true"}">Copied ✓</span>
           </div>
           <p class="ff-impact">${escapeHtml(impact)}</p>
           ${affected ? `<p class="ff-affected"><span class="ff-label">Affected:</span> <code>${escapeHtml(affected)}</code></p>` : ""}
           <details class="ff-details">
-            <summary class="ff-show-fix">Show fix</summary>
-            <div class="ff-fix-body">
-              <p class="ff-fix-summary">${escapeHtml(fixSummary)}</p>
-              ${fixExample ? `<pre class="ff-fix-code"><code>${escapeHtml(fixExample)}</code></pre>` : ""}
-              <div class="ff-fix-actions">
-                <button type="button" class="ff-copy-btn" data-fix-payload="${encoded}">
-                  Copy fix summary for developer
-                </button>
-                <span class="ff-copy-status" aria-live="polite"></span>
-              </div>
-            </div>
+            <summary class="ff-show-fix">Show fix</summary>${fixBody}
           </details>
         </div>
       </li>`;
@@ -11045,6 +11076,39 @@ async function captureTrustSnapshot() {
       status.style.color = ok ? "#15803d" : "#b91c1c";
       setTimeout(() => { if (status) status.textContent = ""; }, 4000);
     }
+    // Persist the "Copied ✓" state on the row so it survives the next
+    // re-render and gives the user a visual breadcrumb across multiple findings.
+    if (ok) {
+      const li = btn.closest && btn.closest(".ff-item");
+      if (li) {
+        li.classList.add("is-copied");
+        const pill = li.querySelector(".ff-copied-pill");
+        if (pill) pill.setAttribute("aria-hidden", "false");
+        const key = li.getAttribute("data-copy-key");
+        if (key && typeof window !== "undefined" && window._ffCopied) {
+          window._ffCopied.add(key);
+        }
+      }
+    }
+  }, true);
+
+  // "View full finding" fallback link inside Fix These In Order — scrolls to
+  // the matching finding row when remediation guidance is missing.
+  document.addEventListener("click", (event) => {
+    const btn = event.target.closest && event.target.closest(".ff-view-full");
+    if (!btn) return;
+    event.preventDefault();
+    const fid = btn.getAttribute("data-finding-id") || "";
+    if (!fid) return;
+    // Prefer the dedicated row anchor (the finding card <article>); fall back
+    // to any element carrying data-finding-id only if no row anchor exists.
+    const target = document.querySelector(`[data-finding-row-id="${fid}"]`)
+                || document.querySelector(`[data-finding-id="${fid}"]`);
+    if (target && target.scrollIntoView) {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      target.classList.add("ff-flash");
+      setTimeout(() => target.classList.remove("ff-flash"), 1600);
+    }
   }, true);
 
   document.addEventListener("click", async (event) => {
@@ -11139,14 +11203,16 @@ async function captureTrustSnapshot() {
   const QS_DOWNLOAD_KEY = "sw.quickstart_v1.report_downloaded";
   const QS_SHARE_KEY = "sw.quickstart_v1.share_created";
 
+  // Action-led copy. Each step describes what the user does here, not what
+  // the section is. Mirrors the verb-first rhythm used in the Quick Start.
   const TOUR_STEPS = [
-    { sel: '[data-nav-target="section-welcome"]',  title: "Dashboard", body: "See your current risk level, top issues, and what to fix next." },
-    { sel: '[data-nav-target="section-assets"]',   title: "Sites",     body: "Manage the websites and domains you monitor." },
-    { sel: '[data-nav-target="section-findings"]', title: "Scans",     body: "Run passive, quick, or full assessments and compare results over time." },
-    { sel: '[data-nav-target="section-tasks"]',    title: "Tasks",     body: "Track remediation work, ownership, and verification status." },
-    { sel: '[data-nav-target="section-detail"]',   title: "Reports",   body: "Generate branded client-ready reports and exports." },
-    { sel: '[data-nav-target="section-clients"]',  title: "Clients",   body: "Organise reports, branding, and share access by client." },
-    { sel: '#workspace-more',                       title: "More",      body: "Advanced controls for integrations, alerts, auth profiles, team access, and job health." },
+    { sel: '[data-nav-target="section-welcome"]',  title: "Start here",          body: "See your current posture and the next action to take." },
+    { sel: '[data-nav-target="section-assets"]',   title: "Add a site",          body: "Add the site you want to assess and verify ownership." },
+    { sel: '[data-nav-target="section-findings"]', title: "Run your first scan", body: "Run a passive, quick, or full scan to capture a baseline." },
+    { sel: '[data-nav-target="section-tasks"]',    title: "Assign the fixes",    body: "Track remediation work and assign owners for each finding." },
+    { sel: '[data-nav-target="section-detail"]',   title: "Generate a report",   body: "Produce a client-ready PDF straight from any completed scan." },
+    { sel: '[data-nav-target="section-clients"]',  title: "Share with a client", body: "Send a branded snapshot — no login required on their end." },
+    { sel: '#workspace-more',                       title: "Power features",      body: "Schedules, alerts, integrations, team access and more — when you need them." },
   ];
 
   let tourState = { idx: 0, active: false };
@@ -11280,7 +11346,7 @@ async function captureTrustSnapshot() {
       <header class="sw-qs-head">
         <div>
           <p class="eyebrow">Quick Start</p>
-          <h3>Get the most out of SiteWatch <span class="sw-qs-progress">${done} of ${total} done</span></h3>
+          <h3>Get to your first client-ready report <span class="sw-qs-progress">${done} of ${total} done</span></h3>
         </div>
         <button type="button" class="sw-qs-dismiss" id="sw-qs-dismiss" title="Hide checklist" aria-label="Hide checklist">×</button>
       </header>

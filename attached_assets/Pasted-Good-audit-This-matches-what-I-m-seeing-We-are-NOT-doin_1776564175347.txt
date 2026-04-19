@@ -1,0 +1,98 @@
+Good audit. This matches what I’m seeing.
+
+We are NOT doing a full rewrite. We are doing 3 focused upgrades only.
+
+Apply changes in this exact order.
+
+---
+
+### 1. Style activation tour + quick-start checklist (highest priority)
+
+Current issue:
+The tour card and checklist internals look unstyled and low quality.
+
+Fix:
+Add a dedicated CSS block for:
+
+* #sw-tour-card
+* .sw-qs-*
+
+Requirements:
+
+* Proper card background (match design system)
+* Padding, border radius, shadow
+* Clear button styling (primary vs secondary)
+* Add step indicator (e.g. “Step 2 of 7”)
+* Improve dismiss button hit area
+* Remove default <ol> numbering duplication
+* Style checkmarks as colored chips (not plain ✓)
+* Make progress text a visual badge
+
+Do NOT change behavior. Styling only.
+
+---
+
+### 2. Fix “Fix these in order” action hierarchy
+
+Current issue:
+Too many competing buttons. Wrong visual priority.
+
+Fix:
+
+* Change “Show fix” → subtle ghost link (not primary button)
+* Keep it collapsed by default
+* Inside expanded view:
+
+  * Make “Copy for developer” the primary action
+  * Shorten label (no long sentence)
+* Add persistent “Copied ✓” state per row
+* Reduce visual noise
+
+Also:
+
+* Improve fallback when no remediation exists:
+  → show “View full finding” instead of empty guidance
+
+---
+
+### 3. Align copy across tour + checklist + results
+
+Current issue:
+Mixed messaging styles (descriptive vs action-driven)
+
+Fix:
+Rewrite tour steps to action format:
+
+Examples:
+
+* “Add the site you want to assess”
+* “Run your first scan”
+* “Generate a client-ready report”
+* “Share results with your client”
+
+Update Quick Start header:
+Replace:
+“Get the most out of SiteWatch”
+
+With something outcome-driven:
+“Get to your first client-ready report”
+
+---
+
+### Constraints
+
+* Do NOT touch backend logic
+* Do NOT rewrite dashboard layout
+* Do NOT introduce new systems
+* Only refine existing UI and copy
+
+---
+
+### Deliver back
+
+* list of CSS additions
+* before vs after explanation
+* confirmation mobile looks clean
+* confirmation no regressions
+
+Focus on perceived product quality, not features.

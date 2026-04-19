@@ -7769,3 +7769,214 @@ body:not(.is-admin) #section-jobs { display: none !important; }
   .ff-title { font-size: 1rem; }
   .ff-rank { font-size: 1.2rem; }
 }
+
+/* =============================================================================
+ * Activation tour, Quick Start checklist, and Fix-These-In-Order refinements.
+ * Added in a single block so it can be removed cleanly. No behavioural changes;
+ * pure styling pass to lift perceived quality of the post-onboarding flow.
+ * ============================================================================= */
+
+/* ---- Activation tour overlay ---- */
+#sw-tour-overlay { position: fixed; inset: 0; z-index: 10000; pointer-events: none; }
+#sw-tour-overlay #sw-tour-card,
+#sw-tour-overlay #sw-tour-spotlight,
+#sw-tour-overlay button { pointer-events: auto; }
+#sw-tour-card {
+  background: var(--surface-strong);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(29, 26, 20, 0.28);
+  padding: 1.1rem 1.2rem 1rem;
+  z-index: 10002;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+#sw-tour-card h3 { margin: 0.35rem 0 0.45rem; font-size: 1.05rem; line-height: 1.3; color: var(--text); }
+#sw-tour-card p { margin: 0; color: var(--muted); }
+#sw-tour-step {
+  display: inline-block;
+  background: rgba(178, 92, 44, 0.12);
+  color: #8a3f17;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+#sw-tour-controls { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; margin-top: 1rem; }
+#sw-tour-controls .sw-tour-nav { display: flex; gap: 0.45rem; }
+#sw-tour-controls button {
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 0.45rem 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+}
+#sw-tour-controls button:hover { background: rgba(0,0,0,0.04); }
+#sw-tour-controls #sw-tour-skip { color: var(--muted); border-color: transparent; padding-left: 0.4rem; padding-right: 0.4rem; }
+#sw-tour-controls #sw-tour-next.primary { background: var(--accent, #b25c2c); color: #fff; border-color: transparent; }
+#sw-tour-controls #sw-tour-next.primary:hover { filter: brightness(1.05); background: var(--accent, #b25c2c); }
+@media (max-width: 640px) {
+  #sw-tour-card { width: calc(100vw - 32px) !important; left: 16px !important; right: 16px; max-width: 360px; }
+}
+
+/* ---- Help menu (Tour / Checklist) in user nav ---- */
+.sw-help-menu { display: inline-flex; gap: 0.35rem; margin-right: 0.55rem; padding-right: 0.55rem; border-right: 1px solid var(--border); }
+.sw-help-link {
+  font-size: 0.78rem; font-weight: 600;
+  padding: 0.3rem 0.6rem;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  cursor: pointer;
+  font-family: inherit;
+}
+.sw-help-link:hover { color: var(--text); background: rgba(0,0,0,0.03); }
+@media (max-width: 640px) {
+  .sw-help-menu { display: none; } /* Tour + Checklist still reachable via auto-fire + dashboard */
+}
+
+/* ---- Quick Start checklist ---- */
+.sw-quick-start-card { padding: 1.25rem 1.4rem 1.1rem; }
+.sw-qs-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 0.85rem; }
+.sw-qs-head h3 { margin: 0.1rem 0 0; font-size: 1.15rem; line-height: 1.3; display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem; }
+.sw-qs-progress {
+  display: inline-block;
+  font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  background: rgba(178, 92, 44, 0.12);
+  color: #8a3f17;
+}
+.sw-qs-dismiss {
+  background: transparent; border: 1px solid var(--border); border-radius: 8px;
+  width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--muted); font-size: 1.1rem; line-height: 1; cursor: pointer; padding: 0;
+}
+.sw-qs-dismiss:hover { color: var(--text); background: rgba(0,0,0,0.04); }
+.sw-qs-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.55rem; }
+.sw-qs-item {
+  display: grid; grid-template-columns: 32px 1fr auto; align-items: center; gap: 0.85rem;
+  padding: 0.7rem 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  transition: background .15s ease;
+}
+.sw-qs-item:hover { background: var(--surface-strong); }
+.sw-qs-item.is-done { background: rgba(4, 120, 87, 0.05); border-color: rgba(4, 120, 87, 0.15); }
+.sw-qs-check {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 50%;
+  background: rgba(101, 91, 80, 0.14);
+  color: transparent;
+  font-size: 0.85rem; font-weight: 700;
+  border: 1px solid var(--border);
+}
+.sw-qs-item.is-done .sw-qs-check { background: #047857; color: #fff; border-color: transparent; }
+.sw-qs-body { min-width: 0; }
+.sw-qs-title { font-weight: 600; color: var(--text); font-size: 0.95rem; line-height: 1.3; }
+.sw-qs-item.is-done .sw-qs-title { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(101,91,80,0.4); }
+.sw-qs-desc { font-size: 0.83rem; color: var(--muted); margin-top: 0.15rem; line-height: 1.4; }
+.sw-qs-cta {
+  font-size: 0.82rem; font-weight: 600;
+  padding: 0.42rem 0.85rem;
+  border-radius: 8px;
+  background: var(--accent, #b25c2c);
+  color: #fff;
+  border: none; cursor: pointer; font-family: inherit;
+  white-space: nowrap;
+}
+.sw-qs-cta:hover { filter: brightness(1.05); }
+.sw-qs-done-label { font-size: 0.78rem; font-weight: 600; color: #047857; white-space: nowrap; }
+@media (max-width: 640px) {
+  .sw-qs-item { grid-template-columns: 28px 1fr; gap: 0.6rem; padding: 0.65rem 0.75rem; }
+  .sw-qs-cta, .sw-qs-done-label { grid-column: 2 / 3; justify-self: start; margin-top: 0.4rem; }
+  .sw-qs-check { width: 24px; height: 24px; }
+}
+
+/* ---- Fix These In Order — refined hierarchy ---- */
+/* "Show fix" demoted from primary accent button to a subtle ghost link.
+ * "Copy for developer" is now the primary action and only appears once
+ * the disclosure is open, so the resting state of the card is calmer. */
+.fix-first-card .ff-show-fix {
+  display: inline-flex; align-items: center; gap: 0.3rem;
+  background: transparent;
+  color: var(--accent, #b25c2c);
+  padding: 0.3rem 0;
+  border-radius: 0;
+  font-weight: 600;
+  font-size: 0.88rem;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  text-decoration: none;
+}
+.fix-first-card .ff-show-fix:hover { color: #8a3f17; text-decoration: underline; filter: none; }
+.fix-first-card .ff-show-fix::before { content: "▸"; font-size: 0.75rem; transition: transform .15s ease; display: inline-block; }
+.fix-first-card .ff-details[open] .ff-show-fix::before { content: "▾"; }
+
+.fix-first-card .ff-copy-btn.primary,
+.fix-first-card .ff-copy-btn {
+  background: var(--accent, #b25c2c);
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 0.5rem 0.95rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+.fix-first-card .ff-copy-btn:hover { filter: brightness(1.05); background: var(--accent, #b25c2c); }
+
+.fix-first-card .ff-view-full {
+  background: transparent;
+  color: var(--accent, #b25c2c);
+  border: 1px solid rgba(178, 92, 44, 0.4);
+  border-radius: 8px;
+  padding: 0.42rem 0.8rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+.fix-first-card .ff-view-full:hover { background: rgba(178, 92, 44, 0.08); }
+
+.fix-first-card .ff-fix-body-empty { background: transparent; border-color: transparent; padding: 0.5rem 0; }
+.fix-first-card .ff-fix-summary.muted { color: var(--muted); font-style: italic; }
+
+/* Persistent "Copied ✓" pill — hidden by default, revealed once the user
+ * has copied this row at least once during the session. */
+.fix-first-card .ff-copied-pill {
+  display: inline-flex; align-items: center;
+  font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(4, 120, 87, 0.14);
+  color: #047857;
+  margin-left: auto;
+}
+.fix-first-card .ff-copied-pill[aria-hidden="true"] { display: none; }
+.fix-first-card .ff-item.is-copied { background: rgba(4, 120, 87, 0.04); }
+
+/* Dim the impact line slightly so the title carries the row visually. */
+.fix-first-card .ff-impact { color: var(--muted); }
+
+/* "View full finding" target flash — brief highlight when scrolled to. */
+.ff-flash {
+  animation: ff-flash-anim 1.4s ease-out;
+  border-radius: 8px;
+}
+@keyframes ff-flash-anim {
+  0%   { box-shadow: 0 0 0 0 rgba(178, 92, 44, 0.55); }
+  60%  { box-shadow: 0 0 0 6px rgba(178, 92, 44, 0.10); }
+  100% { box-shadow: 0 0 0 0 rgba(178, 92, 44, 0); }
+}

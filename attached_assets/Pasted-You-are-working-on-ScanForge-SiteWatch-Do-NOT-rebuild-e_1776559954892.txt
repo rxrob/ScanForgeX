@@ -1,0 +1,254 @@
+You are working on ScanForge / SiteWatch. Do NOT rebuild existing scan logic. Keep all already-working scanner, onboarding, RBAC, report, and share functionality intact.
+
+Your job is to improve the product after first successful onboarding so a new paying customer is not dropped into a confusing dashboard.
+
+Implement the following in order, with minimal, surgical changes.
+
+GOAL:
+A new user should go from:
+signup → connect site → verify → run first scan → see first result
+and then immediately understand:
+- what the dashboard does
+- what each main tab does
+- what action to take next
+- how to download/share/use the report
+- how to run future scans
+
+Do this in 6 parts.
+
+--------------------------------------------------
+PART 1 — FIX PDF / CLIENT REPORT DOWNLOAD
+--------------------------------------------------
+
+Problem:
+The downloadable PDF/client-ready report flow is unreliable or broken. This is a trust killer and blocks the core monetization promise.
+
+Tasks:
+1. Audit the full PDF generation path end-to-end.
+2. Verify:
+   - frontend button wiring
+   - endpoint auth / RBAC
+   - report data binding
+   - HTML/render-to-PDF generation
+   - timeout behavior
+   - error handling
+3. Fix whatever is breaking, but do not rewrite the report system if not necessary.
+4. If PDF generation fails, return a clean user-facing error instead of silent failure or broken behavior.
+5. Add a visible loading state while generating PDF.
+6. Confirm the user can:
+   - preview report
+   - download report
+   - generate share link
+without confusion.
+
+Acceptance criteria:
+- PDF downloads successfully from the main report flow
+- user sees loading state
+- failure state is human-readable
+- no raw server error shown in UI
+
+--------------------------------------------------
+PART 2 — ADD “WHAT TO DO NEXT” ACTIVATION TOUR
+--------------------------------------------------
+
+Problem:
+After the first successful onboarding flow, the user is dumped into the dashboard without a clear guided tutorial explaining what the rest of the product does.
+
+Build a post-onboarding guided activation tour that appears immediately AFTER the first successful scan / result is shown, before the user is left alone in the full dashboard.
+
+Requirements:
+1. Show a lightweight guided walkthrough overlay or spotlight tour after first successful onboarding completion.
+2. This tour should walk the user through the major sections/tabs:
+   - Dashboard
+   - Sites
+   - Scans
+   - Tasks
+   - Reports
+   - Clients
+   - More menu (Auth Profiles, Schedules, Alerts, Integrations, Team, Jobs, ZAP Import, Queue Scan)
+3. For each step, explain in one short sentence:
+   - what the section does
+   - why it matters
+   - when the user would use it
+4. Keep text short, direct, and business-oriented.
+5. Allow:
+   - Next
+   - Back
+   - Skip tour
+   - Finish
+6. Store completion state so it does not reappear every time.
+7. Add a “Replay product tour” entry somewhere obvious in settings/help/account/menu.
+
+Suggested copy style:
+- Dashboard: “See your current risk level, top issues, and what to fix next.”
+- Sites: “Manage the websites and domains you monitor.”
+- Scans: “Run passive, quick, or full assessments and compare results over time.”
+- Tasks: “Track remediation work, ownership, and verification status.”
+- Reports: “Generate branded client-ready reports and exports.”
+- Clients: “Organize reports, branding, and share access by client.”
+- More: “Advanced controls for integrations, alerts, auth profiles, team access, and job health.”
+
+Acceptance criteria:
+- First-time user gets guided tour after first successful result
+- tour does not repeat after completion unless manually reopened
+- each major section is explained clearly in one line
+
+--------------------------------------------------
+PART 3 — ADD POST-ONBOARDING “QUICK START” PANEL ON DASHBOARD
+--------------------------------------------------
+
+Problem:
+Even after onboarding, the dashboard should continue to coach the user until they become active.
+
+Add a “Quick Start / Next Best Actions” panel at top of dashboard for users who are new or have low usage.
+
+Logic:
+If user has:
+- only one site and one scan
+- no downloaded report
+- no share link
+- no second scan
+- no task updates
+then show a post-onboarding action panel with a checklist.
+
+Checklist items:
+1. Download your first client-ready report
+2. Create a share link for a client or teammate
+3. Run a second scan to compare changes over time
+4. Assign or update remediation tasks
+5. Explore integrations / alerts
+
+Each item should have:
+- short description
+- one CTA button
+
+Example CTA labels:
+- Download report
+- Share report
+- Re-scan site
+- Open tasks
+- Set alerts
+
+Rules:
+- This should be progressive
+- completed items should mark as done
+- can be dismissed
+- can be reopened from help/menu if dismissed
+
+Acceptance criteria:
+- new users are not abandoned after onboarding
+- dashboard suggests next meaningful actions
+- panel shrinks/disappears as user becomes active
+
+--------------------------------------------------
+PART 4 — TURN RESULTS INTO A FIX-FIRST EXPERIENCE
+--------------------------------------------------
+
+Problem:
+The product currently reports issues but does not strongly guide the user on which issue to fix first.
+
+Add a “Fix these in order” section directly in the first-results flow and/or top of report detail.
+
+Requirements:
+1. Rank findings by practical action priority:
+   - high first
+   - then medium
+   - then low
+2. Show top 3 actionable issues in order.
+3. For each issue show:
+   - title
+   - severity badge
+   - short business impact line
+   - primary button: “Show fix”
+4. Clicking “Show fix” expands exact recommended remediation text.
+5. If possible, include a developer-friendly copy block when remediation is structured enough.
+6. Add a “Send to developer” / “Copy fix summary” action that bundles:
+   - issue title
+   - why it matters
+   - recommendation
+   - affected URL
+7. Do not overcomplicate. Keep this useful and obvious.
+
+Acceptance criteria:
+- first scan results immediately answer: “what do I fix first?”
+- user can copy/share developer-facing remediation notes
+
+--------------------------------------------------
+PART 5 — CLEAN UP THE DASHBOARD VISUAL HIERARCHY
+--------------------------------------------------
+
+Problem:
+Too much is visible at once. The dashboard needs stronger structure.
+
+Tasks:
+1. Reorganize the dashboard so the top area is:
+   - Security verdict / current posture
+   - primary CTA
+   - quick start / next actions
+   - top issues
+2. Push secondary/advanced panels lower or collapse them:
+   - deep admin info
+   - advanced operational widgets
+   - less-used panels
+3. Make the dashboard feel useful at a glance on mobile.
+4. Ensure spacing, section grouping, and hierarchy are clean and premium.
+5. Do not remove power-user functionality, only improve its presentation.
+6. Make sure no modal or toast overlaps key controls on mobile.
+
+Acceptance criteria:
+- the first screen tells the user what matters now
+- advanced controls are still available but not visually dominant
+- mobile feels structured, not cluttered
+
+--------------------------------------------------
+PART 6 — IMPROVE VALUE FRAMING
+--------------------------------------------------
+
+Problem:
+The app works, but the user needs stronger reinforcement of business value.
+
+Add clearer, concise value framing in the right places:
+1. In the first results experience:
+   - explain that these are prioritized, actionable issues
+2. In the report preview:
+   - emphasize that this is a client-ready deliverable
+3. In the share step:
+   - explain who this can be sent to (client, CTO, developer, internal team)
+4. On completion:
+   - reinforce that the user has now produced a security deliverable, not just run a scan
+
+Do not use cheesy marketing language.
+Use calm, premium, consultant-grade language.
+
+Examples:
+- “Prioritized by business impact.”
+- “Client-ready report generated.”
+- “Send this report to a client, developer, or internal stakeholder.”
+- “You now have a documented baseline security assessment.”
+
+Acceptance criteria:
+- user understands the product is more than a scanner
+- value is clear without sounding salesy
+
+--------------------------------------------------
+IMPLEMENTATION RULES
+--------------------------------------------------
+
+- Keep changes minimal and targeted
+- Do NOT duplicate existing logic
+- Reuse existing endpoints/components whenever possible
+- Preserve all working scan, RBAC, onboarding, report, and sharing logic
+- Do not invent fake data unless already using approved demo mode
+- Maintain mobile responsiveness
+- Maintain clean error handling
+- No raw technical error messages in the user flow unless behind “Show technical details”
+
+--------------------------------------------------
+DELIVERABLE
+--------------------------------------------------
+
+When done, return:
+1. What you changed
+2. Any remaining UX gaps
+3. Anything still blocking a polished first customer experience
+4. Any follow-up fixes you recommend, ordered by impact

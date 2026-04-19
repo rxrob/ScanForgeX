@@ -10846,6 +10846,83 @@ async function captureTrustSnapshot() {
 }
 
 (function wireTrustSectionControls() {
+  // ----- PDF download interceptor -----
+  // The PDF endpoint can take several seconds to generate the report and
+  // occasionally fails (missing branding asset, transient DB error, etc).
+  // A bare <a href> link gives the user no loading feedback and dumps a
+  // raw JSON error blob in a new tab on failure — both are trust killers
+  // for a "client-ready report" feature. Intercept all PDF anchors here,
+  // show a loading state, and surface a friendly error if it breaks.
+  function _showPdfError(anchor, message) {
+    let box = document.getElementById("pdf-download-error");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "pdf-download-error";
+      box.setAttribute("role", "alert");
+      box.style.cssText = "margin-top:12px;padding:12px 14px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#7f1d1d;font-size:14px;line-height:1.45;";
+      const panel = anchor.closest(".export-panel") || anchor.parentElement;
+      if (panel) panel.appendChild(box);
+    }
+    box.innerHTML = `<strong>Couldn't generate the PDF.</strong> ${message ? String(message).replace(/[<>]/g, "") : "Please try again in a moment."} <button type="button" id="pdf-error-dismiss" style="margin-left:8px;background:none;border:none;color:#7f1d1d;text-decoration:underline;cursor:pointer;font-size:13px;">Dismiss</button>`;
+    const dismiss = document.getElementById("pdf-error-dismiss");
+    if (dismiss) dismiss.addEventListener("click", () => box.remove());
+  }
+  document.addEventListener("click", async (event) => {
+    const anchor = event.target.closest && event.target.closest('a[href*="/report.pdf"]');
+    if (!anchor) return;
+    if (anchor.dataset.pdfDownloading === "1") {
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    const url = anchor.getAttribute("href");
+    if (!url) return;
+    const existing = document.getElementById("pdf-download-error");
+    if (existing) existing.remove();
+    const labelEl = anchor.querySelector(".export-btn-label") || anchor;
+    const originalLabel = labelEl.textContent;
+    anchor.dataset.pdfDownloading = "1";
+    anchor.style.opacity = "0.7";
+    anchor.style.pointerEvents = "none";
+    labelEl.textContent = "Generating PDF…";
+    try {
+      const resp = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/pdf" } });
+      if (!resp.ok) {
+        let detail = "";
+        try {
+          const data = await resp.json();
+          detail = (data && data.error && data.error.message) ? data.error.message : "";
+        } catch (_) { /* not JSON */ }
+        if (resp.status === 401 || resp.status === 403) {
+          detail = detail || "You don't have permission to download this report.";
+        } else if (resp.status === 404) {
+          detail = detail || "Report not found — it may have been deleted.";
+        } else if (!detail) {
+          detail = "The report service returned an unexpected error.";
+        }
+        _showPdfError(anchor, detail);
+        return;
+      }
+      const blob = await resp.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const tmp = document.createElement("a");
+      tmp.href = objectUrl;
+      const fname = (url.split("/").slice(-2, -1)[0] || "scan");
+      tmp.download = `sitewatch-report-${fname}.pdf`;
+      document.body.appendChild(tmp);
+      tmp.click();
+      document.body.removeChild(tmp);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+    } catch (err) {
+      _showPdfError(anchor, "Network error — check your connection and try again.");
+    } finally {
+      delete anchor.dataset.pdfDownloading;
+      anchor.style.opacity = "";
+      anchor.style.pointerEvents = "";
+      labelEl.textContent = originalLabel;
+    }
+  }, true);
+
   document.addEventListener("DOMContentLoaded", () => {
     const sel = document.getElementById("trust-asset-select");
     if (sel) sel.addEventListener("change", () => loadTrustSection());

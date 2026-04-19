@@ -682,7 +682,8 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
     story.append(stmt_tbl)
     story.append(Spacer(1, 8))
 
-    scan_status = str(scan.get("status") or "")
+    scan_status = str(scan_detail.get("status") or "")
+    tool_outputs = report.get("tool_outputs", []) or []
     err_details_art = None
     for _a in tool_outputs:
         if isinstance(_a, dict) and _a.get("artifact_type") == "error-details":
@@ -693,7 +694,7 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
         if scan_status == "partial_complete":
             cov_intro = (
                 f"This assessment completed with partial coverage. "
-                f"{int(scan.get('partial_error_count') or 0)} scanner step(s) did not finish successfully. "
+                f"{int(scan_detail.get('partial_error_count') or 0)} scanner step(s) did not finish successfully. "
                 f"Findings shown reflect only what was successfully collected; absence of a finding in a "
                 f"specific area is not proof that the area is clean."
             )
@@ -717,7 +718,7 @@ def generate_pdf(scan_detail: dict[str, Any], client_mode: bool = False) -> byte
             cov_intro = "One or more scanner steps reported errors during execution."
             cov_bg = colors.HexColor("#fffbeb")
             cov_color = colors.HexColor("#78350f")
-        err_summary_text = str(scan.get("error_summary") or "").strip()
+        err_summary_text = str(scan_detail.get("error_summary") or "").strip()
         cov_lines = [cov_intro]
         if err_summary_text:
             cov_lines.append(f"Summary: {err_summary_text}")

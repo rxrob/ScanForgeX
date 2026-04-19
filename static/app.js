@@ -3198,7 +3198,16 @@ function renderHeroState() {
   const findings = (window.state && Array.isArray(state.findings)) ? state.findings : [];
   // Don't draw anything until the user has at least one asset; the Quick
   // Start checklist owns the empty state.
-  if (!assets.length) { host.style.display = "none"; host.innerHTML = ""; return; }
+  if (!assets.length) {
+    host.style.display = "none";
+    host.innerHTML = "";
+    document.body.classList.remove("has-hero-state");
+    return;
+  }
+  // Body-level toggle lets CSS suppress the legacy first-run / workspace
+  // / next-action panels so the dashboard never stacks duplicate guidance
+  // above the metric tiles.
+  document.body.classList.add("has-hero-state");
 
   const completedScans = scans.filter((s) => s && (s.status === "completed" || s.status === "partial_complete"));
   const lastScan = completedScans.slice().sort((a, b) => {
@@ -3254,26 +3263,29 @@ function renderHeroState() {
 
   const sevPill = (sev) => `<span class="hero-state-pill hero-state-pill-${escapeHtml(sev)}">${escapeHtml(sev.toUpperCase())}</span>`;
 
-  const findingsHtml = topThree.length
-    ? `<ol class="hero-state-findings">${topThree.map((f) => `
-        <li>
-          ${sevPill(String(f.severity || "info").toLowerCase())}
-          <span class="hero-state-finding-title" title="${escapeHtml(f.title || "")}">${escapeHtml(f.title || "Untitled finding")}</span>
-        </li>`).join("")}</ol>`
-    : `<p class="hero-state-empty muted">No unresolved findings — nice.</p>`;
-
   const assetName = riskiest ? (riskiest.label || riskiest.hostname || riskiest.url || "this asset") : "—";
   const totalOpen = openFindings.length;
   const lastScanLabel = lastScan ? fmtRelative(lastScan.completed_at || lastScan.created_at) : "no scans yet";
+  // The full top-3 list with actions now lives in the dashboard
+  // Fix-First card right below; here we keep the workspace state header
+  // tight (asset · stats · CTA) so the user sees both blocks above the
+  // metric tiles without scrolling. The empty-findings nudge stays here
+  // because there's no Fix-First card to render in that case.
+  const emptyHtml = totalOpen === 0
+    ? `<p class="hero-state-empty muted">No unresolved findings — nice.</p>`
+    : "";
 
   host.style.display = "";
   host.innerHTML = `
     <div class="hero-state-main">
       <p class="eyebrow">Workspace status</p>
       <h2 class="hero-state-title">${escapeHtml(assetName)} <span class="hero-state-meta">${totalOpen} open finding${totalOpen === 1 ? "" : "s"} · last scan ${escapeHtml(lastScanLabel)}</span></h2>
-      ${findingsHtml}
+      ${emptyHtml}
       <div class="hero-state-actions">${ctaHtml}</div>
     </div>`;
+  // Suppress unused helpers in this branch — kept for future reuse if the
+  // mini-list returns. (Lint-only no-op.)
+  void topThree; void sevPill;
 
   host.querySelectorAll("[data-action]").forEach((btn) => btn.addEventListener("click", (e) => {
     const action = e.currentTarget.getAttribute("data-action");
@@ -3290,6 +3302,40 @@ function renderHeroState() {
       if (link) link.click();
     }
   }));
+}
+
+// Compact "Top risks" card on the dashboard. Reuses renderFixFirst by
+// synthesising a report payload from the already-loaded global state, so
+// the most actionable findings are visible without navigating to a scan.
+function renderDashboardTopRisks() {
+  const host = document.getElementById("dashboard-fix-first");
+  if (!host) return;
+  const findings = (window.state && Array.isArray(state.findings)) ? state.findings : [];
+  const scans    = (window.state && Array.isArray(state.scans))    ? state.scans    : [];
+  // Pick the most recent completed scan id so the per-row copy key
+  // (`scan_id:finding_id`) stays stable between dashboard renders.
+  const completed = scans.filter((s) => s && (s.status === "completed" || s.status === "partial_complete"));
+  const latest = completed.slice().sort((a, b) => {
+    const ta = Date.parse(a.completed_at || a.created_at || 0) || 0;
+    const tb = Date.parse(b.completed_at || b.created_at || 0) || 0;
+    return tb - ta;
+  })[0] || null;
+  // renderFixFirst reads `report.scan_id` (not `report.scan.id`) for the
+  // copy-payload footer and for the `scan_id:finding_id` copy-key, so we
+  // pass it under that exact name. Both fields kept for forward-safety.
+  const synthetic = {
+    findings,
+    scan_id: latest ? latest.id : null,
+    scan: latest ? { id: latest.id } : null,
+  };
+  const html = (typeof renderFixFirst === "function") ? renderFixFirst(synthetic) : "";
+  if (!html) {
+    host.style.display = "none";
+    host.innerHTML = "";
+    return;
+  }
+  host.style.display = "";
+  host.innerHTML = html;
 }
 
 function renderTopActions(report) {
@@ -3429,6 +3475,14 @@ function renderTasksTable(tasks, count) {
         }
         target.dataset.previousValue = next;
         loadAndRenderTasks();
+        // Notify listeners (Quick Start checklist, etc.) so reactive UI
+        // can update without waiting for the next dashboard render. Same
+        // pattern as sw:report-downloaded.
+        try {
+          document.dispatchEvent(new CustomEvent("sw:remediation-changed", {
+            detail: { findingId: fid, status: next },
+          }));
+        } catch (_) {}
       } catch (e) {
         target.value = prev;
         alert(String(e));
@@ -8807,6 +8861,11 @@ function setupRemediationDelegation() {
             flash(`Finding status updated to ${newStatus.replace(/_/g, " ")}.`);
             if (state.scanDetail) loadScanDetail(state.scanDetail.id);
             loadRemediationSummary();
+            try {
+              document.dispatchEvent(new CustomEvent("sw:remediation-changed", {
+                detail: { findingId: fid, status: newStatus },
+              }));
+            } catch (_) {}
           } catch (err) {
             sel.value = prev;
             flash(err.message, true);
@@ -11439,7 +11498,7 @@ async function captureTrustSnapshot() {
       { id: "report", done: downloaded,                 title: "Download your first report", desc: "Generate a client-ready PDF deliverable from a completed scan.",    cta: "Open reports",  action: "nav:section-detail" },
       { id: "share",  done: shared,                     title: "Create a share link",        desc: "Send a clean snapshot to a client, developer, or stakeholder.",     cta: "Open reports",  action: "nav:section-detail" },
       { id: "rescan", done: completedScans.length >= 2, title: "Run a second scan",          desc: "Compare results over time and surface regressions.",                cta: "Open scans",    action: "nav:section-findings" },
-      { id: "tasks",  done: remediationTouched,         title: "Update remediation tasks",   desc: "Assign owners and track fixes for each finding.",                   cta: "Open tasks",    action: "nav:section-tasks" },
+      { id: "tasks",  done: remediationTouched,         title: "Update remediation tasks",   desc: "Mark fixes, accept risks, or note false positives as you work through findings.", cta: "Open tasks",    action: "nav:section-tasks" },
     ];
   }
 
@@ -11511,6 +11570,7 @@ async function captureTrustSnapshot() {
     window.renderDashboard = function () {
       const out = original.apply(this, arguments);
       try { renderHeroState(); } catch (_) {}
+      try { renderDashboardTopRisks(); } catch (_) {}
       try { renderQuickStart(); } catch (_) {}
       return out;
     };
@@ -11568,6 +11628,22 @@ async function captureTrustSnapshot() {
   // click capture would mark it done even when the download silently failed.
   document.addEventListener("sw:report-downloaded", () => {
     try { localStorage.setItem(QS_DOWNLOAD_KEY, "1"); } catch (_) {}
+    try { renderQuickStart(); } catch (_) {}
+  });
+  // Reactive Quick Start: when any finding's remediation status changes
+  // anywhere in the SPA, mirror the new value into the in-memory
+  // state.findings cache (so quickStartItems()'s read sees fresh data) and
+  // re-render only the checklist — no full dashboard refresh required.
+  document.addEventListener("sw:remediation-changed", (ev) => {
+    try {
+      const detail = (ev && ev.detail) || {};
+      const fid = detail.findingId != null ? Number(detail.findingId) : null;
+      const next = detail.status || "";
+      if (fid && Array.isArray(window.state && state.findings)) {
+        const row = state.findings.find((f) => Number(f && f.id) === fid);
+        if (row) row.remediation_status = next;
+      }
+    } catch (_) {}
     try { renderQuickStart(); } catch (_) {}
   });
 })();

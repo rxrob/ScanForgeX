@@ -134,6 +134,12 @@
         <div id="hero-state" class="hero-state" style="display:none"></div>
       </section>
 
+      <!-- Compact "Top risks" card on the dashboard, populated by
+           renderDashboardTopRisks() from existing Fix-First logic so the
+           user sees the highest-impact issues without navigating to a
+           scan-detail page. Hidden when there are no actionable findings. -->
+      <div id="dashboard-fix-first" style="display:none"></div>
+
       <div id="security-summary-statement" style="display:none"></div>
       <div id="remediation-summary-bar" style="display:none"></div>
       <div id="remediation-widget" style="display:none"></div>

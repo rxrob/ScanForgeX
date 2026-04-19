@@ -8118,3 +8118,63 @@ body:not(.is-admin) #section-jobs { display: none !important; }
 .ff-fix-body-empty {
   padding: 6px 0 2px 0;
 }
+
+/* ============================================================
+   Dashboard collapse: when hero-state is active, suppress legacy
+   first-run / workspace-summary / next-action panels so the
+   dashboard never stacks redundant guidance above the metrics.
+   The remediation-summary-bar and system-status are retained
+   because they carry signals that the hero-state doesn't cover.
+   ============================================================ */
+body.has-hero-state #first-run-card,
+body.has-hero-state #workspace-summary,
+body.has-hero-state #first-scan-discovery,
+body.has-hero-state #next-action-panel,
+body.has-hero-state #onboarding-strip,
+body.has-hero-state #first-run-path,
+body.has-hero-state #first-run-dashboard {
+  display: none !important;
+}
+
+/* ============================================================
+   De-emphasize inventory metrics — priority comes from the
+   workspace state block + Top Risks card above. Tiles stay
+   visible but recede visually so they don't dominate.
+   ============================================================ */
+body.has-hero-state #summary-cards {
+  gap: 8px;
+  margin-top: 6px;
+}
+body.has-hero-state #summary-cards .card.metric {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-subtle, #f9fafb);
+  border: 1px solid var(--border, #e5e7eb);
+  box-shadow: none;
+  opacity: 0.92;
+}
+body.has-hero-state #summary-cards .card.metric:hover {
+  opacity: 1;
+}
+body.has-hero-state #summary-cards .card.metric > span {
+  font-size: 11px;
+  color: var(--muted, #6b7280);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+body.has-hero-state #summary-cards .card.metric > strong {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text, #111827);
+}
+body.has-hero-state #summary-cards .card.metric.severity-card > strong {
+  font-size: 15px;
+}
+
+/* ============================================================
+   Dashboard "Top risks" card — same Fix-First chrome but
+   slotted between the workspace state block and the metrics.
+   ============================================================ */
+#dashboard-fix-first .fix-first-card {
+  margin-bottom: 16px;
+}

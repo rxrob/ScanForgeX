@@ -4360,6 +4360,15 @@ function renderAssetDetail() {
       <dl class="remediation-progress__stats" data-role="stats"></dl>
       <div class="remediation-progress__cols" data-role="cols"></div>
     </section>
+    <section id="trend-progress" class="trend-progress" data-asset-id="${asset.id}" aria-label="Progress Over Time" hidden>
+      <header class="trend-progress__head">
+        <span class="trend-progress__eyebrow">Progress Over Time</span>
+        <span class="trend-progress__verdict" data-role="verdict"></span>
+      </header>
+      <p class="trend-progress__summary" data-role="summary"></p>
+      <dl class="trend-progress__metrics" data-role="metrics"></dl>
+      <p class="trend-progress__note muted" data-role="note" hidden></p>
+    </section>
     <article class="artifact">
       <div class="finding-head">
         <div>
@@ -4715,6 +4724,7 @@ async function loadNextSteps(assetId) {
       // Still surface remediation progress (e.g. all clear / completed counts)
       // even when no open recommendations exist for this asset.
       _renderRemediationProgress(assetId, fp, []);
+      loadTrendProgress(assetId);
       return;
     }
     cur.querySelector('[data-role="list"]').innerHTML = steps.map((s, i) => `
@@ -4755,11 +4765,13 @@ async function loadNextSteps(assetId) {
     // Render the Remediation Progress section using existing finding statuses
     // and the same fix-plan payload — no new endpoints, no invented workflow.
     _renderRemediationProgress(assetId, fp, steps);
+    loadTrendProgress(assetId);
   } catch (err) {
     // Silent — the hero still tells the buyer what to do next.
     const cur = document.getElementById("threat-next-steps");
     if (cur) cur.hidden = true;
     _renderRemediationProgress(assetId, null, []);
+    loadTrendProgress(assetId);
   }
 }
 
@@ -4872,6 +4884,193 @@ function _renderRemediationProgress(assetId, fp, topSteps) {
 
   host.classList.toggle("remediation-progress--complete", remaining === 0);
   host.hidden = false;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Trend + Proof — Progress Over Time
+// Pulls trend verdict + posture narrative from the existing
+// /api/executive-summary endpoint (overall_posture.trend / .narrative,
+// summary_counts.{regressed_count,open_findings}) and proof counts from the
+// latest completed scan's existing comparison block (new_count / resolved_count
+// / recurring_count). NO new endpoints, NO new scoring, NO invented workflow.
+// ─────────────────────────────────────────────────────────────────────────────
+
+function _latestCompletedScanIdForAsset(assetId) {
+  const scans = (typeof state !== "undefined" && Array.isArray(state.scans))
+    ? state.scans : [];
+  const aid = Number(assetId);
+  const mine = scans.filter((s) =>
+    Number(s.asset_id) === aid && s.status === "completed");
+  if (!mine.length) return null;
+  mine.sort((a, b) => {
+    const at = Date.parse(a.finished_at || a.completed_at || a.started_at || "") || 0;
+    const bt = Date.parse(b.finished_at || b.completed_at || b.started_at || "") || 0;
+    if (bt !== at) return bt - at;
+    return Number(b.id) - Number(a.id);
+  });
+  return mine[0].id;
+}
+
+function _trendVerdict(trend) {
+  const t = String(trend || "").toLowerCase();
+  if (t === "improving") return { key: "improving", label: "Improving", tone: "good" };
+  if (t === "worsening") return { key: "regressed", label: "Regressed", tone: "warn" };
+  if (t === "stable")    return { key: "stable",    label: "No meaningful change", tone: "neutral" };
+  return { key: "unknown", label: "No meaningful change", tone: "neutral" };
+}
+
+function _trendBuyerSummary(verdict, comparison, regressedCount, openCount) {
+  // Prefer canned, buyer-readable copy that aligns with the user's examples.
+  // Falls back gracefully when no comparison baseline exists.
+  const cmp = (comparison && comparison.status === "comparable") ? comparison : null;
+  const newC = cmp ? Number(cmp.new_count || 0) : 0;
+  const resC = cmp ? Number(cmp.resolved_count || 0) : 0;
+  const regC = Number(regressedCount || 0);
+
+  if (verdict.key === "improving") {
+    if (resC > 0 && newC === 0) {
+      return "Risk is decreasing as issues are being resolved.";
+    }
+    if (resC > 0 && newC > 0) {
+      return "Risk is decreasing overall — resolved items outpace new ones.";
+    }
+    return "Overall exposure is trending down since the last assessment.";
+  }
+  if (verdict.key === "regressed") {
+    if (regC > 0) {
+      return "Critical protections reopened after earlier fixes.";
+    }
+    if (newC > 0 && resC === 0) {
+      return "New issues have appeared since the last assessment.";
+    }
+    return "Exposure has increased since the last assessment.";
+  }
+  if (verdict.key === "stable") {
+    return "Exposure remains largely unchanged since the last assessment.";
+  }
+  // unknown
+  if (Number(openCount || 0) > 0) {
+    return "No prior assessment to compare against yet — current exposure shown below.";
+  }
+  return "No prior assessment to compare against yet.";
+}
+
+function _trendMetricTile(label, value, tone) {
+  const t = tone ? ` trend-progress__metric--${tone}` : "";
+  return `
+    <div class="trend-progress__metric${t}">
+      <dt>${escapeHtml(label)}</dt>
+      <dd>${escapeHtml(String(value))}</dd>
+    </div>
+  `;
+}
+
+async function loadTrendProgress(assetId) {
+  const host = document.getElementById("trend-progress");
+  if (!host || String(host.dataset.assetId) !== String(assetId)) return;
+
+  const scanId = _latestCompletedScanIdForAsset(assetId);
+  let exec = null;
+  let scan = null;
+  try {
+    const calls = [api(`/api/executive-summary?asset_id=${encodeURIComponent(assetId)}`)];
+    if (scanId) calls.push(api(`/api/scans/${encodeURIComponent(scanId)}`));
+    const results = await Promise.allSettled(calls);
+    if (results[0] && results[0].status === "fulfilled") exec = results[0].value;
+    if (results[1] && results[1].status === "fulfilled") scan = results[1].value;
+  } catch (_) { /* tolerated — render below using whatever we have */ }
+
+  const cur = document.getElementById("trend-progress");
+  if (!cur || String(cur.dataset.assetId) !== String(assetId)) return;
+
+  const execAvailable = !!exec;
+  const posture = (exec && exec.overall_posture) || {};
+  const counts  = (exec && exec.summary_counts)  || {};
+  // Trend is only trustworthy when exec actually responded; otherwise "unknown".
+  const trend   = execAvailable ? (posture.trend || "unknown") : "unknown";
+  const verdict = _trendVerdict(trend);
+
+  const comparison = (scan && scan.comparison) || null;
+  const cmpComparable = !!(comparison && comparison.status === "comparable");
+  const newCount = cmpComparable ? Number(comparison.new_count || 0) : null;
+  const resolvedCount = cmpComparable ? Number(comparison.resolved_count || 0) : null;
+  const recurringCount = cmpComparable ? Number(comparison.recurring_count || 0) : null;
+  // Exec-derived counts are only meaningful when exec succeeded — never
+  // synthesize zeros for them.
+  const regressedCount = execAvailable ? Number(counts.regressed_count || 0) : null;
+  const openCount = execAvailable ? Number(counts.open_findings || 0) : null;
+
+  // If we have nothing meaningful at all (no exec, no comparison), hide.
+  if (!execAvailable && !cmpComparable) { cur.hidden = true; return; }
+
+  // Buyer-readable summary line. Special-case the partial-failure split:
+  // comparison data is real but trend signal is missing — avoid the
+  // "no prior assessment" line which would be factually wrong.
+  let summary;
+  if (!execAvailable && cmpComparable) {
+    if ((resolvedCount || 0) > (newCount || 0)) {
+      summary = "Resolved items outpace new ones since the last assessment.";
+    } else if ((newCount || 0) > (resolvedCount || 0)) {
+      summary = "New issues outpace resolved ones since the last assessment.";
+    } else {
+      summary = "Change tracking is available — see counts below.";
+    }
+  } else {
+    summary = _trendBuyerSummary(verdict, comparison, regressedCount || 0, openCount || 0);
+  }
+
+  // Build proof tiles only from data we actually have. Order chosen to lead
+  // with the most credible buyer signal first.
+  const tiles = [];
+  if (cmpComparable) {
+    if (resolvedCount > 0) {
+      tiles.push(_trendMetricTile("Improvement Since Last Assessment",
+        `${resolvedCount} resolved`, "good"));
+    }
+    if (newCount > 0) {
+      tiles.push(_trendMetricTile("New Issues", `${newCount} new`, "warn"));
+    }
+    if (recurringCount > 0) {
+      tiles.push(_trendMetricTile("Recurring Issues",
+        `${recurringCount} carried over`, "neutral"));
+    }
+  }
+  // Exec-derived tiles — only when exec actually succeeded.
+  if (execAvailable && regressedCount > 0) {
+    tiles.push(_trendMetricTile("Reopened Issues",
+      `${regressedCount} reopened`, "warn"));
+  }
+  if (execAvailable) {
+    tiles.push(_trendMetricTile("Remaining Exposure",
+      `${openCount} open finding${openCount === 1 ? "" : "s"}`,
+      openCount === 0 ? "good" : (verdict.key === "improving" ? "neutral" : "warn")));
+  }
+  // If exec was unavailable and no comparison tiles were rendered, hide.
+  if (tiles.length === 0) { cur.hidden = true; return; }
+
+  // Note line — only shown when there is no comparable baseline so the buyer
+  // understands why proof metrics are sparse. No fabricated baseline ever.
+  let noteText = "";
+  if (!cmpComparable) {
+    if (comparison && comparison.status === "baseline_required") {
+      noteText = "This is the first comparable assessment for this asset — future scans will show change over time.";
+    } else if (comparison && comparison.status === "legacy_scan") {
+      noteText = "Prior scan predates change tracking — comparison will resume from the next assessment.";
+    } else if (!scanId) {
+      noteText = "No completed scan yet for this asset.";
+    }
+  }
+
+  cur.querySelector('[data-role="verdict"]').className =
+    `trend-progress__verdict trend-progress__verdict--${verdict.tone}`;
+  cur.querySelector('[data-role="verdict"]').textContent = verdict.label;
+  cur.querySelector('[data-role="summary"]').textContent = summary;
+  cur.querySelector('[data-role="metrics"]').innerHTML = tiles.join("");
+  const noteEl = cur.querySelector('[data-role="note"]');
+  if (noteText) { noteEl.textContent = noteText; noteEl.hidden = false; }
+  else { noteEl.textContent = ""; noteEl.hidden = true; }
+
+  cur.hidden = false;
 }
 
 function _bindExecToggle() {

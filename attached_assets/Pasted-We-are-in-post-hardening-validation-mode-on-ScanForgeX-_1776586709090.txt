@@ -1,0 +1,167 @@
+We are in post-hardening validation mode on ScanForgeX. Do NOT rebuild finished features. Work from what already exists. Goal is to finish deployment-ready security hardening, verify production, and then run isolation/abuse testing like a real SaaS security product.
+
+Current confirmed status:
+- Core auth/session is working
+- Public share surface is mostly clean
+- Input injection/XSS checks looked good
+- State desync/race checks looked good
+- Real issues were found locally and fixed locally, but some fixes still need production deployment verification:
+  1. IDOR hardening
+  2. SSRF blocking
+  3. Rate limiting / abuse protection
+
+What I need from you:
+Follow the phases below in order. Be precise. Do not drift. Do not add unrelated features. For every phase:
+- test first
+- identify exact findings
+- patch only if needed
+- restart/redeploy if needed
+- re-test
+- report before/after clearly
+
+PHASE 1 — DEPLOYMENT CHECK
+1. Confirm whether the pending local security fixes are actually deployed to production at scanforgex.com:
+- IDOR hardening
+- SSRF blocking
+- rate limiting
+2. If not deployed, deploy them cleanly.
+3. After deploy, verify deployed JS/CSS/backend are current.
+
+PHASE 2 — PRODUCTION RE-TEST OF CRITICAL FIXES
+Re-run only the real critical classes already found.
+
+A. IDOR re-test in production
+Test these against production with authenticated session:
+- /api/scans?asset_id=438
+- /api/scans?asset_id=436
+- /api/scans?asset_id=999
+- /api/findings?asset_id=438
+- /api/findings?asset_id=436
+- /api/findings?asset_id=999
+- /api/trust/snapshot?asset_id=438
+- /api/trust/snapshot?asset_id=436
+- /api/trust/snapshot?asset_id=999
+- /api/scan-groups/<random>
+Expected:
+- real owned asset/group returns 200
+- foreign/unknown asset/group returns 404, not 200 with empty envelope
+If anything still returns misleading 200 or leaks cross-tenant data, patch it.
+
+B. SSRF re-test in production
+Attempt registering or scanning dangerous targets:
+- 127.0.0.1
+- localhost
+- 169.254.169.254
+- encoded localhost / encoded metadata variants
+- internal/private RFC1918 ranges
+- suspicious internal-style hostnames
+- dangerous subdomain / DNS rebinding style cases if current validation permits
+Expected:
+- blocked before scan execution
+- no scanner execution on dangerous internal targets
+If any bypass remains, patch validation at both registration-time and scan-time.
+
+C. Rate-limit re-test in production
+Flood these authenticated endpoints:
+- POST /api/assets
+- POST /api/scans
+- POST /api/trust/snapshot/capture
+- POST /api/trust/share
+Expected:
+- configured threshold succeeds
+- overflow returns 429
+- audit logs reflect overflow if already wired
+- queue and DB do not flood beyond allowed threshold
+If any route is still wide open, patch it.
+
+PHASE 3 — MULTI-ASSET / MULTI-TENANT ISOLATION STRESS
+Now move beyond endpoint checks into logic isolation.
+
+1. Create multiple assets in the same workspace.
+2. Trigger scans rapidly across multiple assets.
+3. Switch between assets while scans are running.
+4. Verify:
+- findings attach to the correct asset
+- scans attach to the correct asset
+- scan history does not bleed across assets
+- trust score / compliance / snapshot data stays attached to the right asset
+- no cached or UI data from asset A appears under asset B
+5. If you can simulate or create a second tenant/workspace safely, test:
+- foreign asset_id access
+- foreign scan access
+- foreign finding access
+- foreign trust endpoints
+Expected:
+- hard isolation everywhere
+
+PHASE 4 — MULTI-TAB / UI STATE CONSISTENCY
+Open multiple authenticated tabs and test concurrent operations.
+
+1. Same finding in multiple tabs:
+- change remediation status quickly in both
+- include different notes
+- refresh during update
+2. Same asset in multiple tabs:
+- trigger scans in one
+- review findings in another
+3. Verify:
+- no UI lies vs backend truth
+- no stale state that looks successful when backend rejected it
+- no duplicate/dropped history entries
+- no wrong asset data rendering after rapid context switching
+If any state inconsistency is found, patch only the minimum required logic.
+
+PHASE 5 — SHARE / PUBLIC SURFACE FINAL HARDENING REVIEW
+Public share already looked safe. Do a final pass for overexposed metadata.
+
+Review public/share responses for:
+- unnecessary exact counts
+- exact timestamps
+- internal field names
+- structure that reveals too much operational intelligence
+- schema/details not needed by client view
+If safe but over-revealing, propose a minimal presentation-payload reduction plan. Do not overbuild. Only patch if it materially improves client-safe exposure.
+
+PHASE 6 — REGRESSION TEST PACK
+Create or extend a lightweight regression pack for the exact real issues already found:
+- IDOR scoped read tests
+- SSRF dangerous-target tests
+- rate-limit threshold tests
+- share-token abuse tests
+- basic auth/session guard tests
+Goal:
+future deploys should catch these classes automatically
+
+PHASE 7 — REPORT BACK CLEANLY
+At the end, give me a concise report with these sections:
+1. Deployed to production?
+2. IDOR status
+3. SSRF status
+4. Rate-limit status
+5. Multi-asset isolation status
+6. Multi-tab/state consistency status
+7. Public share exposure status
+8. Any remaining real vulnerabilities
+9. Recommended next security pass
+
+Important guardrails:
+- No random feature work
+- No redesign work
+- No speculative refactors
+- Patch only where tests prove a real problem
+- If something is already correct, say so and move on
+- Distinguish clearly between:
+  - confirmed vulnerability
+  - suspicious but safe
+  - not yet deployed
+  - future hardening suggestion
+
+Priority order:
+1. production deploy status
+2. IDOR
+3. SSRF
+4. rate limiting
+5. isolation under load
+6. state consistency
+7. public metadata minimization
+8. regression suite

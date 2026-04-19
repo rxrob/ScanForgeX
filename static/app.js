@@ -3178,7 +3178,7 @@ function renderFixFirst(report) {
       <header class="section-head">
         <div>
           <p class="eyebrow">Fix these in order</p>
-          <h3>Top ${ranked.length} ${ranked.length === 1 ? "issue" : "issues"} prioritized by business impact</h3>
+          <h3>${(report && report._titleOverride) ? escapeHtml(report._titleOverride) : `Top ${ranked.length} ${ranked.length === 1 ? "issue" : "issues"} prioritized by business impact`}</h3>
           ${report && report._scopeLabel ? `<p class="ff-scope-meta">${escapeHtml(report._scopeLabel)}</p>` : ""}
         </div>
       </header>
@@ -3311,7 +3311,12 @@ function renderHeroState() {
   host.innerHTML = `
     <div class="hero-state-main">
       <p class="eyebrow">Workspace status</p>
-      <h2 class="hero-state-title">${escapeHtml(assetName)} ${sevChipHtml}<span class="hero-state-meta">${totalOpen} open finding${totalOpen === 1 ? "" : "s"} · last scan ${escapeHtml(lastScanLabel)}</span></h2>
+      <h2 class="hero-state-title">${escapeHtml(assetName)} ${sevChipHtml}</h2>
+      ${totalOpen > 0 ? `<p class="hero-state-meta">${
+        critCount > 0
+          ? `${critCount} critical issue${critCount === 1 ? "" : "s"} detected${highCount > 0 ? `, ${highCount} high` : ""}`
+          : `${totalOpen} open finding${totalOpen === 1 ? "" : "s"}`
+      }</p>` : ""}
       ${emptyHtml}
       <div class="hero-state-actions">${ctaHtml}</div>
     </div>`;
@@ -3397,11 +3402,31 @@ function renderDashboardTopRisks() {
   const scopeLabel = latest
     ? `Across all assets · last scan ${_fmtRel(latest.completed_at || latest.created_at)}`
     : `Across all assets`;
+  // Compose a count-aware title that honestly reconciles the CRIT
+  // count in the hero header with the (capped at 3) rows below.
+  // - When there are MORE critical findings than rows shown, say so
+  //   explicitly: "Top 3 of {N} critical findings".
+  // - When all critical findings fit, the heading reflects the real
+  //   total instead of the (potentially misleading) "Top 3 …" phrasing.
+  // - When there are no critical findings (only highs ranked in), fall
+  //   back to renderFixFirst's default heading.
+  const totalCrit = findings.filter((f) => {
+    const sev = String(f.severity || "info").toLowerCase();
+    return sev === "critical" && f.observation_state !== "resolved";
+  }).length;
+  const FF_ROW_CAP = 3;
+  let titleOverride = null;
+  if (totalCrit > FF_ROW_CAP) {
+    titleOverride = `Top ${FF_ROW_CAP} of ${totalCrit} critical findings`;
+  } else if (totalCrit > 0) {
+    titleOverride = `${totalCrit} critical finding${totalCrit === 1 ? "" : "s"}`;
+  }
   const synthetic = {
     findings,
     scan_id: latest ? latest.id : null,
     scan: latest ? { id: latest.id } : null,
     _scopeLabel: scopeLabel,
+    _titleOverride: titleOverride,
   };
   const html = (typeof renderFixFirst === "function") ? renderFixFirst(synthetic) : "";
   if (!html) {

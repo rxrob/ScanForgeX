@@ -397,6 +397,182 @@ def class_share_tokens(headers: dict[str, str]) -> Suite:
 
 
 # ---------------------------------------------------------------------------
+# Class 5 — Auth / session enforcement
+# ---------------------------------------------------------------------------
+# Endpoints that MUST require a valid session. Mix of read + write across
+# the surface so a single broken auth check shows up regardless of method.
+_PROTECTED_ENDPOINTS = [
+    ("GET",    "/api/assets",                       None),
+    ("GET",    f"/api/assets/{TEST_ASSET_ID}",      None),
+    ("GET",    f"/api/scans?asset_id={TEST_ASSET_ID}", None),
+    ("GET",    f"/api/findings?asset_id={TEST_ASSET_ID}", None),
+    ("GET",    f"/api/trust/scorecard?asset_id={TEST_ASSET_ID}", None),
+    ("GET",    f"/api/trust/snapshot?asset_id={TEST_ASSET_ID}",  None),
+    ("GET",    "/api/trust/weekly",                 None),
+    ("GET",    f"/api/attack-chains?asset_id={TEST_ASSET_ID}",   None),
+    ("POST",   "/api/trust/snapshot/capture",       {"asset_id": TEST_ASSET_ID}),
+    ("POST",   "/api/trust/share",                  {"asset_id": TEST_ASSET_ID}),
+    ("POST",   "/api/assets",                       {"name": "x", "root_hostname": "x.example.com"}),
+]
+
+
+def _no_cookie_request(method: str, path: str, body=None):
+    """Like ``_request`` but with NO cookie header attached."""
+    h = {"content-type": "application/json"}
+    payload = json.dumps(body) if body is not None else None
+    c = _conn()
+    c.request(method, path, payload, h)
+    r = c.getresponse()
+    raw = r.read()
+    return r.status
+
+
+def class_auth_session(headers: dict[str, str]) -> Suite:
+    print("=" * 64)
+    print("Class 5 — Auth / session enforcement")
+    print("=" * 64)
+    s = Suite("AUTH_SESSION")
+
+    # 5.1 — every protected route rejects an anonymous request.
+    for method, path, body in _PROTECTED_ENDPOINTS:
+        status = _no_cookie_request(method, path, body)
+        # 401 is canonical; some surfaces return 403 ("permission denied").
+        ok = status in (401, 403)
+        s.case(f"anonymous {method} {path[:48]} → 401/403",
+               ok, f"status={status}")
+
+    # 5.2 — a tampered/forged cookie is rejected.
+    bad = {"cookie": "sw_session=AAAA-not-a-real-token-AAAA"}
+    status, _, _ = _request("GET", "/api/assets", headers=bad)
+    s.case("forged cookie → 401/403", status in (401, 403), f"status={status}")
+
+    # 5.3 — auth round-trip: who-am-I is authenticated WITH cookie,
+    # then unauthenticated AFTER logout.
+    status, body, _ = _request("GET", "/api/auth/me", headers=headers)
+    me_ok = status == 200 and isinstance(body, dict) and bool(body.get("authenticated"))
+    s.case("/api/auth/me with cookie → authenticated=true", me_ok,
+           f"status={status} body={str(body)[:120]}")
+
+    # Logout the suite cookie, then verify the SAME cookie no longer works.
+    # Then re-login so subsequent classes (rate_limit, etc.) keep working.
+    status, _, _ = _request("POST", "/api/auth/logout", body={}, headers=headers)
+    s.case("POST /api/auth/logout returns 2xx",
+           status in (200, 204), f"status={status}")
+    status, body, _ = _request("GET", "/api/auth/me", headers=headers)
+    # Some implementations return 401, others 200 with authenticated=false.
+    invalidated = (status in (401, 403)) or (
+        status == 200 and isinstance(body, dict) and not body.get("authenticated")
+    )
+    s.case("logout invalidates the session cookie",
+           invalidated, f"status={status} body={str(body)[:120]}")
+
+    # WRITE attempt with the dead cookie must fail.
+    status, _, _ = _request("POST", "/api/trust/snapshot/capture",
+                             body={"asset_id": TEST_ASSET_ID}, headers=headers)
+    s.case("write with logged-out cookie → 401/403",
+           status in (401, 403), f"status={status}")
+
+    # Re-login and mutate `headers` in-place so subsequent classes
+    # (rate_limit) still have a live session.
+    fresh = _login()
+    headers.clear()
+    headers.update(fresh)
+
+    s.summary()
+    return s
+
+
+# ---------------------------------------------------------------------------
+# Class 6 — Public payload redaction
+# ---------------------------------------------------------------------------
+# Patterns that must NEVER appear in a public share payload. Each tuple is
+# (label, regex). Regexes are compiled with re.IGNORECASE.
+_REDACTION_PATTERNS = [
+    ("scanner-name nuclei",       r"\bnuclei\b"),
+    ("scanner-name testssl",      r"\btestssl\b"),
+    ("scanner-name zap",          r"\bowasp.?zap\b|\bzaproxy\b"),
+    ("raw payload field",         r'"raw_payload"|"raw_request"|"raw_response"'),
+    ("evidence blob",             r'"evidence"\s*:'),
+    ("traceback",                 r"Traceback \(most recent call last\)"),
+    # IPv4 octets 0-255; rules out semver/build strings like "2026.04.15.14".
+    ("ipv4 literal",              r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"),
+    ("internal asset_id",         r'"asset_id"\s*:\s*\d+'),
+    ("internal scan_id",          r'"scan_id"\s*:\s*\d+'),
+    ("internal user_id",          r'"user_id"\s*:\s*\d+'),
+    ("internal finding_id",       r'"finding_id"\s*:\s*\d+'),
+    ("session cookie name",       r"\bsw_session=\b"),
+    # Real OS-path leak (≥2 path segments after the root, only typical FS chars).
+    # Rules out incidental mentions like "/tmp/" or "/var/".
+    ("file system path",          r"/(?:home|var|etc|tmp|root|opt|usr|nix)/[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+"),
+    ("email address",             r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+    ("private RFC1918",           r"\b(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)\d+\.\d+\b"),
+]
+
+
+def class_redaction(headers: dict[str, str]) -> Suite:
+    print("=" * 64)
+    print("Class 6 — Public payload redaction")
+    print("=" * 64)
+    s = Suite("REDACTION")
+
+    # 6.1 — mint a fresh share token. If we're rate-limited from a prior
+    # class run we can still inspect the *authenticated* /api/trust/snapshot
+    # — it returns the same client-safe shape.
+    status, body, _ = _request("POST", "/api/trust/share",
+                                {"asset_id": TEST_ASSET_ID}, headers)
+    token = ""
+    share_id = None
+    if status in (200, 201):
+        token = (body.get("share") or body).get("token") or body.get("token") or ""
+        share_id = (body.get("share") or body).get("id") or body.get("id")
+
+    # Always also check the authenticated snapshot endpoint — it's the source
+    # of truth for what the share shows.
+    status, snap, _ = _request("GET",
+                                f"/api/trust/snapshot?asset_id={TEST_ASSET_ID}",
+                                headers=headers)
+    s.case("/api/trust/snapshot returns 200 (precondition)",
+           status == 200, f"status={status}")
+    snap_text = json.dumps(snap) if isinstance(snap, dict) else (snap or "")
+    if not isinstance(snap_text, str):
+        snap_text = str(snap_text)
+
+    targets: list[tuple[str, str]] = [("authenticated /api/trust/snapshot", snap_text)]
+    if token:
+        # Public, no auth.
+        st_data, body_data, raw_data = _public_get(f"/share/{token}/data")
+        if st_data == 200:
+            targets.append((f"/share/<token>/data", raw_data.decode("utf-8", "replace")))
+        st_html, _, raw_html = _public_get(f"/share/{token}")
+        if st_html == 200:
+            targets.append((f"/share/<token> (HTML)", raw_html.decode("utf-8", "replace")))
+    else:
+        s.case("share mint (precondition)",
+               False, f"status={status} body={str(body)[:120]} — public-surface scan partial")
+
+    # 6.2 — sweep each pattern against each surface.
+    for surface_label, blob in targets:
+        for label, pattern in _REDACTION_PATTERNS:
+            m = re.search(pattern, blob, flags=re.IGNORECASE)
+            if not m:
+                s.case(f"{surface_label} clean of {label}", True)
+                continue
+            # An IPv4 literal in the public HTML page is allowed if it's
+            # part of the asset's own hostname display (e.g. the asset
+            # IS an IP). Same for emails — none should ever leak.
+            sample = m.group(0)
+            s.case(f"{surface_label} clean of {label}",
+                   False, f"matched: {sample!r}")
+
+    if share_id is not None:
+        # Cleanup — revoke the test token.
+        _request("POST", f"/api/shares/{share_id}/revoke", {}, headers)
+
+    s.summary()
+    return s
+
+
+# ---------------------------------------------------------------------------
 # Driver
 # ---------------------------------------------------------------------------
 def main() -> int:
@@ -404,13 +580,17 @@ def main() -> int:
     headers = _login()
     print("Auth: OK\n")
 
-    # Run share-token tests BEFORE the rate-limit class so the per-minute
-    # cap on /api/trust/share isn't already burned through when we mint a
-    # real token here.
+    # Run order matters:
+    # - IDOR + SSRF + redaction first: cheap, no side effects.
+    # - share-tokens BEFORE rate-limit so the share-mint cap is fresh.
+    # - auth_session relogs in if needed so it can run earlier.
+    # - rate-limit LAST because it intentionally exhausts caps.
     suites = [
         class_idor(headers),
         class_ssrf(headers),
+        class_redaction(headers),
         class_share_tokens(headers),
+        class_auth_session(headers),
         class_rate_limit(headers),
     ]
 

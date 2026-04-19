@@ -380,4 +380,13 @@ No changes to the share link system — `#report:scanId` still works unchanged.
 - `sitewatch/assets.py` exposes `UnsafeTargetError`, `assert_url_safe()`, `safe_urlopen()` (with `_SafeRedirectHandler` re-validating every 30x hop), and `safe_create_connection()`. `safe_urlopen` now wires its `context=` SSL kwarg through `HTTPSHandler(context=...)` (urllib's `opener.open` ignores `context`).
 - Wired into `sitewatch/scanners/passive.py` (`_fetch`, http→https redirect probe, cert-probe socket dial), `sitewatch/verification.py::_default_fetch_text`, and `sitewatch/scanners/js_renderer.py` (Playwright `page.goto` is now host-gated — no headless-browser SSRF bypass).
 - `notifier.py` and admin-controlled outbound calls in `sitewatch/server.py` (GitHub/Jira/Linear) intentionally left as-is — admin-supplied URLs, different threat model.
-- Regression tests: `tests/test_security_regression.py` — stdlib-only; runnable via `TARGET_URL=https://... python3 tests/test_security_regression.py`. Four classes (IDOR scoped reads, SSRF target blocks, rate-limit thresholds, share-token edge cases). Exits non-zero on any regression. 47/47 local + 47/47 production at scanforgex.com.
+- Regression tests: `tests/test_security_regression.py` — stdlib-only; runnable via `TARGET_URL=https://... python3 tests/test_security_regression.py`. Six classes: IDOR scoped reads, SSRF target blocks, public-payload redaction (15 patterns × 3 surfaces), share-token edge cases, auth/session enforcement (anonymous + forged-cookie + logout invalidation), rate-limit thresholds. Exits non-zero on any regression. 109/109 local pass.
+
+**Tier 2 — Attack-chain synthesis layer**: `sitewatch/attack_chains.py` (pure functions, no I/O). Five detectors turn existing findings + attack surface + protection state into prioritized breach narratives:
+- `auth_surface_unprotected` — public login/admin endpoints with no active blocking
+- `regression_chain` — regressed finding plus another reachable identity surface
+- `compounded_identity_exposure` — ≥2 medium identity-category findings
+- `sensitive_endpoint_exposed` — passive scanner found `/.env`, `/config`, `/backup`, etc.
+- `credential_interception` — unencrypted endpoint plus identity finding(s)
+
+Each chain returns `{key, title, severity, confidence, why_it_matters, prerequisites, likely_next_step, fix_order, evidence}`. Sorted by severity then confidence. Wired as `GET /api/attack-chains[?asset_id=N]` in `server.py` next to the trust endpoints (same `report.view` permission, same IDOR guard). Pulls from `db.list_findings`, `db.get_attack_surface`, `db.get_asset` — no new tables. Unit tests at `tests/test_attack_chains.py` (29/29 pass).

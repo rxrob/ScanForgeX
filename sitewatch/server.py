@@ -1092,6 +1092,42 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                   status=HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
 
+        # Tier 2 — attack-chain synthesis (read-only).
+        # Reuses the same scoping + IDOR guard pattern as /api/trust/* —
+        # asset_id must reference a real asset, otherwise 404. The actual
+        # synthesis lives in sitewatch.attack_chains and pulls from existing
+        # repositories only (no new tables, no parallel data structures).
+        if parsed_url.path == "/api/attack-chains":
+            if not self._require_permission("report.view"):
+                return
+            from sitewatch import attack_chains as _ac
+            params = parse_qs(parsed_url.query)
+            asset_id = None
+            if params.get("asset_id"):
+                try:
+                    asset_id = int(params["asset_id"][0])
+                except (ValueError, TypeError):
+                    self._json_error("invalid_asset_id", "Invalid asset id",
+                                     category="validation", phase="request")
+                    return
+            db = self.server.state.database
+            if asset_id is not None and not db.get_asset(asset_id):
+                self._json_error("not_found", "Asset not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+                return
+            try:
+                self._json_response(_ac.compute_attack_chains(db, asset_id))
+            except Exception as exc:
+                self.server.state.logger.error(
+                    "[ATTACK_CHAINS] %s failed: %s", parsed_url.path, exc, exc_info=True,
+                )
+                self._json_error("attack_chains_failed",
+                                 "Failed to synthesize attack chains",
+                                 category="internal", phase="request",
+                                 status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
         if parsed_url.path == "/api/remediation/tasks":
             # Step 8 — global Tasks view. Treats every open / in_progress /
             # regressed finding as a task and joins the asset name for display.

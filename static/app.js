@@ -3260,17 +3260,10 @@ function renderHeroState() {
     return `${days} day${days === 1 ? "" : "s"} ago`;
   };
 
-  const ctaScanId = lastScan && lastScan.id;
-  // Action-led wording. "Review" implies the user is about to do
-  // triage work, not just navigate; "Run a scan" already implies
-  // action so it stays as-is.
-  const ctaHtml = ctaScanId
-    ? `<button type="button" class="hero-state-cta primary" data-action="open-report" data-scan-id="${ctaScanId}">Review latest findings →</button>`
-    : `<button type="button" class="hero-state-cta primary" data-action="run-scan">Run a scan →</button>`;
-
   // Compact severity chip computed from the same openFindings dataset
   // that drives the Top Risks card below — guarantees the two surfaces
-  // never disagree about how bad things are.
+  // never disagree about how bad things are. Critical is rendered as a
+  // dominant filled badge (red); High is a quieter outlined companion.
   let critCount = 0, highCount = 0;
   openFindings.forEach((f) => {
     const sev = String(f.severity || "info").toLowerCase();
@@ -3279,11 +3272,26 @@ function renderHeroState() {
   });
   const sevChipHtml = (critCount + highCount) > 0
     ? `<span class="hero-state-sev-chip" title="Critical and high severity open findings across all assets">
-         ${critCount > 0 ? `<span class="hero-state-sev-crit">${critCount} critical</span>` : ""}
-         ${critCount > 0 && highCount > 0 ? `<span class="hero-state-sev-sep">·</span>` : ""}
-         ${highCount > 0 ? `<span class="hero-state-sev-high">${highCount} high</span>` : ""}
+         ${critCount > 0 ? `<span class="hero-state-sev-crit"><span class="hero-state-sev-num">${critCount}</span><span class="hero-state-sev-lbl">critical</span></span>` : ""}
+         ${highCount > 0 ? `<span class="hero-state-sev-high"><span class="hero-state-sev-num">${highCount}</span><span class="hero-state-sev-lbl">high</span></span>` : ""}
        </span>`
     : "";
+
+  const ctaScanId = lastScan && lastScan.id;
+  // Action-led wording, matched to the workspace state:
+  //   - real risk on the table  → "Fix top risks now →" (jumps to the
+  //     top-risks card so the user lands on the work, not a report).
+  //   - scan exists but nothing critical/high open → "Review latest
+  //     findings →" (still action-leading; user is doing triage).
+  //   - no scan yet → "Run a scan →".
+  let ctaHtml;
+  if ((critCount + highCount) > 0 && ctaScanId) {
+    ctaHtml = `<button type="button" class="hero-state-cta primary" data-action="focus-top-risks">Fix top risks now →</button>`;
+  } else if (ctaScanId) {
+    ctaHtml = `<button type="button" class="hero-state-cta primary" data-action="open-report" data-scan-id="${ctaScanId}">Review latest findings →</button>`;
+  } else {
+    ctaHtml = `<button type="button" class="hero-state-cta primary" data-action="run-scan">Run a scan →</button>`;
+  }
 
   const sevPill = (sev) => `<span class="hero-state-pill hero-state-pill-${escapeHtml(sev)}">${escapeHtml(sev.toUpperCase())}</span>`;
 
@@ -3324,6 +3332,31 @@ function renderHeroState() {
       const link = document.querySelector(`[data-nav-target="section-findings"]`)
                 || document.querySelector(`[data-nav-target="section-register"]`);
       if (link) link.click();
+    } else if (action === "focus-top-risks") {
+      // Stay on the dashboard, scroll the Top Risks card into view, and
+      // briefly outline it so the user sees where their attention is
+      // being directed instead of getting yanked to a new page.
+      const target = document.getElementById("dashboard-fix-first");
+      if (target) {
+        try { target.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (_) { target.scrollIntoView(); }
+        // Cancel any in-flight flash so a rapid second click restarts
+        // the animation cleanly instead of getting cut short by the
+        // previous timeout firing mid-pulse.
+        if (target._flashTimer) {
+          clearTimeout(target._flashTimer);
+          target._flashTimer = null;
+        }
+        target.classList.remove("fix-first-flash");
+        // Force reflow so removing+adding the class actually restarts
+        // the CSS animation on rapid re-trigger.
+        // eslint-disable-next-line no-unused-expressions
+        void target.offsetWidth;
+        target.classList.add("fix-first-flash");
+        target._flashTimer = setTimeout(() => {
+          target.classList.remove("fix-first-flash");
+          target._flashTimer = null;
+        }, 1400);
+      }
     }
   }));
 }

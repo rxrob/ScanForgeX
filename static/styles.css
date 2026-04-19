@@ -8743,6 +8743,67 @@ body.report-mode .threat-hero__report-toggle[aria-pressed="true"] {
   background: rgba(255,255,255,0.28);
 }
 
+/* Report Actions bar (Print / Save PDF, Copy Share Link). */
+.report-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  margin-top: 18px; padding-top: 16px; border-top: 1px solid #e5e7eb;
+  font-family: -apple-system, "Segoe UI", sans-serif;
+}
+.report-actions__btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 14px; border-radius: 8px;
+  border: 1px solid #d1d5db; background: #ffffff; color: #111827;
+  font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.report-actions__btn:hover { background: #f3f4f6; border-color: #9ca3af; }
+.report-actions__btn:disabled { opacity: 0.55; cursor: progress; }
+.report-actions__btn span[aria-hidden] { font-size: 14px; line-height: 1; }
+.report-actions__status {
+  font-size: 12px; color: #4b5563; min-height: 1em;
+  margin-left: auto; max-width: 100%;
+}
+.report-actions__status[data-ok="0"] { color: #b91c1c; }
+
+/* Remediation Handoff block under the Next Steps list. */
+.threat-handoff {
+  margin-top: 16px; padding-top: 14px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.45);
+}
+.threat-handoff__title {
+  margin: 0 0 6px; font-size: 13px; font-weight: 700;
+  letter-spacing: 0.06em; text-transform: uppercase; color: inherit;
+}
+.threat-handoff__lead {
+  margin: 0 0 10px; font-size: 13.5px; line-height: 1.5; color: inherit;
+  opacity: 0.92;
+}
+.threat-handoff__meta {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 18px; margin: 0;
+}
+.threat-handoff__meta div { margin: 0; }
+.threat-handoff__meta dt {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.12em;
+  text-transform: uppercase; opacity: 0.7; margin-bottom: 2px;
+}
+.threat-handoff__meta dd { margin: 0; font-size: 13px; }
+@media (max-width: 560px) {
+  .threat-handoff__meta { grid-template-columns: 1fr; }
+}
+
+/* Trust footer — appears at the bottom of the asset detail in report mode. */
+.report-footer {
+  display: flex; flex-wrap: wrap; justify-content: center;
+  align-items: center; gap: 8px;
+  margin-top: 20px; padding: 16px 12px;
+  font-family: -apple-system, "Segoe UI", sans-serif;
+  font-size: 12px; color: #6b7280;
+  border-top: 1px solid #e5e7eb;
+}
+.report-footer__brand { font-weight: 700; color: #111827; letter-spacing: 0.04em; }
+.report-footer__sep { opacity: 0.5; }
+
 /* Print rules — File → Print produces a clean PDF. */
 @media print {
   body.report-mode {
@@ -8751,10 +8812,19 @@ body.report-mode .threat-hero__report-toggle[aria-pressed="true"] {
   }
   body.report-mode .marketing-nav,
   body.report-mode #workspace-nav,
-  body.report-mode .threat-hero__toggles { display: none !important; }
-  body.report-mode #asset-detail > * { page-break-inside: avoid; }
-  body.report-mode .report-cover { page-break-after: always; border: none; }
+  body.report-mode .threat-hero__toggles,
+  body.report-mode [data-no-print="1"],
+  body.report-mode .report-actions { display: none !important; }
+  body.report-mode #asset-detail > *,
+  body.report-mode #threat-next-steps,
+  body.report-mode .threat-handoff,
+  body.report-mode .report-footer { page-break-inside: avoid; break-inside: avoid; }
+  body.report-mode .report-cover { page-break-after: always; border: none; padding: 0 0 12px; }
   body.report-mode .threat-hero { box-shadow: none; }
+  body.report-mode .report-footer {
+    border-top: 1px solid #d1d5db; color: #4b5563;
+    page-break-before: avoid;
+  }
   @page { margin: 18mm; }
 }
 

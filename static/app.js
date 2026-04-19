@@ -4712,6 +4712,26 @@ async function loadNextSteps(assetId) {
         </div>
       </li>
     `).join("");
+
+    // Remediation Handoff — generic owner suggestion (no owner data exists in
+    // current contracts; we deliberately do NOT invent any). Reuses the same
+    // top 3 fix_plan_steps already rendered above.
+    let handoff = cur.querySelector('[data-role="handoff"]');
+    if (!handoff) {
+      handoff = document.createElement("div");
+      handoff.className = "threat-handoff";
+      handoff.setAttribute("data-role", "handoff");
+      cur.appendChild(handoff);
+    }
+    handoff.innerHTML = `
+      <h4 class="threat-handoff__title">Remediation Handoff</h4>
+      <p class="threat-handoff__lead">Route the items above to whoever maintains this site&rsquo;s code, hosting, and identity configuration. Confirm each fix is deployed, then re-run a verified scan to close the loop.</p>
+      <dl class="threat-handoff__meta">
+        <div><dt>Suggested owner</dt><dd>Web / security operator responsible for this asset</dd></div>
+        <div><dt>Verification</dt><dd>Re-scan after each fix to confirm the finding is resolved</dd></div>
+      </dl>
+    `;
+
     cur.classList.remove("threat-next-steps--loading");
     cur.hidden = false;
   } catch (err) {
@@ -4774,12 +4794,13 @@ function _bindReportToggle() {
 }
 
 function _renderReportCover() {
-  const existing = document.getElementById("report-cover");
-  if (existing) existing.remove();
+  document.getElementById("report-cover")?.remove();
+  document.getElementById("report-footer")?.remove();
   if (!document.body.classList.contains("report-mode")) return;
   const hero = document.querySelector("#asset-detail .threat-hero");
   if (!hero) return;
   const assetName = hero.getAttribute("data-asset-name") || "";
+  const assetId = hero.getAttribute("data-asset-id") || "";
   const today = new Date().toLocaleDateString(undefined, {
     year: "numeric", month: "long", day: "numeric",
   });
@@ -4796,8 +4817,84 @@ function _renderReportCover() {
       <div><dt>Prepared by</dt><dd>SiteWatch &mdash; scanforgex.com</dd></div>
     </dl>
     <p class="report-cover__note">This assessment was conducted with explicit authorization from the asset owner. Findings reflect the most recent verified scan and are intended for the recipient&rsquo;s internal review.</p>
+    <div class="report-actions" role="group" aria-label="Report actions" data-no-print="1">
+      <button type="button" class="report-actions__btn" data-report-action="print">
+        <span aria-hidden="true">&#128424;</span> Print / Save PDF
+      </button>
+      <button type="button" class="report-actions__btn" data-report-action="share" data-asset-id="${escapeHtml(assetId)}">
+        <span aria-hidden="true">&#128279;</span> Copy Share Link
+      </button>
+      <span class="report-actions__status" data-role="status" aria-live="polite"></span>
+    </div>
   `;
   hero.parentNode.insertBefore(cover, hero);
+  _bindReportActions(cover);
+
+  // Trust footer at bottom of asset detail.
+  const detail = document.getElementById("asset-detail");
+  if (detail) {
+    const footer = document.createElement("footer");
+    footer.id = "report-footer";
+    footer.className = "report-footer";
+    footer.innerHTML = `
+      <span class="report-footer__brand">Authorized Security Assessment</span>
+      <span class="report-footer__sep" aria-hidden="true">&middot;</span>
+      <span>${escapeHtml(assetName)}</span>
+      <span class="report-footer__sep" aria-hidden="true">&middot;</span>
+      <span>Generated ${escapeHtml(today)}</span>
+      <span class="report-footer__sep" aria-hidden="true">&middot;</span>
+      <span>Prepared by SiteWatch</span>
+    `;
+    detail.appendChild(footer);
+  }
+}
+
+function _bindReportActions(root) {
+  const status = root.querySelector('[data-role="status"]');
+  const flash = (msg, ok = true) => {
+    if (!status) return;
+    status.textContent = msg;
+    status.dataset.ok = ok ? "1" : "0";
+    setTimeout(() => { if (status.textContent === msg) status.textContent = ""; }, 4000);
+  };
+  root.querySelector('[data-report-action="print"]')?.addEventListener("click", () => {
+    window.print();
+  });
+  root.querySelector('[data-report-action="share"]')?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    const assetId = Number(btn.getAttribute("data-asset-id"));
+    if (!assetId) { flash("No asset selected", false); return; }
+    btn.disabled = true;
+    try {
+      // Reuse existing list endpoint first; only mint a new share if none exists.
+      let url = "";
+      try {
+        const list = await api(`/api/shares?scope_type=asset&scope_id=${assetId}`);
+        const active = (list?.shares || []).find((s) => (s.status || "").toLowerCase() === "active");
+        if (active) url = active.share_url || (active.token ? `${location.origin}/share/${active.token}` : "");
+      } catch (_) { /* fall through to create */ }
+      if (!url) {
+        const res = await api(`/api/shares`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scope_type: "asset", scope_id: assetId, label: "Client Report" }),
+        });
+        url = res?.share_url || res?.share?.share_url || "";
+      }
+      if (!url) throw new Error("No share URL returned");
+      try {
+        await navigator.clipboard.writeText(url);
+        flash("Share link copied to clipboard", true);
+      } catch (_) {
+        flash(url, true);
+      }
+    } catch (err) {
+      const msg = (err && (err.error || err.message)) || "Could not create share link";
+      flash(String(msg), false);
+    } finally {
+      btn.disabled = false;
+    }
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

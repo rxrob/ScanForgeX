@@ -1013,6 +1013,21 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                      category="validation", phase="request")
                     return
             db = self.server.state.database
+            # Hardening — when asset_id is supplied, verify it actually
+            # exists before passing it to the trust engine. Without this
+            # guard the engine silently falls back to "Workspace" scope
+            # for any unknown id (negative numbers, future ids, ids that
+            # belong to a different tenant in a multi-tenant deploy),
+            # which mints a 200 response that masks the real
+            # authorization decision and becomes a horizontal-privesc
+            # landmine the moment a second tenant exists. Match the
+            # /api/trust/snapshot pattern (already returned 404 here).
+            if asset_id is not None:
+                if not db.get_asset(asset_id):
+                    self._json_error("not_found", "Asset not found",
+                                      category="not_found", phase="request",
+                                      status=HTTPStatus.NOT_FOUND)
+                    return
             try:
                 if parsed_url.path == "/api/trust/scorecard":
                     self._json_response(_trust.compute_scorecard(db, asset_id))
@@ -4454,6 +4469,16 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                  category="validation", phase="request")
                 return
         from sitewatch import trust as _trust
+        # Same hardening as the GET trust endpoints — when a specific
+        # asset_id is supplied, verify it exists before persisting a
+        # snapshot row. Without this, capture against an unknown id
+        # silently writes a Workspace-fallback snapshot tagged with the
+        # bogus asset_id, polluting trust_snapshots history.
+        if asset_id is not None and not self.server.state.database.get_asset(asset_id):
+            self._json_error("not_found", "Asset not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
         try:
             result = _trust.capture_snapshot(self.server.state.database, asset_id)
         except Exception as exc:

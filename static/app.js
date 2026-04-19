@@ -4342,6 +4342,18 @@ function renderAssetDetail() {
     allow_subdomains: !!asset.allow_subdomains,
   };
   detailEl.innerHTML = `
+    <section id="decision-summary" class="decision-summary" data-asset-id="${asset.id}" aria-label="Decision Summary" hidden>
+      <header class="decision-summary__head">
+        <span class="decision-summary__eyebrow">Decision Summary</span>
+        <span class="decision-summary__priority" data-role="priority"></span>
+      </header>
+      <dl class="decision-summary__grid">
+        <div><dt>Risk level now</dt><dd data-role="risk"></dd></div>
+        <div><dt>Business consequence</dt><dd data-role="consequence"></dd></div>
+        <div><dt>Recommended Next Move</dt><dd data-role="action"></dd></div>
+        <div><dt>First Team to Act</dt><dd data-role="team"></dd></div>
+      </dl>
+    </section>
     <div id="threat-summary-hero" class="threat-hero threat-hero--loading" data-asset-id="${asset.id}">
       <div class="threat-hero__placeholder">Loading security assessment&hellip;</div>
     </div>
@@ -4499,6 +4511,26 @@ function renderAssetDetail() {
       </div>
       ${renderTimeline(detail.recent_scans || [], state.selectedScanId)}
     </article>
+    <section id="closing-cta" class="closing-cta" data-asset-id="${asset.id}" aria-label="Closing summary" hidden>
+      <header class="closing-cta__head">
+        <span class="closing-cta__eyebrow">What happens next</span>
+        <h3 class="closing-cta__title" data-role="title">Recommended path forward</h3>
+      </header>
+      <div class="closing-cta__grid">
+        <article class="closing-cta__col">
+          <h4>What should happen next</h4>
+          <p data-role="next"></p>
+        </article>
+        <article class="closing-cta__col">
+          <h4>First Team to Act</h4>
+          <p data-role="first-team"></p>
+        </article>
+        <article class="closing-cta__col">
+          <h4>Validation After Fixes</h4>
+          <p data-role="validation"></p>
+        </article>
+      </div>
+    </section>
   `;
 
   detailEl.querySelectorAll("[data-verify-asset]").forEach((button) => {
@@ -4713,7 +4745,7 @@ async function loadThreatSummary(assetId) {
     _bindExecToggle();
     _bindReportToggle();
     _renderReportCover();
-    loadNextSteps(assetId);
+    loadNextSteps(assetId, ts);
   } catch (err) {
     const current = document.getElementById("threat-summary-hero");
     if (!current || String(current.dataset.assetId) !== String(assetId)) return;
@@ -4727,7 +4759,7 @@ async function loadThreatSummary(assetId) {
 
 // Top 1–3 fix steps from the existing /api/fix-plan endpoint. Read-only
 // pass-through: no scoring, no analysis, just a buyer-friendly CTA list.
-async function loadNextSteps(assetId) {
+async function loadNextSteps(assetId, ts) {
   const block = document.getElementById("threat-next-steps");
   if (!block || String(block.dataset.assetId) !== String(assetId)) return;
   try {
@@ -4741,6 +4773,8 @@ async function loadNextSteps(assetId) {
       // even when no open recommendations exist for this asset.
       _renderRemediationProgress(assetId, fp, []);
       _renderRemediationOwnership(assetId, fp, []);
+      _renderDecisionSummary(assetId, ts, fp, []);
+      _renderClosingCta(assetId, ts, fp, []);
       loadTrendProgress(assetId);
       return;
     }
@@ -4783,6 +4817,8 @@ async function loadNextSteps(assetId) {
     // and the same fix-plan payload — no new endpoints, no invented workflow.
     _renderRemediationProgress(assetId, fp, steps);
     _renderRemediationOwnership(assetId, fp, steps);
+    _renderDecisionSummary(assetId, ts, fp, steps);
+    _renderClosingCta(assetId, ts, fp, steps);
     loadTrendProgress(assetId);
   } catch (err) {
     // Silent — the hero still tells the buyer what to do next.
@@ -4790,6 +4826,8 @@ async function loadNextSteps(assetId) {
     if (cur) cur.hidden = true;
     _renderRemediationProgress(assetId, null, []);
     _renderRemediationOwnership(assetId, null, []);
+    _renderDecisionSummary(assetId, ts, null, []);
+    _renderClosingCta(assetId, ts, null, []);
     loadTrendProgress(assetId);
   }
 }
@@ -4985,6 +5023,140 @@ function _renderRemediationOwnership(assetId, fp, topSteps) {
   if (sub) {
     sub.textContent = `${steps.length} recommendation${steps.length === 1 ? "" : "s"} ready to assign`;
   }
+  host.hidden = false;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Demo Closing Mode — Decision Summary + Closing CTA.
+// A buyer-facing decision layer that makes the report easy to act on during
+// a live demo or client review. Reuses ONLY existing data:
+//   risk:       ts.risk_rating (or executive summary risk rating)
+//   counts:     ts.severity_counts
+//   action:     fix_plan_steps[0].title
+//   team:       _ownerForStep(fix_plan_steps[0])
+//   open work:  derived from finding remediation_status (same buckets as
+//               Remediation Tracking)
+// NO new endpoints, NO new scoring, NO invented workflow.
+// ─────────────────────────────────────────────────────────────────────────────
+
+function _dsMetricLabel(ts) {
+  // ts.primary_metric is { value: number, label: "IMMEDIATE ISSUE(S)" |
+  // "HIGH-PRIORITY ISSUE(S)" | "OPEN FINDING(S)" } — produced by
+  // sitewatch/threat_summary.py:primary_metric. We do not invent fields.
+  const pm = (ts && ts.primary_metric) || {};
+  const lbl = String(pm.label || "").toUpperCase();
+  return { value: Number(pm.value || 0), label: lbl };
+}
+
+function _dsRiskInfo(ts) {
+  // The verdict sentence IS the risk-level statement in the threat summary
+  // contract. Tone is derived from the existing primary_metric label, which
+  // already classifies severity (Immediate / High / Open).
+  const verdict = String((ts && ts.verdict) || "").trim() || "Not yet rated";
+  const { value, label } = _dsMetricLabel(ts);
+  let tone = "neutral";
+  if (value > 0 && label.startsWith("IMMEDIATE")) tone = "bad";
+  else if (value > 0 && label.startsWith("HIGH"))  tone = "warn";
+  else if (value === 0)                            tone = "good";
+  return { label: verdict, tone };
+}
+
+function _dsConsequenceLine(ts) {
+  // Reuse the existing buyer-facing business_impact sentence from the
+  // threat summary payload — no new analysis.
+  const bi = String((ts && ts.business_impact) || "").trim();
+  if (bi) return bi;
+  const il = String((ts && ts.impact_line) || "").trim();
+  if (il) return il;
+  return "No severe exposure detected — current posture is consistent with routine maintenance.";
+}
+
+function _dsPriorityLabel(ts, openRemaining) {
+  const { value, label } = _dsMetricLabel(ts);
+  if (value > 0 && label.startsWith("IMMEDIATE")) {
+    return { text: "Immediate action recommended", tone: "bad" };
+  }
+  if (value > 0 && label.startsWith("HIGH")) {
+    return { text: "Remediation should begin this sprint", tone: "warn" };
+  }
+  if (Number(openRemaining || 0) > 0) {
+    return { text: "Schedule into normal maintenance", tone: "neutral" };
+  }
+  return { text: "Continue monitoring", tone: "good" };
+}
+
+function _dsOpenRemaining(assetId) {
+  const findings = _findingsForAsset(assetId);
+  if (!findings.length) return 0;
+  const b = _remediationBuckets(findings);
+  return b.open.length + b.in_progress.length;
+}
+
+function _renderDecisionSummary(assetId, ts, fp, topSteps) {
+  const host = document.getElementById("decision-summary");
+  if (!host || String(host.dataset.assetId) !== String(assetId)) return;
+
+  // Need at least a threat summary to populate the decision row.
+  if (!ts || typeof ts !== "object") { host.hidden = true; return; }
+
+  const risk = _dsRiskInfo(ts);
+  const consequence = _dsConsequenceLine(ts);
+  const openRemaining = _dsOpenRemaining(assetId);
+  const top = (Array.isArray(topSteps) && topSteps.length)
+    ? topSteps[0]
+    : (fp && Array.isArray(fp.fix_plan_steps) && fp.fix_plan_steps.length ? fp.fix_plan_steps[0] : null);
+  // Prefer the canned, buyer-friendly primary_action sentence already produced
+  // by the threat summary; fall back to the top fix step's title.
+  const tsAction = String((ts && ts.primary_action) || "").trim();
+  const action = tsAction || (top
+    ? (top.title || "Address the highest-priority finding first")
+    : (openRemaining > 0
+        ? "Review the remaining open findings and assign owners"
+        : "Maintain current controls; re-scan on the next cycle"));
+  const team = top ? _ownerForStep(top) : "Web application owner";
+  const priority = _dsPriorityLabel(ts, openRemaining);
+
+  host.querySelector('[data-role="risk"]').innerHTML =
+    `<span class="decision-summary__risk decision-summary__risk--${risk.tone}">${escapeHtml(risk.label)}</span>`;
+  host.querySelector('[data-role="consequence"]').textContent = consequence;
+  host.querySelector('[data-role="action"]').textContent = action;
+  host.querySelector('[data-role="team"]').textContent = team;
+
+  const pri = host.querySelector('[data-role="priority"]');
+  pri.textContent = priority.text;
+  pri.className = `decision-summary__priority decision-summary__priority--${priority.tone}`;
+
+  host.hidden = false;
+}
+
+function _renderClosingCta(assetId, ts, fp, topSteps) {
+  const host = document.getElementById("closing-cta");
+  if (!host || String(host.dataset.assetId) !== String(assetId)) return;
+  if (!ts || typeof ts !== "object") { host.hidden = true; return; }
+
+  const openRemaining = _dsOpenRemaining(assetId);
+  const top = (Array.isArray(topSteps) && topSteps.length)
+    ? topSteps[0]
+    : (fp && Array.isArray(fp.fix_plan_steps) && fp.fix_plan_steps.length ? fp.fix_plan_steps[0] : null);
+  const team = top ? _ownerForStep(top) : "Web application owner";
+
+  let nextLine;
+  if (top) {
+    const count = Array.isArray(top.findings) ? top.findings.length : (top.finding_count || 0);
+    nextLine = `Begin work on "${top.title || "the top recommendation"}"${count ? ` (${count} finding${count === 1 ? "" : "s"})` : ""} and assign each item to its responsible team.`;
+  } else if (openRemaining > 0) {
+    nextLine = `Triage the ${openRemaining} open item${openRemaining === 1 ? "" : "s"} and route each to its responsible team.`;
+  } else {
+    nextLine = "No open recommendations — maintain current controls and continue monitoring.";
+  }
+
+  const validationLine = openRemaining > 0
+    ? "Re-run an authorized assessment after each fix to confirm the finding is resolved and no regressions were introduced."
+    : "Schedule a recurring assessment so future regressions are caught early.";
+
+  host.querySelector('[data-role="next"]').textContent = nextLine;
+  host.querySelector('[data-role="first-team"]').textContent = team;
+  host.querySelector('[data-role="validation"]').textContent = validationLine;
   host.hidden = false;
 }
 

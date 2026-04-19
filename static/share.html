@@ -50,6 +50,29 @@
   .panel .eyebrow { display: block; text-transform: uppercase; letter-spacing: 0.1em; font-size: 11px; font-weight: 700; color: #6b7280; margin-bottom: 4px; }
   .panel p { line-height: 1.55; color: #1f2937; margin: 0 0 8px; }
 
+  /* Decision Summary (top, under cover) */
+  .decision-panel__head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+  .decision-panel__priority { font-size:11px; font-weight:700; letter-spacing:.04em; padding:4px 10px; border-radius:999px; background:#e5e7eb; color:#374151; }
+  .decision-panel__priority--bad { background:#fee2e2; color:#991b1b; }
+  .decision-panel__priority--warn { background:#fef3c7; color:#92400e; }
+  .decision-panel__priority--good { background:#dcfce7; color:#166534; }
+  .decision-panel__priority--neutral { background:#e5e7eb; color:#374151; }
+  .decision-panel__grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px 18px; margin:0; }
+  .decision-panel__grid div { margin:0; min-width:0; }
+  .decision-panel__grid dt { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:#6b7280; margin-bottom:2px; }
+  .decision-panel__grid dd { margin:0; font-size:14px; color:#111827; line-height:1.45; }
+  .decision-panel__risk { display:inline-block; padding:2px 10px; border-radius:6px; font-weight:700; font-size:13px; }
+  .decision-panel__risk--bad { background:#fee2e2; color:#991b1b; }
+  .decision-panel__risk--warn { background:#fef3c7; color:#92400e; }
+  .decision-panel__risk--good { background:#dcfce7; color:#166534; }
+  .decision-panel__risk--neutral { background:#e5e7eb; color:#374151; }
+  @media (max-width: 720px) { .decision-panel__grid { grid-template-columns: 1fr; } }
+  /* Closing CTA (bottom) */
+  .closing-panel__grid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:14px; }
+  .closing-panel__col h4 { margin:0 0 4px; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:#6b7280; }
+  .closing-panel__col p { margin:0; font-size:13px; line-height:1.5; color:#111827; }
+  @media (max-width: 720px) { .closing-panel__grid { grid-template-columns: 1fr; } }
+  @media print { .decision-panel, .closing-panel { page-break-inside: avoid; } }
   .next-steps { margin: 0; padding-left: 1.2rem; }
   .own-teams { margin-top: 16px; padding-top: 14px; border-top: 1px dashed #d1d5db; }
   .own-teams__eyebrow { display:block; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6b7280; margin-bottom:6px; }
@@ -167,6 +190,20 @@
       </div>
     </section>
 
+    <!-- 1b. Decision Summary — readable in under 10 seconds -->
+    <section class="panel decision-panel" id="decision-panel" hidden>
+      <div class="decision-panel__head">
+        <span class="eyebrow">Decision Summary</span>
+        <span class="decision-panel__priority decision-panel__priority--neutral" id="decision-priority">Continue monitoring</span>
+      </div>
+      <dl class="decision-panel__grid">
+        <div><dt>Risk level now</dt><dd id="decision-risk">&mdash;</dd></div>
+        <div><dt>Business consequence</dt><dd id="decision-consequence">&mdash;</dd></div>
+        <div><dt>Recommended Next Move</dt><dd id="decision-action">&mdash;</dd></div>
+        <div><dt>First Team to Act</dt><dd id="decision-team">&mdash;</dd></div>
+      </dl>
+    </section>
+
     <!-- 2. Executive Summary (verdict + primary metric) -->
     <section class="risk-card" id="exec-summary" aria-label="Executive Summary">
       <div id="risk-badge" class="risk-badge risk-LOW">
@@ -241,6 +278,26 @@
       <span class="eyebrow">Technical Appendix</span>
       <h2>Assessment metadata</h2>
       <dl class="appendix-grid" id="appendix-grid"></dl>
+    </section>
+
+    <!-- 10. Closing CTA — what should happen next -->
+    <section class="panel closing-panel" id="closing-panel" hidden>
+      <span class="eyebrow">What happens next</span>
+      <h2>Recommended path forward</h2>
+      <div class="closing-panel__grid">
+        <div class="closing-panel__col">
+          <h4>What should happen next</h4>
+          <p id="closing-next">&mdash;</p>
+        </div>
+        <div class="closing-panel__col">
+          <h4>First Team to Act</h4>
+          <p id="closing-team">&mdash;</p>
+        </div>
+        <div class="closing-panel__col">
+          <h4>Validation After Fixes</h4>
+          <p id="closing-validation">&mdash;</p>
+        </div>
+      </div>
     </section>
 
     <p class="footer-note">This is a client-facing summary. Sensitive operator-only details have been omitted. Contact your assessment team for the full record.</p>
@@ -377,6 +434,115 @@
         '<div class="impact-line">' + escapeHtml(f.business_impact || "") + '</div>' +
       '</li>';
     }).join("");
+  }
+
+  // ─────────────────────────────────────────────────────────────────────
+  // Demo Closing Mode — Decision Summary + Closing CTA (share view).
+  // Reuses ONLY existing payload fields:
+  //   risk_rating, severity_counts, what_this_means,
+  //   recommended_next_steps, findings[].remediation_status.
+  // No new analysis, no invented owners, no new endpoints.
+  // ─────────────────────────────────────────────────────────────────────
+  function _shareOpenRemaining(findings) {
+    var open = 0;
+    for (var i = 0; i < findings.length; i++) {
+      var s = String((findings[i] && findings[i].remediation_status) || "open").toLowerCase();
+      if (s === "open" || s === "regressed" || s === "in_progress") open++;
+    }
+    return open;
+  }
+  function _sharePriority(rating, sevCounts, openRemaining) {
+    var crit = sevCounts.critical || 0;
+    var high = sevCounts.high || 0;
+    var med  = sevCounts.medium || 0;
+    if (crit + high > 0 || rating === "CRITICAL" || rating === "HIGH") {
+      return { text: "Immediate action recommended", tone: "bad" };
+    }
+    if (med > 0 || rating === "MEDIUM") {
+      return { text: "Remediation should begin this sprint", tone: "warn" };
+    }
+    if (Number(openRemaining || 0) > 0) {
+      return { text: "Schedule into normal maintenance", tone: "neutral" };
+    }
+    return { text: "Continue monitoring", tone: "good" };
+  }
+  function _shareRiskTone(rating) {
+    if (rating === "CRITICAL" || rating === "HIGH") return "bad";
+    if (rating === "MEDIUM") return "warn";
+    if (rating === "LOW" || rating === "MINIMAL") return "good";
+    return "neutral";
+  }
+  function _shareConsequence(findings, sevCounts) {
+    // Prefer the highest-severity finding's existing business_impact line.
+    for (var i = 0; i < findings.length; i++) {
+      var bi = String((findings[i] && findings[i].business_impact) || "").trim();
+      if (bi) return bi;
+    }
+    var crit = sevCounts.critical || 0;
+    var high = sevCounts.high || 0;
+    var med  = sevCounts.medium || 0;
+    if (crit + high > 0) return "Issues at this level can directly affect customer trust, data safety, or service availability if left unresolved.";
+    if (med > 0)         return "Issues at this level shape your overall security posture and may compound over time if not addressed.";
+    return "No severe exposure detected — current posture is consistent with routine maintenance.";
+  }
+  function renderDecisionPanel(data) {
+    var panel = $("decision-panel");
+    var rating = String(data.risk_rating || "").toUpperCase();
+    var sev = data.severity_counts || {};
+    var findings = data.findings || [];
+    var steps = data.recommended_next_steps || [];
+    var openRemaining = _shareOpenRemaining(findings);
+
+    var riskTone = _shareRiskTone(rating);
+    var riskLabel = rating || "Not yet rated";
+    $("decision-risk").innerHTML =
+      '<span class="decision-panel__risk decision-panel__risk--' + riskTone + '">' +
+      escapeHtml(riskLabel) + '</span>';
+    $("decision-consequence").textContent = _shareConsequence(findings, sev);
+    // Share payload does not expose category data per next-step. The first
+    // canned next step IS the recommended next move; fall back to a safe
+    // generic if absent.
+    var move;
+    if (steps.length) {
+      move = steps[0];
+    } else if (openRemaining > 0) {
+      move = "Review the remaining open findings and assign owners.";
+    } else {
+      move = "Maintain current controls; re-scan on the next assessment cycle.";
+    }
+    $("decision-action").textContent = move;
+    // Without per-step category in the share payload we cannot infer a
+    // specific team without inventing. Use the safe generic label.
+    $("decision-team").textContent = "Web application owner (route to identity or hosting owner if the item touches login or DNS/TLS)";
+
+    var pri = _sharePriority(rating, sev, openRemaining);
+    var p = $("decision-priority");
+    p.textContent = pri.text;
+    p.className = "decision-panel__priority decision-panel__priority--" + pri.tone;
+    panel.hidden = false;
+  }
+  function renderClosingPanel(data) {
+    var panel = $("closing-panel");
+    var findings = data.findings || [];
+    var steps = data.recommended_next_steps || [];
+    var openRemaining = _shareOpenRemaining(findings);
+
+    var nextLine;
+    if (steps.length) {
+      nextLine = "Begin work on the recommendations above and assign each item to its responsible team.";
+    } else if (openRemaining > 0) {
+      nextLine = "Triage the " + openRemaining + " open item" + (openRemaining === 1 ? "" : "s") + " and route each to its responsible team.";
+    } else {
+      nextLine = "No open recommendations — maintain current controls and continue monitoring.";
+    }
+    var validation = openRemaining > 0
+      ? "Re-run an authorized assessment after each fix to confirm the finding is resolved and no regressions were introduced."
+      : "Schedule a recurring assessment so future regressions are caught early.";
+
+    $("closing-next").textContent = nextLine;
+    $("closing-team").textContent = "Web application owner (escalate to identity or hosting owner where the recommendation calls for it).";
+    $("closing-validation").textContent = validation;
+    panel.hidden = false;
   }
 
   // Remediation Progress — derived ONLY from existing remediation_status on
@@ -551,7 +717,8 @@
     $("pdf-link").style.display = "none";
 
     // Hide single-scan-only sections in index view.
-    ["impact-panel", "next-steps-panel", "rem-panel", "trend-panel", "appendix-panel"].forEach(hide);
+    ["impact-panel", "next-steps-panel", "rem-panel", "trend-panel", "appendix-panel",
+     "decision-panel", "closing-panel"].forEach(hide);
     $("exec-summary").classList.add("hidden");
 
     // Repurpose the evidence panel as the scan picker.
@@ -611,7 +778,7 @@
     // visibility is controlled via the HTML `hidden` attribute by their
     // renderers, and a lingering .hidden CSS class would override that.
     ["impact-panel", "next-steps-panel", "appendix-panel", "evidence-panel",
-     "rem-panel", "trend-panel"].forEach(function(id) {
+     "rem-panel", "trend-panel", "decision-panel", "closing-panel"].forEach(function(id) {
       $(id).classList.remove("hidden");
     });
     $("exec-summary").classList.remove("hidden");
@@ -674,6 +841,11 @@
     renderFindings(findings);
 
     renderAppendix(meta, data.change_summary);
+
+    // Demo Closing Mode panels — populated last so they reflect the same
+    // data the rest of the report just rendered.
+    renderDecisionPanel(data);
+    renderClosingPanel(data);
   }
 
   if (!token) { showError("Invalid share link."); return; }

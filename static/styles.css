@@ -8925,6 +8925,103 @@ body.report-mode .remediation-progress__recent-list li::before { color: #15803d;
 .report-footer__sep { opacity: 0.5; }
 
 /* ───────────────────────────────────────────────────────────────────────────
+   Demo Closing Mode — Decision Summary + Closing CTA
+   ─────────────────────────────────────────────────────────────────────────── */
+.decision-summary {
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 12px;
+  background: var(--surface, #fff);
+}
+.decision-summary__head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 10px;
+}
+.decision-summary__eyebrow {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--muted, #6b7280);
+}
+.decision-summary__priority {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
+  padding: 4px 10px; border-radius: 999px;
+  background: #e5e7eb; color: #374151;
+}
+.decision-summary__priority--bad     { background:#fee2e2; color:#991b1b; }
+.decision-summary__priority--warn    { background:#fef3c7; color:#92400e; }
+.decision-summary__priority--good    { background:#dcfce7; color:#166534; }
+.decision-summary__priority--neutral { background:#e5e7eb; color:#374151; }
+.decision-summary__grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px; margin: 0;
+}
+.decision-summary__grid div { margin: 0; min-width: 0; }
+.decision-summary__grid dt {
+  font-size: 11px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.06em; color: var(--muted, #6b7280); margin-bottom: 2px;
+}
+.decision-summary__grid dd {
+  margin: 0; font-size: 14px; color: var(--ink, #111827); line-height: 1.4;
+}
+.decision-summary__risk {
+  display:inline-block; padding: 2px 10px; border-radius: 6px;
+  font-weight: 700; font-size: 13px;
+}
+.decision-summary__risk--bad     { background:#fee2e2; color:#991b1b; }
+.decision-summary__risk--warn    { background:#fef3c7; color:#92400e; }
+.decision-summary__risk--good    { background:#dcfce7; color:#166534; }
+.decision-summary__risk--neutral { background:#e5e7eb; color:#374151; }
+@media (max-width: 720px) {
+  .decision-summary__grid { grid-template-columns: 1fr; }
+}
+body.report-mode .decision-summary {
+  background: #fff; border-color: #d1d5db; color: #111827;
+  page-break-inside: avoid;
+}
+body.report-mode .decision-summary__eyebrow,
+body.report-mode .decision-summary__grid dt { color: #4b5563; }
+
+.closing-cta {
+  margin: 24px 0 0;
+  padding: 18px 18px;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 12px;
+  background: var(--surface, #fff);
+}
+.closing-cta__head { margin-bottom: 12px; }
+.closing-cta__eyebrow {
+  display:block; font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--muted, #6b7280); margin-bottom: 4px;
+}
+.closing-cta__title {
+  margin: 0; font-size: 1.05rem; color: var(--ink, #111827);
+}
+.closing-cta__grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px;
+}
+.closing-cta__col { margin: 0; min-width: 0; }
+.closing-cta__col h4 {
+  margin: 0 0 4px; font-size: 12px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--muted, #6b7280);
+}
+.closing-cta__col p {
+  margin: 0; font-size: 13px; line-height: 1.5; color: var(--ink, #111827);
+}
+@media (max-width: 720px) {
+  .closing-cta__grid { grid-template-columns: 1fr; }
+}
+body.report-mode .closing-cta {
+  background: #fff; border-color: #d1d5db; color: #111827;
+  page-break-inside: avoid;
+}
+body.report-mode .closing-cta__eyebrow,
+body.report-mode .closing-cta__col h4 { color: #4b5563; }
+@media print {
+  .decision-summary, .closing-cta { page-break-inside: avoid; }
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
    Remediation Ownership — recommendation -> responsible team + status
    ─────────────────────────────────────────────────────────────────────────── */
 .rem-ownership {

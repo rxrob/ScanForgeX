@@ -3272,8 +3272,8 @@ function renderHeroState() {
   });
   const sevChipHtml = (critCount + highCount) > 0
     ? `<span class="hero-state-sev-chip" title="Critical and high severity open findings across all assets">
-         ${critCount > 0 ? `<span class="hero-state-sev-crit"><span class="hero-state-sev-num">${critCount}</span><span class="hero-state-sev-lbl">critical</span></span>` : ""}
-         ${highCount > 0 ? `<span class="hero-state-sev-high"><span class="hero-state-sev-num">${highCount}</span><span class="hero-state-sev-lbl">high</span></span>` : ""}
+         ${critCount > 0 ? `<span class="hero-state-sev-crit"><span class="hero-state-sev-num">${critCount}</span><span class="hero-state-sev-lbl">CRIT</span></span>` : ""}
+         ${highCount > 0 ? `<span class="hero-state-sev-high"><span class="hero-state-sev-num">${highCount}</span><span class="hero-state-sev-lbl">HIGH</span></span>` : ""}
        </span>`
     : "";
 
@@ -3286,7 +3286,7 @@ function renderHeroState() {
   //   - no scan yet → "Run a scan →".
   let ctaHtml;
   if ((critCount + highCount) > 0 && ctaScanId) {
-    ctaHtml = `<button type="button" class="hero-state-cta primary" data-action="focus-top-risks">Fix top risks now →</button>`;
+    ctaHtml = `<button type="button" class="hero-state-cta primary" data-action="focus-top-risks">Show me what to fix →</button>`;
   } else if (ctaScanId) {
     ctaHtml = `<button type="button" class="hero-state-cta primary" data-action="open-report" data-scan-id="${ctaScanId}">Review latest findings →</button>`;
   } else {

@@ -8198,6 +8198,8 @@ body.has-hero-state #summary-cards .card.metric.severity-card > strong {
 .hero-state-sev-chip {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4px;
   gap: 6px;
   margin-left: 10px;
   vertical-align: middle;
@@ -8209,10 +8211,16 @@ body.has-hero-state #summary-cards .card.metric.severity-card > strong {
 .hero-state-sev-high {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
+  gap: 4px;
   padding: 3px 10px;
   border-radius: 999px;
   line-height: 1;
+}
+/* Tie numeral and label tightly so "3 CRIT" reads as one unit and the
+   count is unambiguously bound to the severity it labels. */
+.hero-state-sev-crit .hero-state-sev-num,
+.hero-state-sev-high .hero-state-sev-num {
+  margin-right: 1px;
 }
 /* CRIT: filled deep red, big numeral — the eye lands here first.
    #b91c1c on white text yields ~6.4:1, comfortably above WCAG AA
@@ -8268,16 +8276,18 @@ body.has-hero-state #dashboard-fix-first .fix-first-card {
   background: #fff;
   position: relative;
 }
-/* Subtle red accent rail along the left edge — silently signals
-   "this is the priority surface" without adding any new chrome. */
+/* Subtle accent rail along the left edge — silently signals
+   "this is the priority surface" without competing with the CRIT
+   badge in the hero header above. Darker, desaturated tones so the
+   filled red CRIT pill stays the loudest red on the page. */
 body.has-hero-state #dashboard-fix-first .fix-first-card::before {
   content: "";
   position: absolute;
   left: 0; top: 14px; bottom: 14px;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: linear-gradient(180deg, #dc2626 0%, #f59e0b 100%);
-  opacity: 0.85;
+  background: linear-gradient(180deg, #7f1d1d 0%, #92400e 100%);
+  opacity: 0.55;
 }
 body.has-hero-state #dashboard-fix-first .section-head {
   margin-bottom: 14px;

@@ -8792,6 +8792,126 @@ body.report-mode .threat-hero__report-toggle[aria-pressed="true"] {
   .threat-handoff__meta { grid-template-columns: 1fr; }
 }
 
+/* ─────────────────────────────────────────────────────────────────────────────
+   Remediation Progress — buyer-readable view of existing finding statuses.
+   No new analysis; presentation-only summary of remediation_status values
+   already returned by the API.
+   ───────────────────────────────────────────────────────────────────────── */
+.remediation-progress {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 14px;
+  padding: 18px 22px;
+  color: inherit;
+  font-family: -apple-system, "Segoe UI", sans-serif;
+}
+.remediation-progress[hidden] { display: none !important; }
+.remediation-progress__head {
+  display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.remediation-progress__eyebrow {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.16em;
+  text-transform: uppercase; opacity: 0.78;
+}
+.remediation-progress__headline {
+  font-size: 14px; font-weight: 600; opacity: 0.95;
+}
+.remediation-progress__bar {
+  position: relative; height: 10px; border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22); overflow: hidden;
+  margin: 6px 0 14px;
+}
+.remediation-progress__bar-fill {
+  display: block; height: 100%; width: 0%;
+  background: linear-gradient(90deg, #22c55e, #16a34a);
+  transition: width 240ms ease;
+}
+.remediation-progress--complete .remediation-progress__bar-fill {
+  background: linear-gradient(90deg, #16a34a, #15803d);
+}
+.remediation-progress__stats {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 18px; margin: 0 0 16px;
+}
+.remediation-progress__stats div { margin: 0; }
+.remediation-progress__stats dt {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.12em;
+  text-transform: uppercase; opacity: 0.7; margin-bottom: 2px;
+}
+.remediation-progress__stats dd {
+  margin: 0; font-size: 18px; font-weight: 700;
+}
+.remediation-progress__cols {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.remediation-progress__col h4 {
+  margin: 0 0 8px; font-size: 12px; font-weight: 700;
+  letter-spacing: 0.08em; text-transform: uppercase;
+  display: flex; align-items: center; gap: 8px;
+}
+.remediation-progress__pill {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 22px; height: 20px; padding: 0 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 700;
+  background: rgba(148, 163, 184, 0.22);
+}
+.remediation-progress__col--open h4 { color: #f59e0b; }
+.remediation-progress__col--done h4 { color: #4ade80; }
+.remediation-progress__top-list,
+.remediation-progress__recent-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 8px;
+  font-size: 13px;
+}
+.remediation-progress__top-list li {
+  display: grid; grid-template-columns: 22px 1fr auto; gap: 8px;
+  align-items: baseline;
+}
+.remediation-progress__top-num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 50%;
+  background: rgba(245, 158, 11, 0.18); color: #f59e0b;
+  font-weight: 700; font-size: 12px;
+}
+.remediation-progress__top-title { font-weight: 600; }
+.remediation-progress__top-count {
+  font-size: 11px; opacity: 0.78; white-space: nowrap;
+}
+.remediation-progress__recent-list li {
+  padding-left: 14px; position: relative;
+}
+.remediation-progress__recent-list li::before {
+  content: "\2713"; position: absolute; left: 0; top: 0;
+  color: #4ade80; font-weight: 700;
+}
+.remediation-progress__empty {
+  margin: 0; font-size: 12.5px; opacity: 0.7; font-style: italic;
+}
+.remediation-progress__note {
+  margin: 8px 0 0; font-size: 11.5px; opacity: 0.7;
+}
+@media (max-width: 720px) {
+  .remediation-progress__stats,
+  .remediation-progress__cols { grid-template-columns: 1fr; }
+}
+
+/* Report-mode skin (light, paper-style) for the remediation progress card. */
+body.report-mode .remediation-progress {
+  background: #ffffff; color: #111827;
+  border: 1px solid #e5e7eb;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+}
+body.report-mode .remediation-progress__bar { background: #e5e7eb; }
+body.report-mode .remediation-progress__pill { background: #e5e7eb; color: #111827; }
+body.report-mode .remediation-progress__top-num {
+  background: #fef3c7; color: #92400e;
+}
+body.report-mode .remediation-progress__col--open h4 { color: #b45309; }
+body.report-mode .remediation-progress__col--done h4 { color: #15803d; }
+body.report-mode .remediation-progress__recent-list li::before { color: #15803d; }
+
 /* Trust footer — appears at the bottom of the asset detail in report mode. */
 .report-footer {
   display: flex; flex-wrap: wrap; justify-content: center;
@@ -8818,7 +8938,11 @@ body.report-mode .threat-hero__report-toggle[aria-pressed="true"] {
   body.report-mode #asset-detail > *,
   body.report-mode #threat-next-steps,
   body.report-mode .threat-handoff,
+  body.report-mode #remediation-progress,
   body.report-mode .report-footer { page-break-inside: avoid; break-inside: avoid; }
+  body.report-mode .remediation-progress__bar-fill {
+    background: #15803d !important;
+  }
   body.report-mode .report-cover { page-break-after: always; border: none; padding: 0 0 12px; }
   body.report-mode .threat-hero { box-shadow: none; }
   body.report-mode .report-footer {

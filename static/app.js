@@ -4349,6 +4349,17 @@ function renderAssetDetail() {
       <span class="threat-next-steps__eyebrow">Next Steps</span>
       <ol class="threat-next-steps__list" data-role="list"></ol>
     </div>
+    <section id="remediation-progress" class="remediation-progress" data-asset-id="${asset.id}" aria-label="Remediation Progress" hidden>
+      <header class="remediation-progress__head">
+        <span class="remediation-progress__eyebrow">Remediation Progress</span>
+        <span class="remediation-progress__headline" data-role="headline"></span>
+      </header>
+      <div class="remediation-progress__bar" role="img" aria-label="Remediation completion bar">
+        <span class="remediation-progress__bar-fill" data-role="bar" style="width:0%"></span>
+      </div>
+      <dl class="remediation-progress__stats" data-role="stats"></dl>
+      <div class="remediation-progress__cols" data-role="cols"></div>
+    </section>
     <article class="artifact">
       <div class="finding-head">
         <div>
@@ -4734,11 +4745,118 @@ async function loadNextSteps(assetId) {
 
     cur.classList.remove("threat-next-steps--loading");
     cur.hidden = false;
+
+    // Render the Remediation Progress section using existing finding statuses
+    // and the same fix-plan payload — no new endpoints, no invented workflow.
+    _renderRemediationProgress(assetId, fp, steps);
   } catch (err) {
     // Silent — the hero still tells the buyer what to do next.
     const cur = document.getElementById("threat-next-steps");
     if (cur) cur.hidden = true;
+    _renderRemediationProgress(assetId, null, []);
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Remediation Tracking — buyer-friendly view of existing remediation_status
+// fields on findings. NO new analysis, NO scoring, NO workflow invented.
+// Statuses are real DB values: open / in_progress / regressed (= still open),
+// fixed / verified (= completed), false_positive / accepted_risk (= reviewed).
+// Pulls findings from the already-loaded global state.findings (same data
+// source as the Findings tab); falls back gracefully if absent.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const _REM_OPEN_SET = new Set(["open", "regressed"]);
+const _REM_INPROG_SET = new Set(["in_progress"]);
+const _REM_DONE_SET = new Set(["fixed", "verified"]);
+const _REM_REVIEWED_SET = new Set(["false_positive", "accepted_risk"]);
+
+function _findingsForAsset(assetId) {
+  const all = (window.state && Array.isArray(state.findings)) ? state.findings : [];
+  const aid = Number(assetId);
+  return all.filter((f) => Number(f.asset_id) === aid);
+}
+
+function _remediationBuckets(findings) {
+  const b = { open: [], in_progress: [], completed: [], reviewed: [] };
+  for (const f of findings) {
+    const s = String(f.remediation_status || "open").toLowerCase();
+    if (_REM_OPEN_SET.has(s)) b.open.push(f);
+    else if (_REM_INPROG_SET.has(s)) b.in_progress.push(f);
+    else if (_REM_DONE_SET.has(s)) b.completed.push(f);
+    else if (_REM_REVIEWED_SET.has(s)) b.reviewed.push(f);
+    else b.open.push(f);
+  }
+  return b;
+}
+
+function _renderRemediationProgress(assetId, fp, topSteps) {
+  const host = document.getElementById("remediation-progress");
+  if (!host || String(host.dataset.assetId) !== String(assetId)) return;
+
+  const findings = _findingsForAsset(assetId);
+  if (!findings.length) { host.hidden = true; return; }
+
+  const buckets = _remediationBuckets(findings);
+  const tracked = buckets.open.length + buckets.in_progress.length + buckets.completed.length;
+  if (tracked === 0 && buckets.reviewed.length === 0) { host.hidden = true; return; }
+  const pct = tracked > 0 ? Math.round((buckets.completed.length / tracked) * 100) : 0;
+  const remaining = buckets.open.length + buckets.in_progress.length;
+
+  host.querySelector('[data-role="bar"]').style.width = `${pct}%`;
+  host.dataset.pct = String(pct);
+
+  const headline = remaining === 0
+    ? "All recommended fixes completed"
+    : `${remaining} of ${tracked} recommended ${tracked === 1 ? "fix" : "fixes"} still need attention`;
+  host.querySelector('[data-role="headline"]').textContent = headline;
+
+  const stat = (label, val) =>
+    `<div><dt>${escapeHtml(label)}</dt><dd>${val}</dd></div>`;
+  const stats = host.querySelector('[data-role="stats"]');
+  stats.innerHTML = [
+    stat("Total recommended fixes", tracked),
+    stat("Resolved", `${buckets.completed.length} (${pct}%)`),
+    stat("Remaining work", remaining),
+  ].join("");
+
+  // Top recommended fixes mapped to their finding count + status flag, so the
+  // viewer sees which open work belongs to the top-3 plan items.
+  const topMap = (Array.isArray(topSteps) ? topSteps : []).map((s, i) => {
+    const count = Array.isArray(s.findings) ? s.findings.length : (s.finding_count || 0);
+    return `<li><span class="remediation-progress__top-num">${i + 1}</span>
+      <span class="remediation-progress__top-title">${escapeHtml(s.title || "")}</span>
+      <span class="remediation-progress__top-count">Still open &middot; ${count} ${count === 1 ? "finding" : "findings"}</span>
+    </li>`;
+  }).join("");
+
+  const recent = buckets.completed
+    .slice()
+    .sort((a, b) => Number(b.last_seen || b.updated_at || 0) - Number(a.last_seen || a.updated_at || 0))
+    .slice(0, 3);
+  const recentList = recent.length
+    ? recent.map((f) => `<li>${escapeHtml(f.title || f.rule_id || "Resolved finding")}</li>`).join("")
+    : `<li class="remediation-progress__empty">No completed fixes recorded yet.</li>`;
+
+  const cols = host.querySelector('[data-role="cols"]');
+  cols.innerHTML = `
+    <div class="remediation-progress__col remediation-progress__col--open">
+      <h4>Open Recommendations <span class="remediation-progress__pill">${remaining}</span></h4>
+      ${topMap
+        ? `<ol class="remediation-progress__top-list">${topMap}</ol>`
+        : `<p class="remediation-progress__empty">No open recommendations &mdash; everything verified is currently clear.</p>`}
+    </div>
+    <div class="remediation-progress__col remediation-progress__col--done">
+      <h4>Completed Actions <span class="remediation-progress__pill">${buckets.completed.length}</span></h4>
+      <ul class="remediation-progress__recent-list">${recentList}</ul>
+      ${buckets.reviewed.length
+        ? `<p class="remediation-progress__note">Plus ${buckets.reviewed.length} item${buckets.reviewed.length === 1 ? "" : "s"} reviewed and accepted or marked not applicable.</p>`
+        : ""}
+    </div>
+  `;
+
+  host.classList.toggle("remediation-progress--complete", remaining === 0);
+  host.hidden = false;
 }
 
 function _bindExecToggle() {

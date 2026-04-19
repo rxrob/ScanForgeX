@@ -102,6 +102,25 @@ class AppConfig:
                 return True
         return False
 
+    def allow_host_runtime(self, host: str | None) -> bool:
+        """Add a host to the in-memory allowlist (not persisted to config.json).
+
+        Used when a user creates an asset with an explicit ownership
+        attestation — the attestation + downstream verification flow is the
+        authorization gate, so the legacy admin-curated allowlist must not
+        block self-serve onboarding. Returns True if the host was newly
+        added, False if it was already covered.
+        """
+        if not host:
+            return False
+        candidate = host.lower().rstrip(".")
+        if not candidate:
+            return False
+        if self.is_host_allowed(candidate):
+            return False
+        self.allowlist_hosts.append(candidate)
+        return True
+
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)

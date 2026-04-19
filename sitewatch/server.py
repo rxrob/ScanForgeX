@@ -1237,10 +1237,16 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_hostname", str(exc), category="validation", phase="request")
             return
 
+        # Self-serve unblock: a user who explicitly attested ownership above
+        # has cleared the legal/authorization gate. Aggressive scans still
+        # require domain ownership verification (DNS TXT / file upload), so
+        # auto-allowlist their host here instead of forcing an admin to edit
+        # config.json. The runtime allowlist is in-memory only.
+        self.server.state.config.allow_host_runtime(normalized_root_hostname)
         if not self.server.state.config.is_host_allowed(normalized_root_hostname):
             self._json_error(
                 "host_not_allowlisted",
-                f"{normalized_root_hostname} is not in the allowlist. Update config.json before adding that asset.",
+                f"{normalized_root_hostname} could not be added to the allowlist.",
                 category="gating",
                 phase="request",
             )
@@ -1272,10 +1278,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                     phase="request",
                 )
                 return
+            self.server.state.config.allow_host_runtime(normalized_base_hostname)
             if not self.server.state.config.is_host_allowed(normalized_base_hostname):
                 self._json_error(
                     "host_not_allowlisted",
-                    f"{normalized_base_hostname} is not in the allowlist. Update config.json before adding that asset.",
+                    f"{normalized_base_hostname} could not be added to the allowlist.",
                     category="gating",
                     phase="request",
                 )
@@ -4817,4 +4824,18 @@ def create_server(
         logger=_logging.getLogger("sitewatch.http"),
         active_defense=ActiveDefense(database),
     )
+    # Hydrate the in-memory allowlist from existing assets so scans for
+    # previously-attested hosts keep working after a restart. Without
+    # this, any host not in config.json's static allowlist would fail
+    # the scan-time gating checks.
+    try:
+        for _asset in database.list_assets():
+            for _field in ("root_hostname", "host"):
+                _val = _asset.get(_field) if isinstance(_asset, dict) else None
+                if _val:
+                    config.allow_host_runtime(str(_val))
+    except Exception as _exc:  # pragma: no cover - non-fatal startup hint
+        _logging.getLogger("sitewatch.http").warning(
+            "could not hydrate runtime allowlist from assets: %s", _exc
+        )
     return SiteWatchHTTPServer((config.host, config.port), state)

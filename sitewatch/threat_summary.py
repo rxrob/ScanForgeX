@@ -162,6 +162,53 @@ _ACTION_BY_GROUP: dict[str, str] = {
 }
 
 
+def business_impact(es_payload: dict[str, Any]) -> str:
+    """Translate the impact_line into a non-technical business consequence.
+
+    Same scenario detection as ``impact_line`` (no new data, no new analysis).
+    Each sentence is 10–16 words and names a concrete real-world risk:
+    customer trust, legal/compliance, financial loss, or operational
+    disruption. Wording is chosen so it never contradicts the verdict or the
+    primary action.
+    """
+    top = es_payload.get("top_risks") or []
+    counts = es_payload.get("summary_counts") or {}
+    chains_active = counts.get("chains_active", 0)
+    open_findings = counts.get("open_findings", 0)
+
+    if not top:
+        return "No active risks to customer data, revenue, or business reputation right now."
+
+    worst = top[0]
+    what = (worst.get("narrative") or {}).get("what_it_means") or ""
+    chain_keys = set(worst.get("chain_keys") or [])
+    has_ato = _ATO_MARKER in what or bool(chain_keys & _ATO_CHAINS)
+    has_data = _DATA_MARKER in what or bool(chain_keys & _DATA_CHAINS)
+    is_regression = bool(chain_keys & _REGRESSION_CHAINS)
+
+    if has_ato and has_data:
+        return "Customer accounts can be taken over, exposing private data and creating legal risk."
+    if has_ato and is_regression:
+        return "Customer accounts can be re-compromised through protections that previously failed once already."
+    if has_ato:
+        return "Customer accounts can be hijacked, causing reputational damage and customer trust loss."
+    if has_data and is_regression:
+        return "Private data can be re-exposed through protections that already failed once before."
+    if has_data:
+        return "Private data can be accessed publicly, creating compliance, legal, and customer trust risks."
+    if is_regression:
+        return "Previously fixed protections have failed again, creating recurring breach and reliability risks."
+
+    sev = (worst.get("severity") or "").lower()
+    if sev == "critical":
+        return "A direct breach is possible, risking financial loss and customer trust damage."
+    if chains_active > 0:
+        return "Attackers can chain multiple weaknesses together, raising the likelihood of a breach."
+    if open_findings > 0:
+        return "Outstanding gaps remain that could turn into financial or reputational damage over time."
+    return "No active risks to customer data, revenue, or business reputation right now."
+
+
 def primary_action(plan: dict[str, Any]) -> str:
     """Map fix-plan step #1 into a short imperative phrase."""
     steps = plan.get("fix_plan_steps") or []
@@ -194,5 +241,6 @@ def build_threat_summary(db: Any,
         "verdict": generate_threat_verdict(es_payload),
         "primary_metric": primary_metric(es_payload),
         "impact_line": impact_line(es_payload),
+        "business_impact": business_impact(es_payload),
         "primary_action": primary_action(plan),
     }

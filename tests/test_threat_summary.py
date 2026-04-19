@@ -9,9 +9,20 @@ from sitewatch.threat_summary import (
     generate_threat_verdict,
     primary_metric,
     impact_line,
+    business_impact,
     primary_action,
     build_threat_summary,
 )
+
+
+_TECH_JARGON = ("api", "endpoint", "http", "tls", "ssl", "xss", "csrf",
+                "cookie", "header", "session", "scanner", "payload",
+                "credential", "exploit", "vulnerability", "vulnerabilities")
+
+
+def _has_jargon(s):
+    low = s.lower()
+    return any(w in low.split() or f" {w} " in f" {low} " for w in _TECH_JARGON)
 
 PASS = 0
 FAIL = 0
@@ -168,6 +179,81 @@ check("empty asset → 'No active attack paths'",
 
 
 # ---------------------------------------------------------------------------
+print("\ntest_business_impact_word_count_and_jargon")
+scenarios = [
+    ("ATO",      es(top=[risk("High", chains=["compounded_identity_exposure"],
+                              what="In plain terms: the front door to user or admin accounts is weaker than it should be.")])),
+    ("data",     es(top=[risk("High", chains=["sensitive_endpoint_exposed"],
+                              what="In plain terms: information that should stay private is reachable from the public internet.")])),
+    ("regress",  es(top=[risk("Immediate", chains=["regression_chain"],
+                              what="In plain terms: there is a serious unmitigated weakness.")])),
+    ("ATO+data", es(top=[risk("Immediate", chains=["compounded_identity_exposure",
+                                                   "sensitive_endpoint_exposed"],
+                              what="In plain terms: the front door to user or admin accounts is weaker than it should be "
+                                   "and information that should stay private is reachable from the public internet.")])),
+    ("ATO+regr", es(top=[risk("Immediate", chains=["regression_chain","compounded_identity_exposure"],
+                              what="In plain terms: the front door to user or admin accounts is weaker than it should be.")])),
+    ("crit",     es(top=[risk("Immediate", sev="critical",
+                              what="In plain terms: there is a serious unmitigated weakness.")])),
+    ("chains",   es(top=[risk("High", chains=["unknown_chain"],
+                              what="In plain terms: posture has a gap.")],
+                    chains_active=1)),
+    ("open",     es(top=[risk("Low", chains=[],
+                              what="In plain terms: posture has a gap.")],
+                    open_findings=5)),
+    ("healthy",  es()),
+]
+for label, p in scenarios:
+    line = business_impact(p)
+    n = len(line.split())
+    check(f"{label}: 10–16 words", 10 <= n <= 16,
+          f"got {n}: {line!r}")
+    check(f"{label}: no technical jargon",
+          not _has_jargon(line), f"got {line!r}")
+    check(f"{label}: implies real-world risk",
+          any(w in line.lower() for w in
+              ("customer", "legal", "compliance", "trust", "financial",
+               "reputational", "breach", "business", "revenue", "operational")),
+          f"got {line!r}")
+
+print("\ntest_business_impact_specific_scenario_keywords")
+def bi_for(p): return business_impact(p)
+
+# ATO must mention customer accounts.
+ato = bi_for(scenarios[0][1])
+check("ATO impact mentions customer accounts",
+      "customer accounts" in ato.lower(), f"got {ato!r}")
+
+# Data must mention legal/compliance.
+data = bi_for(scenarios[1][1])
+check("data impact mentions compliance/legal",
+      "compliance" in data.lower() or "legal" in data.lower(), f"got {data!r}")
+
+# Regression must mention recurrence.
+regr = bi_for(scenarios[2][1])
+check("regression impact mentions 'again' or 'recurring'",
+      "again" in regr.lower() or "recurring" in regr.lower(), f"got {regr!r}")
+
+# Healthy = no risk language.
+healthy = bi_for(scenarios[8][1])
+check("healthy impact mentions 'no active risks'",
+      "no active risks" in healthy.lower(), f"got {healthy!r}")
+
+
+print("\ntest_business_impact_does_not_contradict_verdict_or_action")
+# Spot-check on the live-shaped regression+ATO scenario (asset 437 case).
+p = scenarios[4][1]
+v = generate_threat_verdict(p)
+bi = business_impact(p)
+check("regression+ATO: verdict mentions reopened protections",
+      "reopened" in v.lower() or "failed" in v.lower(), f"verdict={v!r}")
+check("regression+ATO: business_impact also mentions protections/recurrence",
+      "previously" in bi.lower() or "again" in bi.lower(), f"bi={bi!r}")
+check("regression+ATO: business_impact mentions accounts (matches ATO impact_line)",
+      "accounts" in bi.lower(), f"bi={bi!r}")
+
+
+# ---------------------------------------------------------------------------
 print("\ntest_primary_action_maps_every_group_key")
 expected = {
     "regressed":        "Re-secure identity and session protections immediately",
@@ -234,10 +320,14 @@ check("impact_line tightened to 8–12 words",
 check("primary_action upgraded for regressed group",
       out["primary_action"] == "Re-secure identity and session protections immediately",
       f"got {out['primary_action']!r}")
-check("output has exactly 4 user-facing fields (+ asset_id, asset_name)",
+check("output has 5 user-facing fields (+ asset_id, asset_name)",
       set(out.keys()) == {"asset_id", "asset_name", "verdict",
-                          "primary_metric", "impact_line", "primary_action"},
+                          "primary_metric", "impact_line",
+                          "business_impact", "primary_action"},
       f"got {sorted(out.keys())}")
+check("business_impact present and 10–16 words",
+      10 <= len(out["business_impact"].split()) <= 16,
+      f"got {len(out['business_impact'].split())}: {out['business_impact']!r}")
 
 
 print("\ntest_build_threat_summary_healthy_asset")

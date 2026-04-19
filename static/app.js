@@ -3314,8 +3314,8 @@ function renderHeroState() {
       <h2 class="hero-state-title">${escapeHtml(assetName)} ${sevChipHtml}</h2>
       ${totalOpen > 0 ? `<p class="hero-state-meta">${
         critCount > 0
-          ? `${critCount} critical issue${critCount === 1 ? "" : "s"} detected${highCount > 0 ? `, ${highCount} high` : ""}`
-          : `${totalOpen} open finding${totalOpen === 1 ? "" : "s"}`
+          ? `Critical issues need attention`
+          : (highCount > 0 ? `High-severity issues to review` : `Open findings to triage`)
       }</p>` : ""}
       ${emptyHtml}
       <div class="hero-state-actions">${ctaHtml}</div>
@@ -3419,7 +3419,7 @@ function renderDashboardTopRisks() {
   if (totalCrit > FF_ROW_CAP) {
     titleOverride = `Top ${FF_ROW_CAP} of ${totalCrit} critical findings`;
   } else if (totalCrit > 0) {
-    titleOverride = `${totalCrit} critical finding${totalCrit === 1 ? "" : "s"}`;
+    titleOverride = `All critical findings`;
   }
   const synthetic = {
     findings,

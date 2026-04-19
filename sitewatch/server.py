@@ -96,6 +96,7 @@ from sitewatch.assets import (
     default_base_url_for_host,
     generate_verification_token,
     host_within_scope,
+    is_dangerous_target,
     normalize_hostname,
     scope_label,
     verification_status_label,
@@ -1287,8 +1288,32 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
         try:
             normalized_root_hostname = normalize_hostname(root_input or base_url)
-        except ValueError as exc:
-            self._json_error("invalid_hostname", str(exc), category="validation", phase="request")
+        except (ValueError, UnicodeError, Exception) as exc:  # noqa: BLE001 — defensive
+            # IPv6 brackets and other odd inputs previously bubbled up as
+            # 500 internal_error; reject as a clean 400 instead.
+            self._json_error("invalid_hostname", str(exc) or "Invalid hostname",
+                             category="validation", phase="request")
+            return
+
+        # SSRF gate — refuse to register loopback/private/link-local/
+        # reserved/multicast IP literals (in any encoding) and known
+        # cloud-metadata hostnames, including DNS names that resolve to
+        # any of the above. Without this, an authenticated user could
+        # weaponise the scanner against the host it runs on or against
+        # the cloud provider's instance metadata service (AWS IMDS,
+        # GCP metadata.google.internal, Azure 169.254.169.254 etc).
+        # Defence-in-depth: allow_host_runtime() also performs the same
+        # check, but rejecting here yields a clearer error message.
+        bad, reason = is_dangerous_target(normalized_root_hostname)
+        if bad:
+            self._audit("asset.create_blocked.ssrf", "asset", "",
+                        {"hostname": normalized_root_hostname, "reason": reason})
+            self._json_error(
+                "ssrf_blocked",
+                f"Cannot register {normalized_root_hostname}: {reason}.",
+                category="gating", phase="request",
+                status=HTTPStatus.FORBIDDEN,
+            )
             return
 
         # Self-serve unblock: a user who explicitly attested ownership above
@@ -1316,7 +1341,28 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                     phase="request",
                 )
                 return
-            normalized_base_hostname = normalize_hostname(parsed.hostname)
+            try:
+                normalized_base_hostname = normalize_hostname(parsed.hostname)
+            except (ValueError, UnicodeError, Exception) as exc:  # noqa: BLE001
+                self._json_error("invalid_base_url", str(exc) or "Invalid base_url hostname",
+                                 category="validation", phase="request")
+                return
+            # SSRF gate (base_url) — root_hostname was already checked,
+            # but base_url's hostname can differ (subdomain). Even though
+            # it must pass host_within_scope below, an attacker can
+            # control DNS for a subdomain of their own root and point it
+            # at a private IP, so re-check explicitly.
+            bad, reason = is_dangerous_target(normalized_base_hostname)
+            if bad:
+                self._audit("asset.create_blocked.ssrf", "asset", "",
+                            {"hostname": normalized_base_hostname, "reason": reason, "field": "base_url"})
+                self._json_error(
+                    "ssrf_blocked",
+                    f"Cannot register {normalized_base_hostname}: {reason}.",
+                    category="gating", phase="request",
+                    status=HTTPStatus.FORBIDDEN,
+                )
+                return
             if not host_within_scope(
                 normalized_base_hostname,
                 normalized_root_hostname,

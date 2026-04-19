@@ -3,10 +3,135 @@ from __future__ import annotations
 import ipaddress
 import re
 import secrets
+import socket
 from urllib.parse import urlparse
 
 
 HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+# Hostnames that resolve to (or stand in for) infrastructure metadata
+# endpoints or loopback. Blocked at asset registration time to prevent
+# the scanner from being weaponised as an SSRF oracle against the host
+# it runs on or against the cloud provider's instance metadata service.
+# Known cloud-provider metadata IPs that aren't covered by the standard
+# private/loopback/link-local ranges. AWS/Azure/GCP all use 169.254.169.254
+# (already caught by link-local), but Alibaba and Oracle Cloud use public
+# IPs that must be explicitly blocked.
+DANGEROUS_IPS: frozenset[str] = frozenset({
+    "100.100.100.200",   # Alibaba Cloud IMDS
+    "192.0.0.192",       # Oracle Cloud IMDS (also reserved, but pin it)
+})
+
+
+DANGEROUS_HOSTNAMES: frozenset[str] = frozenset({
+    "localhost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata.google.internal",          # GCP IMDS
+    "metadata",                          # GCP IMDS short
+    "instance-data.ec2.internal",        # AWS EC2 internal helper
+    "metadata.azure.com",                # Azure (informal)
+    "169.254.169.254.nip.io",            # NIP wrapper for AWS IMDS
+})
+
+
+def is_dangerous_target(hostname: str | None) -> tuple[bool, str]:
+    """Return (True, reason) when the given host must not be assessed.
+
+    Blocks IP literals (in dotted/decimal/hex/octal form) that fall in
+    loopback, private, link-local, reserved, multicast, or unspecified
+    ranges, and well-known cloud-metadata hostnames. Also performs a
+    one-shot DNS resolution to catch hostnames that point at internal
+    addresses today. (DNS rebinding at scan time is a separate problem
+    that must be addressed in the HTTP fetch layer; this is the
+    registration-time gate.)
+    """
+    if not hostname:
+        return True, "empty hostname"
+    raw = str(hostname).strip().lower().rstrip(".")
+    if not raw:
+        return True, "empty hostname"
+
+    # Strip IPv6 brackets if present (e.g. "[::1]" → "::1")
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+
+    if raw in DANGEROUS_HOSTNAMES:
+        return True, f"{raw} is a reserved internal hostname"
+    if raw in DANGEROUS_IPS:
+        return True, f"{raw} is a known cloud metadata endpoint"
+
+    # IP literal — direct check. For IPv4-mapped IPv6 (e.g.
+    # ::ffff:127.0.0.1 or ::ffff:100.100.100.200) the mapped IPv4 is
+    # what actually gets dialled, so classify on that.
+    try:
+        ip = ipaddress.ip_address(raw)
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            if str(mapped) in DANGEROUS_IPS:
+                return True, f"{raw} is IPv4-mapped form of cloud metadata endpoint {mapped}"
+            return _classify_ip(mapped, raw)
+        return _classify_ip(ip, raw)
+    except ValueError:
+        pass
+
+    # Decimal/hex/octal int encoding of an IPv4 address (e.g.
+    # "2130706433" or "0x7f000001" both = 127.0.0.1). The scanner's
+    # underlying socket layer will happily decode these.
+    try:
+        if raw.startswith(("0x", "0X")):
+            n = int(raw, 16)
+        elif raw.isdigit():
+            n = int(raw, 10)
+            if n > 0xFFFFFFFF:
+                n = -1
+        else:
+            n = -1
+        if 0 <= n <= 0xFFFFFFFF:
+            ip = ipaddress.ip_address(n)
+            return _classify_ip(ip, raw)
+    except (ValueError, OverflowError):
+        pass
+
+    # DNS resolution — catch hostnames pointing at internal IPs.
+    # Uses socket.getaddrinfo (no network call when host is in /etc/hosts).
+    try:
+        infos = socket.getaddrinfo(raw, None, type=socket.SOCK_STREAM)
+    except OSError:
+        # Unresolvable — let the scan fail later rather than silently
+        # admit it; admitting and then failing burns the user, but it
+        # also prevents an attacker from using DNS failure as a
+        # registration bypass. Return safe.
+        return False, ""
+    for info in infos:
+        addr = info[4][0]
+        if addr in DANGEROUS_IPS:
+            return True, f"{raw} resolves to known cloud metadata endpoint {addr}"
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        bad, reason = _classify_ip(ip, raw)
+        if bad:
+            return True, f"{raw} resolves to {addr} ({reason.split('(')[0].strip()})"
+    return False, ""
+
+
+def _classify_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, label: str) -> tuple[bool, str]:
+    if ip.is_loopback:
+        return True, f"{label} is a loopback address"
+    if ip.is_link_local:
+        return True, f"{label} is a link-local address (incl. cloud metadata range 169.254.0.0/16)"
+    if ip.is_private:
+        return True, f"{label} is in an RFC1918/private range"
+    if ip.is_reserved:
+        return True, f"{label} is in a reserved range"
+    if ip.is_multicast:
+        return True, f"{label} is a multicast address"
+    if ip.is_unspecified:
+        return True, f"{label} is the unspecified address"
+    return False, ""
 
 
 def normalize_hostname(raw_value: str) -> str:

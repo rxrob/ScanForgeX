@@ -1128,6 +1128,42 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                  status=HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
+        # Tier 5 — Above-the-Fold Threat Compression. Pure compression of
+        # the Tier 4 executive summary into 4 fields. Single internal call,
+        # no new DB reads.
+        if parsed_url.path == "/api/threat-summary":
+            if not self._require_permission("report.view"):
+                return
+            from sitewatch import threat_summary as _ts
+            params = parse_qs(parsed_url.query)
+            asset_id = None
+            if params.get("asset_id"):
+                try:
+                    asset_id = int(params["asset_id"][0])
+                except (ValueError, TypeError):
+                    self._json_error("invalid_asset_id", "Invalid asset id",
+                                     category="validation", phase="request")
+                    return
+            db = self.server.state.database
+            if asset_id is not None and not db.get_asset(asset_id):
+                self._json_error("not_found", "Asset not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+                return
+            try:
+                _ts_payload = _ts.build_threat_summary(db, asset_id)
+                _ts_public = {k: v for k, v in _ts_payload.items() if not k.startswith("_")}
+                self._json_response(_ts_public)
+            except Exception as exc:
+                self.server.state.logger.error(
+                    "[THREAT_SUMMARY] %s failed: %s", parsed_url.path, exc, exc_info=True,
+                )
+                self._json_error("threat_summary_failed",
+                                 "Failed to build threat summary",
+                                 category="internal", phase="request",
+                                 status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
         # Tier 4 — Executive Security Narrative Layer. Pure interpretation
         # over the Tier 3 fix-plan + the trust scorecard. Does not recompute
         # scoring, does not duplicate DB reads beyond what fix_plan / trust

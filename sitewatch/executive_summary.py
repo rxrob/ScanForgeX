@@ -418,6 +418,10 @@ def build_executive_summary(db: Any,
         # Tier 4 is interpretation only — NEVER alters fix_plan output, but
         # we echo a pointer so consumers can navigate without a second call.
         "fix_plan_step_count": len(plan.get("fix_plan_steps") or []),
+        # Private pass-through so Tier 5 (threat_summary) can derive a
+        # primary action from fix_plan_steps without a second build call.
+        # Stripped at the HTTP boundary — never serialized to clients.
+        "_plan": plan,
     }
 
 

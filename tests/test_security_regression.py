@@ -412,6 +412,7 @@ _PROTECTED_ENDPOINTS = [
     ("GET",    f"/api/attack-chains?asset_id={TEST_ASSET_ID}",   None),
     ("GET",    f"/api/fix-plan?asset_id={TEST_ASSET_ID}",        None),
     ("GET",    f"/api/executive-summary?asset_id={TEST_ASSET_ID}", None),
+    ("GET",    f"/api/threat-summary?asset_id={TEST_ASSET_ID}",     None),
     ("POST",   "/api/trust/snapshot/capture",       {"asset_id": TEST_ASSET_ID}),
     ("POST",   "/api/trust/share",                  {"asset_id": TEST_ASSET_ID}),
     ("POST",   "/api/assets",                       {"name": "x", "root_hostname": "x.example.com"}),

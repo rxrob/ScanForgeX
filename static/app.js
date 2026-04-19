@@ -7959,17 +7959,60 @@ function setupScheduleForm() {
   });
 }
 
+// Alerts are a non-critical dashboard widget. Failures here used to throw a
+// global red banner via flash() AND fired every 5s with no in-flight guard,
+// which produced overlapping requests + a constantly-reappearing banner in
+// slow environments (Replit preview, mobile emulation). The new behaviour:
+//   - dedupe (one in-flight request at a time)
+//   - exponential backoff after consecutive failures so we stop hammering
+//   - render a small muted inline notice INSIDE the alerts container only
+//   - never touch the global flash banner
+let _alertsInFlight = false;
+let _alertsConsecFailures = 0;
+let _alertsBackoffUntil = 0;
+let _alertsLastSuccessAt = 0;
+
+function _renderAlertsUnavailable(reason) {
+  const container = document.getElementById("alerts-list");
+  if (!container) return;
+  // Only show the inline notice if we don't already have alert content to
+  // display — never wipe a previously-good list because of a transient blip.
+  const stale = Array.isArray(state.alerts) && state.alerts.length > 0;
+  if (stale) return;
+  container.innerHTML =
+    '<div class="empty-state alerts-unavailable" role="status" aria-live="polite">' +
+    '<span class="empty-state-icon" aria-hidden="true">&#9888;</span>' +
+    '<p class="muted">Alerts temporarily unavailable. Will retry automatically.</p>' +
+    (reason ? `<p class="muted small">${escapeHtml(String(reason)).slice(0, 140)}</p>` : "") +
+    "</div>";
+}
+
 async function loadAlerts() {
+  // Dedupe: if a previous request is still in flight, skip this tick.
+  if (_alertsInFlight) return;
+  // Backoff: if we recently failed, honour the cooldown window.
+  if (_alertsBackoffUntil && Date.now() < _alertsBackoffUntil) return;
+  _alertsInFlight = true;
   try {
     const data = await api("/api/alerts");
     state.alerts = Array.isArray(data && data.alerts) ? data.alerts : [];
     renderAlerts();
     renderAlertBadge();
+    _alertsConsecFailures = 0;
+    _alertsBackoffUntil = 0;
+    _alertsLastSuccessAt = Date.now();
   } catch (err) {
-    state.alerts = [];
-    renderAlerts();
+    _alertsConsecFailures += 1;
+    // Backoff schedule: 15s, 30s, 60s, 120s, capped at 5min.
+    const ladder = [15000, 30000, 60000, 120000, 300000];
+    const wait = ladder[Math.min(_alertsConsecFailures - 1, ladder.length - 1)];
+    _alertsBackoffUntil = Date.now() + wait;
     renderAlertBadge();
-    flash(`Could not load alerts: ${err && err.message ? err.message : "unknown error"}`, true);
+    _renderAlertsUnavailable(err && err.message);
+    // No flash() — alerts are non-critical and must not throw a global red
+    // banner over the rest of the dashboard.
+  } finally {
+    _alertsInFlight = false;
   }
 }
 

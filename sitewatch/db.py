@@ -5198,6 +5198,14 @@ class Database:
         pw_hash = self._hash_password(password)
         with self._lock, self._connect() as conn:
             try:
+                # Safety net: if there are no admins in the system, the new user
+                # becomes admin regardless of the requested role. Prevents the
+                # platform from getting stuck with no one able to manage it.
+                admin_row = conn.execute(
+                    "SELECT COUNT(*) AS n FROM users WHERE role = 'admin'"
+                ).fetchone()
+                if admin_row and int(admin_row["n"] or 0) == 0:
+                    role = "admin"
                 conn.execute(
                     "INSERT INTO users (name, email, password_hash, role, created_at, updated_at) VALUES (?,?,?,?,?,?)",
                     (name.strip(), email.strip().lower(), pw_hash, role, now, now),

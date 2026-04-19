@@ -938,6 +938,7 @@ function renderSecuritySummaryStatement() {
   const statement = state.summary?.security_summary_statement;
   if (!statement) {
     el.style.display = "none";
+    el.dataset.hasAction = "0";
     return;
   }
 
@@ -949,13 +950,100 @@ function renderSecuritySummaryStatement() {
     : (sev.medium || 0) > 0 ? "sss-medium"
     : "sss-clear";
 
+  const action = computeNextBestAction();
+  const actionHtml = action ? `
+    <button type="button" class="sss-cta"
+      data-nba-section="${escapeHtml(action.section || "")}"
+      ${action.scanId ? `data-nba-scan="${action.scanId}"` : ""}
+      ${action.assetId ? `data-nba-asset="${action.assetId}"` : ""}>
+      ${escapeHtml(action.cta)}
+    </button>` : "";
+
   el.style.display = "";
+  el.dataset.hasAction = action ? "1" : "0";
   el.innerHTML = `
     <div class="security-summary-stmt ${level}">
       <span class="sss-icon">${crit > 0 ? "⚠" : high > 0 ? "⚠" : (sev.medium || 0) > 0 ? "●" : "✓"}</span>
-      <span class="sss-text">${escapeHtml(statement)}</span>
+      <div class="sss-body">
+        <span class="sss-text">${escapeHtml(statement)}</span>
+        ${actionHtml}
+      </div>
     </div>
   `;
+
+  const cta = el.querySelector(".sss-cta");
+  if (cta) {
+    cta.addEventListener("click", async () => {
+      const scanId = cta.dataset.nbaScan;
+      const assetId = cta.dataset.nbaAsset;
+      if (scanId) {
+        state.selectedScanId = Number(scanId);
+        await loadScanDetail(Number(scanId));
+      }
+      if (assetId) {
+        state.selectedAssetId = Number(assetId);
+        syncSelectedAssetControls();
+        renderAssets();
+        await loadAssetDetail(Number(assetId));
+        syncModeSelect();
+        updateScannerNote();
+      }
+      if (cta.dataset.nbaSection) navigateTo(cta.dataset.nbaSection);
+    });
+  }
+}
+
+function computeNextBestAction() {
+  const failedScans = state.scans.filter((s) => s.status === "failed");
+  if (failedScans.length > 0) {
+    const s = failedScans[0];
+    return {
+      label: failedScans.length === 1
+        ? `A scan failed on "${s.asset_name}" and needs attention`
+        : `${failedScans.length} scans failed and need attention`,
+      cta: "Review failed scan →",
+      section: "section-detail",
+      scanId: s.id,
+    };
+  }
+  if (state.assets.length === 0) {
+    return { label: "Start by registering your first asset to unlock scanning",
+             cta: "Register an asset →", section: "section-register" };
+  }
+  const unverified = state.assets.filter((a) => a.verification_status !== "verified");
+  if (unverified.length > 0) {
+    const name = unverified[0].name;
+    return {
+      label: unverified.length === 1
+        ? `Verify "${name}" to unlock full and quick scans`
+        : `${unverified.length} assets need verification to unlock deeper scans`,
+      cta: "Verify now →",
+      section: "section-assets",
+      assetId: unverified[0].id,
+    };
+  }
+  if (state.scans.length === 0) {
+    const verified = state.assets.find((a) => a.verification_status === "verified");
+    return {
+      label: verified ? `Run your first scan on "${verified.name}"`
+                      : "Queue a passive scan on a registered asset to begin assessment",
+      cta: "Queue a scan →",
+      section: "section-register",
+    };
+  }
+  const unreviewed = state.scans
+    .filter((s) => s.status === "completed" && s.finding_count > 0)
+    .sort((a, b) => new Date(b.requested_at) - new Date(a.requested_at));
+  if (unreviewed.length > 0) {
+    const s = unreviewed[0];
+    return {
+      label: `Review ${s.finding_count} finding${s.finding_count !== 1 ? "s" : ""} from the latest scan on "${s.asset_name}"`,
+      cta: "Open report →",
+      section: "section-detail",
+      scanId: s.id,
+    };
+  }
+  return null;
 }
 
 function renderSystemStatus() {
@@ -1086,6 +1174,15 @@ function renderAttentionPanel() {
 function renderNextBestAction() {
   const el = document.getElementById("next-action-panel");
   if (!el) return;
+
+  // If the security verdict card is already showing an action button,
+  // suppress this panel to avoid two CTAs competing for attention.
+  const verdictEl = document.getElementById("security-summary-statement");
+  if (verdictEl && verdictEl.dataset.hasAction === "1") {
+    el.style.display = "none";
+    el.innerHTML = "";
+    return;
+  }
 
   let action = null;
 
@@ -3909,9 +4006,16 @@ function renderAssetDetail() {
       <p><strong>Status:</strong> ${escapeHtml(verification.status_label)}</p>
       <p><strong>Last checked:</strong> ${formatDate(verification.checked_at)}</p>
       <p><strong>Method:</strong> ${escapeHtml(verification.method || "Not verified yet")}</p>
-      ${verification.error ? `<p><strong>Last error:</strong> ${escapeHtml(verification.error)}</p>` : ""}
+      ${verification.error && verification.status !== "verified" ? `
+        <div class="verify-help">
+          <p><strong>We couldn't confirm ownership yet.</strong> Add the verification record shown below to your DNS provider (GoDaddy, Cloudflare, Namecheap, Route 53, etc.), then wait <strong>1–5 minutes</strong> for the change to propagate before clicking <em>Check Again</em>. If you used the file or meta-tag method, make sure the page is reachable without a login.</p>
+          <details class="verify-tech">
+            <summary>Show technical details</summary>
+            <p class="muted" style="margin-top:6px"><code>${escapeHtml(verification.error)}</code></p>
+          </details>
+        </div>` : ""}
       <div class="button-row">
-        <button type="button" data-verify-asset="${asset.id}" data-method="auto">Check All Methods</button>
+        <button type="button" data-verify-asset="${asset.id}" data-method="auto">${verification.error && verification.status !== "verified" ? "Check Again" : "Check All Methods"}</button>
         <button type="button" class="secondary" data-verify-asset="${asset.id}" data-method="dns_txt">Check DNS TXT</button>
         <button type="button" class="secondary" data-verify-asset="${asset.id}" data-method="file">Check File</button>
         <button type="button" class="secondary" data-verify-asset="${asset.id}" data-method="meta_tag">Check Meta Tag</button>

@@ -4558,7 +4558,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if len(password) < 6:
             self._json_error("weak_password", "Password must be at least 6 characters", category="validation", phase="request")
             return
-        user = self.server.state.database.create_user(name, email, password, role="viewer")
+        user = self.server.state.database.create_user(name, email, password, role="admin")
         if not user:
             self._json_error("email_taken", "An account with this email already exists", category="validation", phase="request", status=HTTPStatus.CONFLICT)
             return

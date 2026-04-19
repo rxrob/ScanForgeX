@@ -7695,3 +7695,38 @@ body:not(.is-admin) #section-jobs { display: none !important; }
 #trust-share-modal input[type="text"], #trust-share-modal input[type="number"] {
   width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px;
 }
+
+/* Friendly domain verification failure UX */
+.verify-help {
+  margin: 10px 0 12px;
+  padding: 12px 14px;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  border-left: 4px solid #d97706;
+  border-radius: 8px;
+  color: #78350f;
+}
+.verify-help p { margin: 0; line-height: 1.5; }
+.verify-tech { margin-top: 10px; }
+.verify-tech summary { cursor: pointer; font-size: 12px; color: #92400e; user-select: none; }
+.verify-tech code { background: rgba(0,0,0,0.06); padding: 2px 6px; border-radius: 4px; font-size: 12px; word-break: break-word; }
+
+/* Verdict card with embedded action button (Step 10 fix) */
+.security-summary-stmt .sss-body {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex: 1; flex-wrap: wrap;
+}
+.security-summary-stmt .sss-cta {
+  background: rgba(255,255,255,0.85);
+  border: 1px solid rgba(0,0,0,0.12);
+  color: inherit; font-weight: 600;
+  padding: 8px 14px; border-radius: 8px;
+  cursor: pointer; white-space: nowrap; font-size: 14px;
+  transition: background 0.15s ease, transform 0.05s ease;
+}
+.security-summary-stmt .sss-cta:hover { background: #fff; }
+.security-summary-stmt .sss-cta:active { transform: translateY(1px); }
+@media (max-width: 600px) {
+  .security-summary-stmt .sss-body { flex-direction: column; align-items: flex-start; }
+  .security-summary-stmt .sss-cta { width: 100%; text-align: center; }
+}

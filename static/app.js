@@ -4710,7 +4710,13 @@ async function loadNextSteps(assetId) {
     const cur = document.getElementById("threat-next-steps");
     if (!cur || String(cur.dataset.assetId) !== String(assetId)) return;
     const steps = (fp.fix_plan_steps || []).slice(0, 3);
-    if (!steps.length) { cur.hidden = true; return; }
+    if (!steps.length) {
+      cur.hidden = true;
+      // Still surface remediation progress (e.g. all clear / completed counts)
+      // even when no open recommendations exist for this asset.
+      _renderRemediationProgress(assetId, fp, []);
+      return;
+    }
     cur.querySelector('[data-role="list"]').innerHTML = steps.map((s, i) => `
       <li>
         <span class="threat-next-steps__num">${i + 1}</span>
@@ -4772,9 +4778,18 @@ const _REM_DONE_SET = new Set(["fixed", "verified"]);
 const _REM_REVIEWED_SET = new Set(["false_positive", "accepted_risk"]);
 
 function _findingsForAsset(assetId) {
-  const all = (window.state && Array.isArray(state.findings)) ? state.findings : [];
+  const all = (typeof state !== "undefined" && Array.isArray(state.findings))
+    ? state.findings : [];
   const aid = Number(assetId);
   return all.filter((f) => Number(f.asset_id) === aid);
+}
+
+function _findingTs(f) {
+  const raw = f && (f.last_seen || f.updated_at || f.fixed_at || f.verified_at || f.first_seen);
+  if (!raw) return 0;
+  if (typeof raw === "number") return raw < 1e12 ? raw * 1000 : raw;
+  const parsed = Date.parse(String(raw));
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function _remediationBuckets(findings) {
@@ -4832,7 +4847,7 @@ function _renderRemediationProgress(assetId, fp, topSteps) {
 
   const recent = buckets.completed
     .slice()
-    .sort((a, b) => Number(b.last_seen || b.updated_at || 0) - Number(a.last_seen || a.updated_at || 0))
+    .sort((a, b) => _findingTs(b) - _findingTs(a))
     .slice(0, 3);
   const recentList = recent.length
     ? recent.map((f) => `<li>${escapeHtml(f.title || f.rule_id || "Resolved finding")}</li>`).join("")

@@ -1128,6 +1128,41 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                  status=HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
+        # Tier 3 — Fix prioritization & decision engine. Synthesis lives in
+        # ``sitewatch.fix_plan`` and reads only from existing repositories
+        # (findings, attack surface, asset, attack chains). Same auth tier
+        # and IDOR guard as /api/attack-chains.
+        if parsed_url.path == "/api/fix-plan":
+            if not self._require_permission("report.view"):
+                return
+            from sitewatch import fix_plan as _fp
+            params = parse_qs(parsed_url.query)
+            asset_id = None
+            if params.get("asset_id"):
+                try:
+                    asset_id = int(params["asset_id"][0])
+                except (ValueError, TypeError):
+                    self._json_error("invalid_asset_id", "Invalid asset id",
+                                     category="validation", phase="request")
+                    return
+            db = self.server.state.database
+            if asset_id is not None and not db.get_asset(asset_id):
+                self._json_error("not_found", "Asset not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+                return
+            try:
+                self._json_response(_fp.build_fix_plan(db, asset_id))
+            except Exception as exc:
+                self.server.state.logger.error(
+                    "[FIX_PLAN] %s failed: %s", parsed_url.path, exc, exc_info=True,
+                )
+                self._json_error("fix_plan_failed",
+                                 "Failed to build fix plan",
+                                 category="internal", phase="request",
+                                 status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
         if parsed_url.path == "/api/remediation/tasks":
             # Step 8 — global Tasks view. Treats every open / in_progress /
             # regressed finding as a task and joins the asset name for display.

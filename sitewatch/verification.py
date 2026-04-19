@@ -198,14 +198,17 @@ class AssetVerificationService:
         }
 
     def _default_fetch_text(self, url: str) -> str:
+        from sitewatch.assets import UnsafeTargetError, safe_urlopen
         request = Request(url, headers={"User-Agent": self.config.scan.user_agent})
         try:
-            with urlopen(request, timeout=self.config.scan.timeout_seconds) as response:
+            with safe_urlopen(request, timeout=self.config.scan.timeout_seconds) as response:
                 return response.read(32_768).decode("utf-8", errors="replace")
         except HTTPError as exc:
             raise RuntimeError(f"HTTP {exc.code}") from exc
         except URLError as exc:
             raise RuntimeError(str(exc.reason)) from exc
+        except UnsafeTargetError as exc:
+            raise RuntimeError(f"Refusing to fetch verification target: {exc}") from exc
 
     @staticmethod
     def _default_resolve_txt(record_name: str) -> list[str]:

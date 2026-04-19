@@ -14,6 +14,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urldefrag, urljoin, urlparse, urlunparse
 from urllib.request import Request, urlopen
 
+from sitewatch.assets import (
+    UnsafeTargetError,
+    assert_url_safe,
+    safe_create_connection,
+    safe_urlopen,
+)
 from sitewatch.config import AppConfig
 from sitewatch.scanners.base import Scanner
 from sitewatch.scanners import js_renderer
@@ -563,7 +569,7 @@ class PassiveScanner(Scanner):
                 http_url,
                 headers={"User-Agent": self.config.scan.user_agent},
             )
-            with urlopen(req, timeout=6, context=None) as resp:  # type: ignore[arg-type]
+            with safe_urlopen(req, timeout=6) as resp:
                 final_url = resp.geturl()
                 redirected_to_https = final_url.startswith("https://")
                 elapsed = int((time.monotonic() - t0) * 1000)
@@ -640,7 +646,7 @@ class PassiveScanner(Scanner):
         t0 = time.monotonic()
         try:
             ctx = ssl.create_default_context()
-            with socket.create_connection((hostname, 443), timeout=6) as sock:
+            with safe_create_connection((hostname, 443), timeout=6) as sock:
                 with ctx.wrap_socket(sock, server_hostname=hostname) as ssock:
                     cert = ssock.getpeercert()
             elapsed = int((time.monotonic() - t0) * 1000)
@@ -1657,7 +1663,7 @@ class PassiveScanner(Scanner):
     def _fetch(self, url: str) -> dict[str, Any]:
         request = Request(url, headers={"User-Agent": self.config.scan.user_agent})
         try:
-            with urlopen(
+            with safe_urlopen(
                 request,
                 timeout=self.config.scan.timeout_seconds,
                 context=self.ssl_context,
@@ -1707,6 +1713,8 @@ class PassiveScanner(Scanner):
             }
         except URLError as exc:
             raise RuntimeError(f"Unable to fetch {url}: {exc.reason}") from exc
+        except UnsafeTargetError as exc:
+            raise RuntimeError(f"Refusing to fetch {url}: {exc}") from exc
 
     # ── Utilities ─────────────────────────────────────────────────────────
 

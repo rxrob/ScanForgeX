@@ -374,3 +374,10 @@ No changes to the share link system — `#report:scanId` still works unchanged.
 - **Payload**: `scanners[]` (availability, installed_path, missing_dependencies, last_success, last_failure, last_run_at, avg_duration_ms, run counts) + `job_queue` (queued/running/failed/completed/cancelled, by_status, recent_failures[5], oldest_queued_at) + `binary_dependencies` (hexdump/openssl/dig/nslookup via shutil.which) + `nuclei_templates` (template count + last bootstrap).
 - **DB helpers**: `db.get_job_queue_health()` aggregates jobs by status with recent failure list. `db.get_scanner_runtime_stats()` extended with `last_success`.
 - **UI**: Renamed legacy "Scanner diagnostics" to "System health"; queue + dependency summary cards render above per-scanner cards; both feed from the same endpoint to eliminate the previous schema mismatch. Architect PASS.
+
+## Hardening: scan-time DNS revalidation + redirect/Playwright SSRF guards
+
+- `sitewatch/assets.py` exposes `UnsafeTargetError`, `assert_url_safe()`, `safe_urlopen()` (with `_SafeRedirectHandler` re-validating every 30x hop), and `safe_create_connection()`. `safe_urlopen` now wires its `context=` SSL kwarg through `HTTPSHandler(context=...)` (urllib's `opener.open` ignores `context`).
+- Wired into `sitewatch/scanners/passive.py` (`_fetch`, http→https redirect probe, cert-probe socket dial), `sitewatch/verification.py::_default_fetch_text`, and `sitewatch/scanners/js_renderer.py` (Playwright `page.goto` is now host-gated — no headless-browser SSRF bypass).
+- `notifier.py` and admin-controlled outbound calls in `sitewatch/server.py` (GitHub/Jira/Linear) intentionally left as-is — admin-supplied URLs, different threat model.
+- Regression tests: `tests/test_security_regression.py` — stdlib-only; runnable via `TARGET_URL=https://... python3 tests/test_security_regression.py`. Four classes (IDOR scoped reads, SSRF target blocks, rate-limit thresholds, share-token edge cases). Exits non-zero on any regression. 47/47 local + 47/47 production at scanforgex.com.

@@ -131,7 +131,90 @@ def render_pages(
             context = browser.new_context(
                 user_agent=user_agent or None,
                 ignore_https_errors=False,
+                service_workers="block",
             )
+
+            # Install the SSRF guard at the BROWSING-CONTEXT scope so it
+            # covers every request from every page in this context — including
+            # popup first-navigations and any other origin a page-scoped route
+            # would miss. Per-page guards still get installed below as a
+            # defense-in-depth fallback.
+            from sitewatch.assets import UnsafeTargetError, assert_url_safe
+
+            def _ctx_route_guard(route: Any, request: Any) -> None:
+                try:
+                    assert_url_safe(request.url)
+                except UnsafeTargetError:
+                    try:
+                        route.abort("blockedbyclient")
+                    except Exception:
+                        pass
+                    return
+                except Exception:
+                    try:
+                        route.abort("failed")
+                    except Exception:
+                        pass
+                    return
+                try:
+                    route.continue_()
+                except Exception:
+                    pass
+
+            try:
+                context.route("**/*", _ctx_route_guard)
+            except Exception as exc:
+                logger.warning("Failed to install context-level SSRF guard: %s", exc)
+                # Fail closed — refuse to render anything if we can't gate
+                # outbound requests. Wrap the close calls so a teardown
+                # error can't mask the precise fail-closed signal.
+                result.error = f"unsafe-target: context guard install failed: {exc}"
+                result.browser_available = True
+                try:
+                    context.close()
+                except Exception:
+                    pass
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+                return result
+
+            # Best-effort WebSocket guard. Playwright's `route_web_socket`
+            # API only exists on newer versions; on older builds we silently
+            # skip (HTTP/HTTPS subrequests are still gated by the route guard
+            # above, and outbound TCP from the headless browser is the
+            # primary concern). When available, this blocks `ws://`/`wss://`
+            # egress to private/metadata addresses just like HTTP requests.
+            ws_route_fn = getattr(context, "route_web_socket", None)
+            if callable(ws_route_fn):
+                def _ws_guard(ws_route: Any) -> None:
+                    try:
+                        target_url = getattr(ws_route, "url", "") or ""
+                        try:
+                            assert_url_safe(target_url)
+                        except UnsafeTargetError:
+                            try:
+                                ws_route.close()
+                            except Exception:
+                                pass
+                            return
+                        except Exception:
+                            try:
+                                ws_route.close()
+                            except Exception:
+                                pass
+                            return
+                        try:
+                            ws_route.connect_to_server()
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+                try:
+                    ws_route_fn("**/*", _ws_guard)
+                except Exception as exc:
+                    logger.debug("WebSocket guard install skipped: %s", exc)
 
             for url in urls:
                 page_result = _render_single_page(
@@ -252,6 +335,64 @@ def _render_single_page(
 
     rendered_page = JSRenderedPage(url=url, final_url=url, title="", status_code=None, content_type="")
 
+    # Validate the target host before letting Playwright dial it, AND install
+    # a request router so every subsequent navigation, redirect hop, and
+    # JS-driven fetch is re-validated. Without the router, a public URL
+    # that 30x-redirects to 169.254.169.254 (cloud metadata) or an RFC1918
+    # address would still be dialed by the headless browser, bypassing the
+    # urllib fetch-time guard.
+    from sitewatch.assets import UnsafeTargetError, assert_url_safe
+    try:
+        assert_url_safe(url)
+    except UnsafeTargetError as exc:
+        rendered_page.status_code = -1
+        rendered_page.error = f"unsafe-target: {exc}"
+        try:
+            page.close()
+        except Exception:
+            pass
+        return rendered_page
+
+    blocked_targets: list[str] = []
+
+    def _route_guard(route: Any, request: Any) -> None:
+        try:
+            assert_url_safe(request.url)
+        except UnsafeTargetError as exc:
+            if len(blocked_targets) < 10:
+                blocked_targets.append(f"{request.url} ({exc})")
+            try:
+                route.abort("blockedbyclient")
+            except Exception:
+                pass
+            return
+        except Exception:
+            # Validation should never crash the scan; fall through to the
+            # request being aborted defensively if anything is malformed.
+            try:
+                route.abort("failed")
+            except Exception:
+                pass
+            return
+        try:
+            route.continue_()
+        except Exception:
+            pass
+
+    try:
+        page.route("**/*", _route_guard)
+    except Exception:
+        # If routing can't be installed for any reason, fail closed: the
+        # initial preflight already passed but we lose redirect/in-page
+        # protection, so refuse the render rather than dial blind.
+        rendered_page.status_code = -1
+        rendered_page.error = "unsafe-target: could not install request guard"
+        try:
+            page.close()
+        except Exception:
+            pass
+        return rendered_page
+
     try:
         response = page.goto(url, wait_until=wait_until, timeout=timeout_ms)
         if response:
@@ -288,7 +429,10 @@ def _render_single_page(
     rendered_page.api_calls = api_log
     rendered_page.duration_ms = int((time.monotonic() - t0) * 1000)
 
-    page.close()
+    try:
+        page.close()
+    except Exception:
+        pass
     return rendered_page
 
 

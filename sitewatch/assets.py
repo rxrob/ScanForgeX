@@ -4,7 +4,14 @@ import ipaddress
 import re
 import secrets
 import socket
+from typing import Any
 from urllib.parse import urlparse
+from urllib.request import (
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    Request,
+    build_opener,
+)
 
 
 HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -116,6 +123,91 @@ def is_dangerous_target(hostname: str | None) -> tuple[bool, str]:
         if bad:
             return True, f"{raw} resolves to {addr} ({reason.split('(')[0].strip()})"
     return False, ""
+
+
+class UnsafeTargetError(Exception):
+    """Raised when a URL resolves to a forbidden target at fetch time.
+
+    Distinct from network errors so callers (scanners) can attribute the
+    refusal to a security policy rather than a transport failure.
+    """
+
+
+class _SafeRedirectHandler(HTTPRedirectHandler):
+    """Re-validate every redirect hop against ``is_dangerous_target``.
+
+    Defends against a public hostname returning a 30x with ``Location:
+    http://169.254.169.254/`` or similar internal target. Without this
+    handler, ``urllib`` would happily follow the redirect and leak
+    metadata.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        assert_url_safe(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def safe_urlopen(url_or_request: Any, *, timeout: float | None = None, context: Any = None):
+    """Drop-in safer replacement for ``urllib.request.urlopen``.
+
+    1. Validates the initial URL with :func:`assert_url_safe`.
+    2. Installs a redirect handler that re-validates every hop, so a
+       30x to an internal address is refused with :class:`UnsafeTargetError`.
+
+    Pass either a URL string or a ``Request`` object.
+    """
+    if isinstance(url_or_request, Request):
+        url = url_or_request.full_url
+        req = url_or_request
+    else:
+        url = str(url_or_request)
+        req = Request(url)
+    assert_url_safe(url)
+    handlers: list[Any] = [_SafeRedirectHandler()]
+    if context is not None:
+        # ``opener.open`` itself does not accept a context kwarg — the SSL
+        # context must be wired into the opener via HTTPSHandler.
+        handlers.append(HTTPSHandler(context=context))
+    opener = build_opener(*handlers)
+    if timeout is not None:
+        return opener.open(req, timeout=timeout)
+    return opener.open(req)
+
+
+def safe_create_connection(address: tuple[str, int], timeout: float | None = None) -> socket.socket:
+    """Wrapper around ``socket.create_connection`` that validates the host first.
+
+    Used by TLS probes that bypass HTTP and dial sockets directly. Without
+    this guard, an attacker can register an asset whose hostname points at
+    an internal TLS port and use the scanner as a port-discovery oracle.
+    """
+    host = address[0] if isinstance(address, tuple) else str(address)
+    bad, reason = is_dangerous_target(host)
+    if bad:
+        raise UnsafeTargetError(reason or f"{host} is not a permitted target")
+    if timeout is None:
+        return socket.create_connection(address)
+    return socket.create_connection(address, timeout=timeout)
+
+
+def assert_url_safe(url: str | None) -> None:
+    """Re-validate a URL's host immediately before opening a connection.
+
+    Catches DNS rebinding: a hostname that resolved to a public IP at
+    asset-registration time can later flip its A record to point at
+    169.254.169.254 or 127.0.0.1. Calling this just before each
+    ``urlopen`` shrinks the rebind window to sub-millisecond. Raises
+    :class:`UnsafeTargetError` when the host should not be dialled.
+    """
+    if not url:
+        raise UnsafeTargetError("empty url")
+    try:
+        host = urlparse(url).hostname
+    except Exception as exc:  # pragma: no cover - defensive
+        raise UnsafeTargetError(f"unparseable url: {exc}") from exc
+    bad, reason = is_dangerous_target(host)
+    if bad:
+        raise UnsafeTargetError(reason or f"{host} is not a permitted target")
 
 
 def _classify_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, label: str) -> tuple[bool, str]:

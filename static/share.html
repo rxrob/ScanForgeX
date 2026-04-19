@@ -4,63 +4,129 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="robots" content="noindex, nofollow" />
-<title>Security Assessment Report</title>
+<title>Authorized Security Assessment</title>
 <link rel="stylesheet" href="/styles.css" />
 <style>
-  body { padding: 2rem 1rem 4rem; }
-  .share-shell { max-width: 960px; margin: 0 auto; }
-  .share-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1.4rem 1.6rem; background: var(--surface-strong); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
-  .share-header h1 { margin: 0 0 0.3rem; font-family: var(--font-display); font-size: 1.6rem; }
-  .share-header .meta-line { color: var(--muted); font-size: 0.92rem; }
-  .share-header .download { white-space: nowrap; }
-  .risk-card { margin-top: 1.2rem; padding: 1.4rem 1.6rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); display: grid; grid-template-columns: auto 1fr; gap: 1.2rem; align-items: center; }
+  /* ────────────────────────────────────────────────────────────────────
+     Client Share Mode — clean, paper-style, client-safe presentation.
+     Operator nav, scan controls, verification controls, auth profile,
+     and raw workflow clutter are deliberately not in this document.
+     ──────────────────────────────────────────────────────────────────── */
+  body { background: #f5f5f4; color: #111827; padding: 28px 16px 56px; }
+  .share-shell { max-width: 980px; margin: 0 auto; }
+  .panel,
+  .cover,
+  .risk-card { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 14px; box-shadow: 0 1px 2px rgba(15,23,42,0.04); }
+  .cover { padding: 28px 32px; margin-bottom: 18px; }
+  .cover .eyebrow { text-transform: uppercase; letter-spacing: 0.12em; font-size: 11px; font-weight: 700; color: #6b7280; }
+  .cover h1 { margin: 6px 0 12px; font-family: var(--font-display); font-size: 1.7rem; color: #111827; }
+  .cover .meta-row { display: grid; gap: 6px 24px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top: 14px; }
+  .cover .meta-row dt { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #6b7280; font-weight: 600; }
+  .cover .meta-row dd { margin: 0 0 8px; font-size: 14px; color: #111827; font-weight: 600; }
+  .cover .actions { margin-top: 16px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .cover .actions a { padding: 8px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; text-decoration: none; border: 1px solid #d1d5db; color: #111827; background: #f9fafb; }
+  .cover .actions a:hover { background: #f3f4f6; }
+
+  .risk-card { margin-top: 18px; padding: 22px 26px; display: grid; grid-template-columns: auto 1fr; gap: 22px; align-items: center; }
   .risk-badge { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; width: 130px; height: 130px; border-radius: 50%; color: #fff; font-family: var(--font-display); }
   .risk-badge .label { font-size: 0.78rem; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.85; }
   .risk-badge .value { font-size: 2.1rem; font-weight: 600; line-height: 1; }
   .risk-HIGH { background: var(--high); }
   .risk-MEDIUM { background: var(--medium); }
   .risk-LOW { background: var(--low); }
-  .risk-text h2 { margin: 0 0 0.3rem; font-family: var(--font-display); }
-  .risk-text p { margin: 0; color: var(--text); line-height: 1.5; }
-  .severity-row { margin-top: 1rem; display: flex; flex-wrap: wrap; gap: 0.5rem; }
-  .sev-pill { padding: 0.35rem 0.8rem; border-radius: 999px; font-size: 0.85rem; color: #fff; }
+  .risk-INFO { background: #6b7280; }
+  .risk-text h2 { margin: 0 0 6px; font-family: var(--font-display); color: #111827; }
+  .risk-text p { margin: 0; line-height: 1.55; color: #1f2937; }
+  .severity-row { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .sev-pill { padding: 0.3rem 0.7rem; border-radius: 999px; font-size: 0.82rem; color: #fff; }
   .sev-pill.critical { background: var(--critical); }
   .sev-pill.high { background: var(--high); }
   .sev-pill.medium { background: var(--medium); }
   .sev-pill.low { background: var(--low); }
   .sev-pill.info { background: var(--info); }
-  .panel { margin-top: 1.2rem; padding: 1.4rem 1.6rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
-  .panel h2 { margin: 0 0 0.7rem; font-family: var(--font-display); font-size: 1.25rem; }
+
+  .panel { margin-top: 18px; padding: 22px 26px; }
+  .panel h2 { margin: 0 0 10px; font-family: var(--font-display); font-size: 1.2rem; color: #111827; }
+  .panel .eyebrow { display: block; text-transform: uppercase; letter-spacing: 0.1em; font-size: 11px; font-weight: 700; color: #6b7280; margin-bottom: 4px; }
+  .panel p { line-height: 1.55; color: #1f2937; margin: 0 0 8px; }
+
   .next-steps { margin: 0; padding-left: 1.2rem; }
-  .next-steps li { margin: 0.3rem 0; line-height: 1.5; }
-  .change-bullets { margin: 0.5rem 0 0; padding-left: 1.2rem; color: var(--muted); }
+  .next-steps li { margin: 0.35rem 0; line-height: 1.55; color: #1f2937; }
+
+  /* Business Impact list */
+  .impact-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  .impact-list li { padding: 12px 14px; border-left: 3px solid #d1d5db; background: #f9fafb; border-radius: 8px; }
+  .impact-list .impact-title { font-weight: 600; color: #111827; }
+  .impact-list .impact-line { margin-top: 4px; font-size: 0.95rem; color: #374151; line-height: 1.5; }
+
+  /* Remediation Progress */
+  .rem-progress__head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .rem-progress__headline { font-size: 14px; font-weight: 600; color: #111827; }
+  .rem-progress__bar { margin: 12px 0; height: 8px; background: #e5e7eb; border-radius: 999px; overflow: hidden; }
+  .rem-progress__bar-fill { display: block; height: 100%; background: #15803d; border-radius: 999px; }
+  .rem-progress__stats { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin: 0; }
+  .rem-progress__stats div { margin: 0; padding: 10px 12px; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px; }
+  .rem-progress__stats dt { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #6b7280; font-weight: 600; margin-bottom: 4px; }
+  .rem-progress__stats dd { margin: 0; font-size: 16px; font-weight: 700; color: #111827; }
+
+  /* Progress Over Time */
+  .trend__head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .trend__verdict { font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.06em; background: #e5e7eb; color: #374151; }
+  .trend__verdict--good { background: #dcfce7; color: #15803d; }
+  .trend__verdict--warn { background: #fef3c7; color: #b45309; }
+  .trend__verdict--neutral { background: #e5e7eb; color: #374151; }
+  .trend__metrics { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin: 12px 0 0; }
+  .trend__metric { margin: 0; padding: 10px 12px; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px; }
+  .trend__metric dt { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #6b7280; font-weight: 600; margin-bottom: 4px; }
+  .trend__metric dd { margin: 0; font-size: 16px; font-weight: 700; color: #111827; }
+  .trend__metric--good dd { color: #15803d; }
+  .trend__metric--warn dd { color: #b45309; }
+  .trend__bullets { margin: 12px 0 0; padding-left: 1.2rem; color: #4b5563; }
+
+  /* Findings (Supporting Evidence) */
   .findings-list { display: flex; flex-direction: column; gap: 0.9rem; margin-top: 0.6rem; }
-  .finding { padding: 1rem 1.2rem; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-strong); }
+  .finding { padding: 14px 16px; border: 1px solid #e5e7eb; border-radius: 12px; background: #ffffff; }
   .finding-head { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
-  .finding-head h3 { margin: 0; font-size: 1.05rem; font-family: var(--font-display); }
-  .finding-url { color: var(--muted); font-size: 0.85rem; margin-top: 0.2rem; word-break: break-all; }
-  .finding-summary { margin-top: 0.5rem; line-height: 1.5; }
-  .finding-impact { margin-top: 0.5rem; font-size: 0.92rem; color: var(--muted); }
-  .ai-block { margin-top: 0.7rem; padding: 0.7rem 0.9rem; background: rgba(157, 77, 36, 0.08); border-left: 3px solid var(--brand); border-radius: 8px; }
+  .finding-head h3 { margin: 0; font-size: 1.02rem; font-family: var(--font-display); color: #111827; }
+  .finding-url { color: #6b7280; font-size: 0.85rem; margin-top: 0.2rem; word-break: break-all; }
+  .finding-summary { margin-top: 0.5rem; line-height: 1.5; color: #1f2937; }
+  .finding-impact { margin-top: 0.5rem; font-size: 0.92rem; color: #4b5563; }
+  .ai-block { margin-top: 0.7rem; padding: 0.7rem 0.9rem; background: #f3f4f6; border-left: 3px solid var(--brand); border-radius: 8px; }
   .ai-block h4 { margin: 0 0 0.3rem; font-size: 0.92rem; color: var(--brand-deep); }
   .ai-block p { margin: 0.2rem 0; line-height: 1.45; font-size: 0.92rem; }
-  .ai-block code { background: rgba(0,0,0,0.05); padding: 0.05rem 0.3rem; border-radius: 4px; }
   .ai-edited-tag { font-size: 0.72rem; padding: 0.1rem 0.45rem; background: var(--success); color: #fff; border-radius: 999px; margin-left: 0.4rem; }
-  .footer-note { margin-top: 1.6rem; text-align: center; color: var(--muted); font-size: 0.82rem; }
-  .center-card { max-width: 420px; margin: 6rem auto; padding: 2rem; background: var(--surface-strong); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); text-align: center; }
-  .center-card h1 { font-family: var(--font-display); margin-top: 0; }
-  .center-card input { width: 100%; padding: 0.7rem 0.9rem; border: 1px solid var(--border); border-radius: 12px; margin: 0.5rem 0; background: #fff; }
-  .center-card .err { color: var(--high); min-height: 1.2em; font-size: 0.9rem; }
-  .pill-status { padding: 0.2rem 0.7rem; border-radius: 999px; font-size: 0.78rem; color: #fff; text-transform: uppercase; letter-spacing: 0.06em; }
-  .pill-status.open { background: var(--high); }
+  .pill-status { padding: 0.18rem 0.6rem; border-radius: 999px; font-size: 0.74rem; color: #fff; text-transform: uppercase; letter-spacing: 0.06em; }
+  .pill-status.open, .pill-status.regressed { background: var(--high); }
   .pill-status.in_progress { background: var(--medium); }
-  .pill-status.fixed, .pill-status.resolved { background: var(--success); }
+  .pill-status.fixed, .pill-status.verified, .pill-status.resolved { background: var(--success); }
+  .pill-status.false_positive, .pill-status.accepted_risk { background: #6b7280; }
+
+  /* Technical Appendix */
+  .appendix-grid { display: grid; gap: 8px 24px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin: 0; }
+  .appendix-grid dt { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #6b7280; font-weight: 600; }
+  .appendix-grid dd { margin: 0 0 8px; font-size: 13px; color: #111827; word-break: break-word; }
+
+  .footer-note { margin-top: 22px; text-align: center; color: #6b7280; font-size: 0.82rem; }
+  .center-card { max-width: 420px; margin: 6rem auto; padding: 2rem; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 14px; text-align: center; }
+  .center-card h1 { font-family: var(--font-display); margin-top: 0; color: #111827; }
+  .center-card input { width: 100%; padding: 0.7rem 0.9rem; border: 1px solid #d1d5db; border-radius: 12px; margin: 0.5rem 0; background: #fff; }
+  .center-card .err { color: var(--high); min-height: 1.2em; font-size: 0.9rem; }
   .hidden { display: none !important; }
+
+  /* Print rules — File → Print or Save as PDF stays section-clean. */
+  @media print {
+    body { background: #ffffff; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .share-shell { max-width: none; }
+    .cover { page-break-after: always; border: none; box-shadow: none; padding: 0 0 16px; }
+    .cover .actions, .no-print { display: none !important; }
+    .panel, .risk-card { page-break-inside: avoid; break-inside: avoid; box-shadow: none; }
+    .finding { page-break-inside: avoid; break-inside: avoid; }
+  }
 </style>
 </head>
 <body>
   <div id="loading" class="center-card">
-    <h1>Loading report…</h1>
+    <h1>Loading report&hellip;</h1>
     <p class="muted">Verifying access.</p>
   </div>
 
@@ -80,47 +146,90 @@
   </div>
 
   <div id="report" class="share-shell hidden">
-    <header class="share-header">
-      <div>
-        <h1 id="report-title">Security Assessment Report</h1>
-        <div class="meta-line"><span id="company-name"></span> · for <span id="client-name">your team</span></div>
-        <div class="meta-line">Target: <strong id="target-url"></strong></div>
-        <div class="meta-line">Completed: <span id="completed-at"></span></div>
+    <!-- 1. Cover / Authorized Security Assessment -->
+    <section class="cover" id="cover">
+      <span class="eyebrow">Authorized Security Assessment</span>
+      <h1 id="report-title">Security Assessment Report</h1>
+      <dl class="meta-row">
+        <div><dt>Prepared for</dt><dd id="client-name">your team</dd></div>
+        <div><dt>Asset</dt><dd id="target-url">&mdash;</dd></div>
+        <div><dt>Generated</dt><dd id="completed-at">&mdash;</dd></div>
+        <div><dt>Prepared by</dt><dd id="prepared-by">SiteWatch</dd></div>
+      </dl>
+      <div class="actions no-print">
+        <a href="#" id="print-link" onclick="window.print();return false;">Print / Save PDF</a>
+        <a id="pdf-link" href="#" target="_blank" rel="noopener">Download PDF</a>
       </div>
-      <div>
-        <a id="pdf-link" class="button-link download" href="#" target="_blank" rel="noopener">Download PDF</a>
-      </div>
-    </header>
+    </section>
 
-    <section class="risk-card">
+    <!-- 2. Executive Summary (verdict + primary metric) -->
+    <section class="risk-card" id="exec-summary" aria-label="Executive Summary">
       <div id="risk-badge" class="risk-badge risk-LOW">
         <span class="label">Overall Risk</span>
         <span class="value" id="risk-value">LOW</span>
       </div>
       <div class="risk-text">
+        <span class="eyebrow" style="text-transform:uppercase;letter-spacing:.1em;font-size:11px;font-weight:700;color:#6b7280;">Executive Summary</span>
         <h2>What this means for your business</h2>
         <p id="what-this-means"></p>
         <div class="severity-row" id="severity-row"></div>
       </div>
     </section>
 
-    <section class="panel">
-      <h2>Recommended next steps</h2>
+    <!-- 3. Business Impact -->
+    <section class="panel" id="impact-panel">
+      <span class="eyebrow">Business Impact</span>
+      <h2>Where the risk lands</h2>
+      <p id="impact-lead"></p>
+      <ul class="impact-list" id="impact-list"></ul>
+    </section>
+
+    <!-- 4. Recommended Next Steps -->
+    <section class="panel" id="next-steps-panel">
+      <span class="eyebrow">Recommended Next Steps</span>
+      <h2>What to do next</h2>
       <ol class="next-steps" id="next-steps"></ol>
     </section>
 
-    <section class="panel" id="change-panel">
-      <h2>What changed since last scan</h2>
-      <p id="change-text"></p>
-      <ul class="change-bullets" id="change-bullets"></ul>
+    <!-- 5. Remediation Progress -->
+    <section class="panel" id="rem-panel" hidden>
+      <span class="eyebrow">Remediation Progress</span>
+      <h2 id="rem-headline" class="rem-progress__headline">Remediation status</h2>
+      <div class="rem-progress__bar" role="img" aria-label="Remediation completion">
+        <span class="rem-progress__bar-fill" id="rem-bar" style="width:0%"></span>
+      </div>
+      <dl class="rem-progress__stats" id="rem-stats"></dl>
     </section>
 
-    <section class="panel">
+    <!-- 6. Progress Over Time -->
+    <section class="panel" id="trend-panel" hidden>
+      <div class="trend__head">
+        <span class="eyebrow" style="margin-bottom:0">Progress Over Time</span>
+        <span class="trend__verdict trend__verdict--neutral" id="trend-verdict">No meaningful change</span>
+      </div>
+      <h2 style="margin-top:6px">Change since the last assessment</h2>
+      <p id="trend-summary"></p>
+      <dl class="trend__metrics" id="trend-metrics"></dl>
+      <ul class="trend__bullets" id="trend-bullets"></ul>
+    </section>
+
+    <!-- 7. Supporting Evidence — header for the findings list -->
+    <section class="panel" id="evidence-panel">
+      <span class="eyebrow">Supporting Evidence</span>
       <h2>Findings (<span id="findings-count">0</span>)</h2>
+      <p class="muted" style="color:#6b7280;font-size:13px;">Each item below documents a confirmed observation from the assessment, with the recommended fix where available.</p>
+      <!-- 8. Findings list -->
       <div class="findings-list" id="findings-list"></div>
     </section>
 
-    <p class="footer-note">This is a client-facing summary. Sensitive technical details have been omitted. Contact your assessment team for the full report.</p>
+    <!-- 9. Technical Appendix -->
+    <section class="panel" id="appendix-panel">
+      <span class="eyebrow">Technical Appendix</span>
+      <h2>Assessment metadata</h2>
+      <dl class="appendix-grid" id="appendix-grid"></dl>
+    </section>
+
+    <p class="footer-note">This is a client-facing summary. Sensitive operator-only details have been omitted. Contact your assessment team for the full record.</p>
   </div>
 
 <script>
@@ -214,10 +323,132 @@
     $("severity-row").innerHTML = html;
   }
 
+  // Business Impact panel — derived ONLY from existing per-finding
+  // business_impact strings already in the share payload. No new analysis.
+  function renderBusinessImpact(findings, sevCounts) {
+    var panel = $("impact-panel");
+    if (!findings.length) {
+      $("impact-lead").textContent = "No business-impacting issues were identified in this assessment.";
+      $("impact-list").innerHTML = "";
+      return;
+    }
+    var crit = sevCounts.critical || 0;
+    var high = sevCounts.high || 0;
+    var med  = sevCounts.medium || 0;
+    var lead;
+    if (crit + high > 0) {
+      lead = "Issues at this level can directly affect customer trust, data safety, or service availability if left unresolved.";
+    } else if (med > 0) {
+      lead = "Issues at this level shape your overall security posture and may compound over time if not addressed.";
+    } else {
+      lead = "Remaining items are lower-impact observations that mature your security posture as they are addressed.";
+    }
+    $("impact-lead").textContent = lead;
+
+    // Top three highest-severity findings, dedup by impact line.
+    var seen = {};
+    var items = [];
+    for (var i = 0; i < findings.length && items.length < 3; i++) {
+      var f = findings[i];
+      var key = String(f.business_impact || "").trim();
+      if (!key || seen[key]) continue;
+      seen[key] = true;
+      items.push(f);
+    }
+    $("impact-list").innerHTML = items.map(function(f) {
+      return '<li>' +
+        '<div class="impact-title">' + escapeHtml(f.title || "") +
+          ' <span class="sev-pill ' + escapeHtml(f.severity) + '">' + escapeHtml(f.severity) + '</span>' +
+        '</div>' +
+        '<div class="impact-line">' + escapeHtml(f.business_impact || "") + '</div>' +
+      '</li>';
+    }).join("");
+  }
+
+  // Remediation Progress — derived ONLY from existing remediation_status on
+  // each finding (open/regressed, in_progress, fixed/verified, false_positive,
+  // accepted_risk). No invented workflow.
+  function renderRemediationProgress(findings) {
+    var panel = $("rem-panel");
+    if (!findings.length) { panel.hidden = true; return; }
+    var open = 0, inprog = 0, done = 0, reviewed = 0;
+    findings.forEach(function(f) {
+      var s = String(f.remediation_status || "open").toLowerCase();
+      if (s === "fixed" || s === "verified") done++;
+      else if (s === "in_progress") inprog++;
+      else if (s === "false_positive" || s === "accepted_risk") reviewed++;
+      else open++; // open / regressed / unknown
+    });
+    var tracked = open + inprog + done;
+    if (tracked === 0 && reviewed === 0) { panel.hidden = true; return; }
+    var pct = tracked > 0 ? Math.round((done / tracked) * 100) : 0;
+    var remaining = open + inprog;
+    $("rem-headline").textContent = remaining > 0
+      ? remaining + " of " + tracked + " recommended fix" + (tracked === 1 ? "" : "es") + " still need attention"
+      : "All recommended fixes completed";
+    $("rem-bar").style.width = pct + "%";
+    var stats = [
+      { label: "Total recommended fixes", value: tracked },
+      { label: "Resolved", value: done + " (" + pct + "%)" },
+      { label: "Remaining work", value: remaining },
+    ];
+    if (reviewed > 0) stats.push({ label: "Reviewed (accepted)", value: reviewed });
+    $("rem-stats").innerHTML = stats.map(function(s) {
+      return "<div><dt>" + escapeHtml(s.label) + "</dt><dd>" + escapeHtml(String(s.value)) + "</dd></div>";
+    }).join("");
+    panel.hidden = false;
+  }
+
+  // Progress Over Time — uses the existing change_summary block only.
+  function renderTrend(change) {
+    var panel = $("trend-panel");
+    if (!change || !change.available) { panel.hidden = true; return; }
+    var trend = String(change.risk_trend || "stable").toLowerCase();
+    var verdict, tone, summary;
+    var newC = Number(change.new_count || 0);
+    var resC = Number(change.resolved_count || 0);
+    var recC = Number(change.recurring_count || 0);
+    if (trend === "improving") {
+      verdict = "Improving"; tone = "good";
+      summary = (resC > 0 && newC === 0)
+        ? "Risk is decreasing as issues are being resolved."
+        : (resC > 0 && newC > 0)
+          ? "Risk is decreasing overall — resolved items outpace new ones."
+          : "Overall exposure is trending down since the last assessment.";
+    } else if (trend === "worsening") {
+      verdict = "Regressed"; tone = "warn";
+      summary = (newC > 0 && resC === 0)
+        ? "New issues have appeared since the last assessment."
+        : "Exposure has increased since the last assessment.";
+    } else {
+      verdict = "No meaningful change"; tone = "neutral";
+      summary = "Exposure remains largely unchanged since the last assessment.";
+    }
+    var v = $("trend-verdict");
+    v.className = "trend__verdict trend__verdict--" + tone;
+    v.textContent = verdict;
+    $("trend-summary").textContent = summary;
+
+    var tiles = [];
+    if (resC > 0) tiles.push({ label: "Improvement Since Last Assessment", value: resC + " resolved", tone: "good" });
+    if (newC > 0) tiles.push({ label: "New Issues", value: newC + " new", tone: "warn" });
+    if (recC > 0) tiles.push({ label: "Recurring Issues", value: recC + " carried over", tone: "" });
+    $("trend-metrics").innerHTML = tiles.map(function(t) {
+      var cls = t.tone ? " trend__metric--" + t.tone : "";
+      return '<div class="trend__metric' + cls + '"><dt>' + escapeHtml(t.label) + '</dt><dd>' + escapeHtml(String(t.value)) + '</dd></div>';
+    }).join("");
+
+    var bullets = change.bullets || [];
+    $("trend-bullets").innerHTML = bullets.map(function(b) {
+      return "<li>" + escapeHtml(b) + "</li>";
+    }).join("");
+    panel.hidden = false;
+  }
+
   function renderFindings(findings) {
     var list = $("findings-list");
     if (!findings.length) {
-      list.innerHTML = "<p>No issues to report. Great job!</p>";
+      list.innerHTML = "<p>No issues to report.</p>";
       return;
     }
     var html = "";
@@ -247,6 +478,24 @@
     list.innerHTML = html;
   }
 
+  function renderAppendix(meta, change) {
+    var rows = [];
+    rows.push({ label: "Report ID", value: meta.scan_id || "—" });
+    rows.push({ label: "Asset", value: meta.target || "—" });
+    rows.push({ label: "Completed", value: formatDate(meta.completed_at) });
+    rows.push({ label: "Prepared by", value: meta.company_name || "SiteWatch" });
+    if (meta.client_name) rows.push({ label: "Prepared for", value: meta.client_name });
+    if (change && change.available) {
+      rows.push({ label: "New issues since last scan", value: change.new_count });
+      rows.push({ label: "Resolved since last scan", value: change.resolved_count });
+      rows.push({ label: "Recurring issues", value: change.recurring_count });
+      if (change.risk_trend_label) rows.push({ label: "Risk trend", value: change.risk_trend_label });
+    }
+    $("appendix-grid").innerHTML = rows.map(function(r) {
+      return "<div><dt>" + escapeHtml(r.label) + "</dt><dd>" + escapeHtml(String(r.value)) + "</dd></div>";
+    }).join("");
+  }
+
   function loadNestedScan(scanId) {
     show("loading"); hide("report");
     var url = "/share/" + encodeURIComponent(token) + "/scan/" + encodeURIComponent(scanId) + "/data";
@@ -268,25 +517,29 @@
   function renderIndex(data) {
     hide("loading"); hide("password"); hide("error");
     show("report");
-    var title = data.scope_type === "client"
-      ? "Client portal: " + (data.client && data.client.name ? data.client.name : "")
-      : "Asset reports: " + (data.asset && data.asset.name ? data.asset.name : "");
-    $("report-title").textContent = title;
-    $("company-name").textContent = "SiteWatch";
-    $("client-name").textContent = "your team";
+
+    // Cover
+    $("report-title").textContent = data.scope_type === "client"
+      ? "Client portal: " + ((data.client && data.client.name) || "")
+      : "Asset reports: " + ((data.asset && data.asset.name) || "");
+    $("client-name").textContent = (data.client && data.client.name)
+      || (data.asset && data.asset.name) || "your team";
     $("target-url").textContent = data.scope_type === "client"
-      ? (data.client && data.client.name) || "—"
-      : (data.asset && (data.asset.base_url || data.asset.name)) || "—";
+      ? ((data.client && data.client.name) || "—")
+      : ((data.asset && (data.asset.base_url || data.asset.name)) || "—");
     $("completed-at").textContent = "—";
     $("pdf-link").style.display = "none";
 
-    var badge = $("risk-badge");
-    badge.className = "risk-badge risk-INFO";
-    $("risk-value").textContent = "INDEX";
-    $("what-this-means").textContent = "Pick a scan below to view its sanitized client report.";
-    $("severity-row").innerHTML = "";
-    $("next-steps").innerHTML = "";
-    $("change-panel").classList.add("hidden");
+    // Hide single-scan-only sections in index view.
+    ["impact-panel", "next-steps-panel", "rem-panel", "trend-panel", "appendix-panel"].forEach(hide);
+    $("exec-summary").classList.add("hidden");
+
+    // Repurpose the evidence panel as the scan picker.
+    var ev = $("evidence-panel");
+    ev.querySelector(".eyebrow").textContent = "Available Reports";
+    ev.querySelector("h2").textContent = "Choose a scan to view";
+    var muted = ev.querySelector("p.muted");
+    if (muted) muted.textContent = "Each scan below has a sanitized client report. Click any card to open it.";
 
     var groups = [];
     if (data.scope_type === "asset") {
@@ -298,7 +551,7 @@
     }
     var html = "";
     groups.forEach(function(g) {
-      html += '<div style="margin-bottom:18px"><h3 style="margin:8px 0">' + escapeHtml(g.label || "Asset") + "</h3>";
+      html += '<div style="margin-bottom:18px"><h3 style="margin:8px 0;color:#111827">' + escapeHtml(g.label || "Asset") + "</h3>";
       if (!g.scans.length) {
         html += '<p class="finding-summary">No completed scans.</p></div>';
         return;
@@ -333,22 +586,41 @@
     hide("loading"); hide("password"); hide("error");
     show("report");
 
+    // Re-show all panels in case we came back from index view.
+    ["impact-panel", "next-steps-panel", "appendix-panel", "evidence-panel"].forEach(function(id) {
+      $(id).classList.remove("hidden");
+    });
+    $("exec-summary").classList.remove("hidden");
+
+    // Restore evidence-panel labels.
+    var ev = $("evidence-panel");
+    ev.querySelector(".eyebrow").textContent = "Supporting Evidence";
+    ev.querySelector("h2").innerHTML = 'Findings (<span id="findings-count">0</span>)';
+    var muted = ev.querySelector("p.muted");
+    if (muted) muted.textContent = "Each item below documents a confirmed observation from the assessment, with the recommended fix where available.";
+
     var meta = data.meta || {};
     $("report-title").textContent = meta.report_title || "Security Assessment Report";
-    $("company-name").textContent = meta.company_name || "SiteWatch";
     $("client-name").textContent = meta.client_name || "your team";
     $("target-url").textContent = meta.target || "—";
     $("completed-at").textContent = formatDate(meta.completed_at);
+    $("prepared-by").textContent = meta.company_name || "SiteWatch";
     $("pdf-link").href = data.__nested_pdf || PDF_URL;
     $("pdf-link").style.display = "";
+
     if (data.__back && window.__lastIndex) {
-      var back = document.createElement("button");
-      back.type = "button";
-      back.textContent = "← Back to scan list";
-      back.style.cssText = "margin:8px 0 16px;background:transparent;border:1px solid #ccc;border-radius:4px;padding:6px 12px;cursor:pointer";
-      back.onclick = function() { renderIndex(window.__lastIndex); };
-      var rep = $("report");
-      rep.insertBefore(back, rep.firstChild);
+      var existing = document.getElementById("share-back-btn");
+      if (!existing) {
+        var back = document.createElement("button");
+        back.type = "button";
+        back.id = "share-back-btn";
+        back.className = "no-print";
+        back.textContent = "← Back to scan list";
+        back.style.cssText = "margin:0 0 16px;background:transparent;border:1px solid #d1d5db;border-radius:8px;padding:6px 12px;cursor:pointer;color:#111827";
+        back.onclick = function() { renderIndex(window.__lastIndex); };
+        var rep = $("report");
+        rep.insertBefore(back, rep.firstChild);
+      }
     }
 
     var rating = data.risk_rating || "LOW";
@@ -357,30 +629,27 @@
     $("risk-value").textContent = rating;
     $("what-this-means").textContent = data.what_this_means || "";
 
-    renderSeverityPills(data.severity_counts || {});
+    var sevCounts = data.severity_counts || {};
+    renderSeverityPills(sevCounts);
+
+    var findings = data.findings || [];
+    renderBusinessImpact(findings, sevCounts);
 
     var steps = data.recommended_next_steps || [];
     $("next-steps").innerHTML = steps.map(function(s) {
       return "<li>" + escapeHtml(s) + "</li>";
     }).join("");
-
-    var change = data.change_summary || {};
-    if (change.available) {
-      var trend = change.risk_trend_label || change.risk_trend || "stable";
-      $("change-text").textContent =
-        "Risk trend: " + trend + ". " +
-        "New: " + change.new_count + " · Resolved: " + change.resolved_count + " · Recurring: " + change.recurring_count + ".";
-      var bullets = change.bullets || [];
-      $("change-bullets").innerHTML = bullets.map(function(b) {
-        return "<li>" + escapeHtml(b) + "</li>";
-      }).join("");
-    } else {
-      $("change-panel").classList.add("hidden");
+    if (!steps.length) {
+      $("next-steps").innerHTML = "<li>No additional action recommended at this time — keep monitoring on your normal cadence.</li>";
     }
 
-    var findings = data.findings || [];
+    renderRemediationProgress(findings);
+    renderTrend(data.change_summary);
+
     $("findings-count").textContent = findings.length;
     renderFindings(findings);
+
+    renderAppendix(meta, data.change_summary);
   }
 
   if (!token) { showError("Invalid share link."); return; }

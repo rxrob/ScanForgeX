@@ -4369,6 +4369,22 @@ function renderAssetDetail() {
       <dl class="trend-progress__metrics" data-role="metrics"></dl>
       <p class="trend-progress__note muted" data-role="note" hidden></p>
     </section>
+    <section id="remediation-ownership" class="rem-ownership" data-asset-id="${asset.id}" aria-label="Remediation Ownership" hidden>
+      <header class="rem-ownership__head">
+        <span class="rem-ownership__eyebrow">Remediation Ownership</span>
+        <span class="rem-ownership__sub" data-role="sub"></span>
+      </header>
+      <div class="rem-ownership__table" role="table" aria-label="Recommendation owners and status">
+        <div class="rem-ownership__row rem-ownership__row--head" role="row">
+          <span role="columnheader">Recommendation</span>
+          <span role="columnheader">Recommended Owner</span>
+          <span role="columnheader">Current Status</span>
+          <span role="columnheader">Remaining Work</span>
+        </div>
+        <div data-role="rows"></div>
+      </div>
+      <p class="rem-ownership__note muted">Owners are suggested based on the type of fix. Where you have an explicit owner on record, route the work to them — otherwise use the responsible team shown above.</p>
+    </section>
     <article class="artifact">
       <div class="finding-head">
         <div>
@@ -4883,6 +4899,89 @@ function _renderRemediationProgress(assetId, fp, topSteps) {
   `;
 
   host.classList.toggle("remediation-progress--complete", remaining === 0);
+  host.hidden = false;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Remediation Ownership — recommendation -> responsible team + status.
+// Owners are NOT invented. They are a deterministic mapping from the existing
+// fix_plan_steps[].group_key (already produced by sitewatch/fix_plan.py).
+// Status & remaining-work counts come from the same finding remediation_status
+// values used by Remediation Tracking. NO scoring, NO new endpoints, NO data
+// fabrication.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const _OWNER_BY_GROUP = {
+  regressed:        "Web application owner",
+  identity_exposed: "Identity / authentication owner",
+  sensitive_leak:   "Web application owner",
+  chain_critical:   "Infrastructure / hosting owner",
+  other_critical:   "Web application owner",
+  medium:           "Web application owner",
+  low:              "Web application owner",
+};
+
+function _ownerForStep(step) {
+  const g = String(step && step.group_key || "").toLowerCase();
+  return _OWNER_BY_GROUP[g] || "Web application owner";
+}
+
+function _stepStatus(step) {
+  // Aggregate the per-finding remediation_status values inside this fix step.
+  // Mirrors the open / in_progress / done / reviewed bucketing used elsewhere.
+  const fs = Array.isArray(step && step.findings) ? step.findings : [];
+  const total = fs.length;
+  let open = 0, inProg = 0, done = 0, reviewed = 0;
+  for (const f of fs) {
+    const s = String(f.remediation_status || "open").toLowerCase();
+    if (_REM_DONE_SET.has(s)) done++;
+    else if (_REM_INPROG_SET.has(s)) inProg++;
+    else if (_REM_REVIEWED_SET.has(s)) reviewed++;
+    else open++; // open, regressed, unknown -> treat as open
+  }
+  const remaining = open + inProg;
+  let label, tone;
+  if (total === 0) { label = "Not started"; tone = "neutral"; }
+  else if (remaining === 0 && done > 0) { label = "Resolved"; tone = "good"; }
+  else if (inProg > 0 && open === 0) { label = "In progress"; tone = "warn"; }
+  else if (done > 0 || inProg > 0) { label = "In progress"; tone = "warn"; }
+  else { label = "Not started"; tone = "neutral"; }
+  return { label, tone, total, open, in_progress: inProg, done, reviewed, remaining };
+}
+
+function _renderRemediationOwnership(assetId, fp, topSteps) {
+  const host = document.getElementById("remediation-ownership");
+  if (!host || String(host.dataset.assetId) !== String(assetId)) { return; }
+
+  const steps = Array.isArray(topSteps) ? topSteps : [];
+  if (!steps.length) { host.hidden = true; return; }
+
+  const rows = steps.map((s, i) => {
+    const owner = _ownerForStep(s);
+    const st = _stepStatus(s);
+    const remainingTxt = st.total === 0
+      ? "&mdash;"
+      : (st.remaining === 0
+          ? "Nothing outstanding"
+          : `${st.remaining} of ${st.total} ${st.total === 1 ? "finding" : "findings"} still open`);
+    return `
+      <div class="rem-ownership__row" role="row">
+        <span role="cell" class="rem-ownership__rec">
+          <span class="rem-ownership__num">${i + 1}</span>
+          <span class="rem-ownership__title">${escapeHtml(s.title || "")}</span>
+        </span>
+        <span role="cell" class="rem-ownership__owner">${escapeHtml(owner)}</span>
+        <span role="cell" class="rem-ownership__status rem-ownership__status--${st.tone}">${escapeHtml(st.label)}</span>
+        <span role="cell" class="rem-ownership__remaining">${remainingTxt}</span>
+      </div>
+    `;
+  }).join("");
+
+  host.querySelector('[data-role="rows"]').innerHTML = rows;
+  const sub = host.querySelector('[data-role="sub"]');
+  if (sub) {
+    sub.textContent = `${steps.length} recommendation${steps.length === 1 ? "" : "s"} ready to assign`;
+  }
   host.hidden = false;
 }
 

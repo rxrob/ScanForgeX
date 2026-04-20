@@ -4322,7 +4322,6 @@ function renderAssetDetail() {
   const detailEl = document.getElementById("asset-detail");
   const detail = state.assetDetail;
   if (!detail) {
-    _lastRenderedAssetId = null;
     detailEl.innerHTML = `
       <div class="empty-state">
         <span class="empty-state-icon">&#128274;</span>
@@ -11493,9 +11492,10 @@ function startPolling() {
   if (_pollInterval) return;
   _pollInterval = window.setInterval(() => {
     if (!state.currentUser) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     loadData().catch(() => {});
     loadAlerts().catch(() => {});
-  }, 5000);
+  }, 30000);
 }
 
 setupAuthForms();

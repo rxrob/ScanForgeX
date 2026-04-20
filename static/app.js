@@ -2853,11 +2853,15 @@ const _TECH_BY_CATEGORY = {
   },
 };
 
-// Each helper returns "" when no category template matches AND no source
-// field exists on the finding. The render path then omits that section
-// cleanly — we never invent severity-based assertions that the underlying
+// Each helper PREFERS scanner-/finding-native fields when present and
+// only falls back to the per-category translation template. Returns ""
+// when neither source applies — the render path then omits that section
+// cleanly. We never invent severity-based assertions that the underlying
 // finding does not actually support.
 function _operatorImpact(finding) {
+  const meta = finding.metadata || {};
+  const native = meta.technical_impact || meta.impact;
+  if (native && String(native).trim()) return String(native).trim();
   const cat = String(finding.category || "").toLowerCase();
   if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].impact;
   return "";
@@ -2865,7 +2869,9 @@ function _operatorImpact(finding) {
 
 function _operatorRootCause(finding) {
   const meta = finding.metadata || {};
-  if (meta.root_cause) return String(meta.root_cause).trim();
+  if (meta.root_cause && String(meta.root_cause).trim()) {
+    return String(meta.root_cause).trim();
+  }
   const cat = String(finding.category || "").toLowerCase();
   if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].cause;
   return "";
@@ -2884,9 +2890,38 @@ function _operatorRemediation(finding) {
 }
 
 function _operatorValidation(finding) {
+  const meta = finding.metadata || {};
+  const native = meta.validation || meta.how_to_verify || meta.verification;
+  if (native && String(native).trim()) return String(native).trim();
   const cat = String(finding.category || "").toLowerCase();
   if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].validation;
   return "";
+}
+
+// Scanner-native references (CWE/OWASP/MDN URLs etc.). Returns a list of
+// {label, href} where href is only set for safe http(s) URLs. Anything
+// else renders as plain text. Empty list when scanner did not provide.
+function _operatorReferences(finding) {
+  const meta = finding.metadata || {};
+  const raw = meta.references;
+  if (!raw) return [];
+  const items = Array.isArray(raw) ? raw : [raw];
+  const out = [];
+  for (const it of items) {
+    if (it == null) continue;
+    let label = "", href = "";
+    if (typeof it === "string") {
+      label = it.trim();
+    } else if (typeof it === "object") {
+      label = String(it.title || it.label || it.name || it.url || it.href || "").trim();
+      href = String(it.url || it.href || "").trim();
+    }
+    if (!label) continue;
+    if (!href && /^https?:\/\//i.test(label)) href = label;
+    if (href && !/^https?:\/\//i.test(href)) href = "";
+    out.push({ label, href });
+  }
+  return out;
 }
 
 function _operatorPinpointRows(finding) {
@@ -2902,7 +2937,7 @@ function _operatorPinpointRows(finding) {
   push("Affected asset", finding.asset_name);
   push("Affected URL", finding.url);
   push("Method", meta.method || meta.http_method);
-  push("Endpoint / route", meta.endpoint || meta.route || meta.path);
+  push("Endpoint / route", meta.endpoint || meta.route || meta.path || fpc.location);
   push("Parameter", meta.parameter || fpc.parameter);
   push("Header", meta.header || meta.header_name || fpc.header);
   push("Cookie", meta.cookie || meta.cookie_name || fpc.cookie);
@@ -2922,19 +2957,39 @@ function _renderTechnicalCard(finding) {
          ${rows.map((r) => `<div><dt>${escapeHtml(r.label)}</dt><dd>${escapeHtml(r.value)}</dd></div>`).join("")}
        </dl>`
     : "";
+  const refs = _operatorReferences(finding);
+  const refsHtml = refs.length
+    ? `<div class="finding-tech-section">
+         <span class="finding-tech-label">References</span>
+         <ul class="finding-tech-refs">
+           ${refs.map((r) => r.href
+             ? `<li><a href="${escapeHtml(r.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.label)}</a></li>`
+             : `<li>${escapeHtml(r.label)}</li>`).join("")}
+         </ul>
+       </div>`
+    : "";
   const impact = _operatorImpact(finding);
   const cause = _operatorRootCause(finding);
   const remediation = _operatorRemediation(finding);
   const validation = _operatorValidation(finding);
-  const section = (label, body, pre) =>
-    body ? `<div class="finding-tech-section"><span class="finding-tech-label">${escapeHtml(label)}</span>${pre ? `<pre class="finding-tech-pre">${escapeHtml(body)}</pre>` : `<p>${escapeHtml(body)}</p>`}</div>` : "";
+  // Use <pre> only for genuinely multi-line / code-shaped content. Single-
+  // sentence recommendations read better as a paragraph.
+  const section = (label, body) => {
+    if (!body) return "";
+    const isMulti = body.indexOf("\n") !== -1;
+    const inner = isMulti
+      ? `<pre class="finding-tech-pre">${escapeHtml(body)}</pre>`
+      : `<p>${escapeHtml(body)}</p>`;
+    return `<div class="finding-tech-section"><span class="finding-tech-label">${escapeHtml(label)}</span>${inner}</div>`;
+  };
   return `
     <div class="finding-tech-card" data-audience-only="technical" aria-label="Operator-grade technical detail">
       ${pinpointHtml ? `<div class="finding-tech-section"><span class="finding-tech-label">Pinpoint</span>${pinpointHtml}</div>` : ""}
-      ${section("Technical impact", impact, false)}
-      ${section("Root cause", cause, false)}
-      ${section("Remediation", remediation, true)}
-      ${section("Validation", validation, false)}
+      ${section("Technical impact", impact)}
+      ${section("Root cause", cause)}
+      ${section("Remediation", remediation)}
+      ${section("Validation", validation)}
+      ${refsHtml}
     </div>
   `;
 }

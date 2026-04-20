@@ -4693,6 +4693,15 @@ function renderAssetDetail() {
 
   bindScanDetailClicks(detailEl);
   loadThreatSummary(asset.id);
+
+  if (_lastRenderedAssetId !== asset.id) {
+    _lastRenderedAssetId = asset.id;
+    try {
+      detailEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (_) {
+      try { detailEl.scrollIntoView(); } catch (_) {}
+    }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

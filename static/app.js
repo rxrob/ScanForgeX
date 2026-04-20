@@ -4422,6 +4422,26 @@ function renderAssetDetail() {
       <dl class="trend-progress__metrics" data-role="metrics"></dl>
       <p class="trend-progress__note muted" data-role="note" hidden></p>
     </section>
+    <section id="closing-cta" class="closing-cta" data-asset-id="${asset.id}" aria-label="Closing summary" hidden>
+      <header class="closing-cta__head">
+        <span class="closing-cta__eyebrow">What Happens Next</span>
+        <h3 class="closing-cta__title" data-role="title">Recommended path forward</h3>
+      </header>
+      <div class="closing-cta__grid">
+        <article class="closing-cta__col">
+          <h4>What should happen next</h4>
+          <p data-role="next"></p>
+        </article>
+        <article class="closing-cta__col">
+          <h4>First Team to Act</h4>
+          <p data-role="first-team"></p>
+        </article>
+        <article class="closing-cta__col">
+          <h4>Validation After Fixes</h4>
+          <p data-role="validation"></p>
+        </article>
+      </div>
+    </section>
     <article class="artifact">
       <div class="finding-head">
         <div>
@@ -4536,26 +4556,6 @@ function renderAssetDetail() {
       </div>
       ${renderTimeline(detail.recent_scans || [], state.selectedScanId)}
     </article>
-    <section id="closing-cta" class="closing-cta" data-asset-id="${asset.id}" aria-label="Closing summary" hidden>
-      <header class="closing-cta__head">
-        <span class="closing-cta__eyebrow">What Happens Next</span>
-        <h3 class="closing-cta__title" data-role="title">Recommended path forward</h3>
-      </header>
-      <div class="closing-cta__grid">
-        <article class="closing-cta__col">
-          <h4>What should happen next</h4>
-          <p data-role="next"></p>
-        </article>
-        <article class="closing-cta__col">
-          <h4>First Team to Act</h4>
-          <p data-role="first-team"></p>
-        </article>
-        <article class="closing-cta__col">
-          <h4>Validation After Fixes</h4>
-          <p data-role="validation"></p>
-        </article>
-      </div>
-    </section>
   `;
 
   detailEl.querySelectorAll("[data-verify-asset]").forEach((button) => {

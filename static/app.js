@@ -2780,6 +2780,165 @@ function computeDedupInfo(finding) {
   return { title: dedupTitle, count, items, noun };
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Operator-grade Technical Finding Card
+// Pure presentation: renders ONLY fields that exist on the finding. Reuses
+// existing data (metadata, evidence, recommendation, ai_suggestion). The
+// per-category templates for technical_impact / root_cause / validation are
+// fixed translation strings — NOT new analysis. Sections are OMITTED cleanly
+// when neither a source field nor a category template exists, rather than
+// falling back to invented severity-based assertions.
+// Visible only when body.audience-technical (data-audience-only="technical").
+// ─────────────────────────────────────────────────────────────────────────────
+const _TECH_BY_CATEGORY = {
+  headers: {
+    impact: "Browser cannot enforce the missing protection — affected response is exposed to the attack class the header was designed to mitigate (clickjacking, MIME confusion, mixed-content downgrade, framing, referrer leakage).",
+    cause: "Security header absent on the affected response. The application server, framework middleware, or upstream proxy is not setting it on this route.",
+    remediation: "Set the missing header on every response from the affected origin. Prefer middleware/edge config that injects the header so future routes inherit it automatically. For CSP, start with default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self' and tighten with report-only first.",
+    validation: "Re-fetch the affected URL and confirm the response includes the missing header with the expected directive value.",
+  },
+  cookies: {
+    impact: "Missing cookie attributes weaken session protection. HttpOnly absence allows session theft via client-side script if XSS is present. Secure absence allows interception over plain HTTP. SameSite absence allows cross-site request forgery.",
+    cause: "Cookie issuance path does not append the required attributes when calling Set-Cookie. The framework default may be permissive, or the cookie is being set manually without the flags.",
+    remediation: "Update the cookie issuance path to append HttpOnly; Secure; SameSite=Lax. If cross-site login flows are required, validate whether SameSite=None; Secure is necessary instead.",
+    validation: "Trigger a fresh login (or whichever flow issues the cookie) and confirm the Set-Cookie response header contains the missing attribute(s).",
+  },
+  session: {
+    impact: "Weak session handling enables session fixation, theft, or replay — directly enables account takeover.",
+    cause: "Session ID is not rotated on privilege change, lacks the required cookie hardening, or is exposed via URL/referrer leakage.",
+    remediation: "Rotate the session ID on login and on any privilege boundary crossing. Issue session cookies with HttpOnly; Secure; SameSite=Lax. Never place session tokens in URLs or query strings.",
+    validation: "Re-test: session ID changes after login, cookie response includes the required flags, and no session token appears in URL/referrer logs.",
+  },
+  tls: {
+    impact: "Weak or outdated TLS configuration permits downgrade attacks, weak ciphers, or expired/invalid certificate chains — erodes transport confidentiality and authenticity for every user of the endpoint.",
+    cause: "TLS terminator (server, load balancer, or CDN) accepts protocols/ciphers that no longer meet current best practice, or the certificate is mis-issued / near expiry / missing intermediates.",
+    remediation: "Disable TLS < 1.2, remove weak ciphers (RC4, 3DES, CBC-SHA), enable HSTS with includeSubDomains and a year-long max-age, and rotate the certificate before expiry. Verify the full chain is served.",
+    validation: "Re-run the TLS scan and confirm only TLS 1.2/1.3 with strong cipher suites are negotiated, the chain validates end-to-end, and HSTS is present with the expected max-age.",
+  },
+  transport: {
+    impact: "Plaintext transport or weak TLS exposes traffic to interception and tampering on any network the user crosses.",
+    cause: "Endpoint is reachable over HTTP without redirect to HTTPS, or TLS configuration permits insecure protocols/ciphers.",
+    remediation: "Enforce HTTPS everywhere: 301-redirect HTTP → HTTPS at the edge, set HSTS with includeSubDomains; preload, and disable TLS < 1.2.",
+    validation: "Re-fetch the endpoint over HTTP and confirm a 301/308 to HTTPS. Confirm HSTS header is present on HTTPS responses.",
+  },
+  "content-exposure": {
+    impact: "Sensitive content reachable from the public surface — directly leaks information that should require authentication or be removed entirely (backup files, debug pages, .git, environment dumps, internal API docs).",
+    cause: "Path is served by the web server / framework without an access check, or the deployment process did not strip the artifact from the production bundle.",
+    remediation: "Block the affected path at the edge or framework layer (return 404), and remove the artifact from the deployed asset bundle. Add the path pattern to a deny-list in the build/deploy pipeline so it cannot regress.",
+    validation: "Re-fetch the affected URL — response is 404 (or 403) and the leaked content is no longer accessible.",
+  },
+  "info-disclosure": {
+    impact: "Information leakage helps an attacker fingerprint the stack, locate hidden surface, or pull data that was not intended to be public.",
+    cause: "Response or page exposes internal data (server version, stack trace, internal hostnames, debug output, API keys, config) that should be stripped or guarded.",
+    remediation: "Strip the leaking response (server tokens, X-Powered-By, stack traces in production), redact sensitive values from logs/responses, and gate any debug/diagnostic surface behind authentication or remove it from production builds.",
+    validation: "Re-fetch the affected response and confirm the leaked tokens/values are no longer present.",
+  },
+  forms: {
+    impact: "Form submission surface is exposed to abuse — depending on the specific issue, this enables credential stuffing, CSRF, parameter tampering, or unauthenticated POST against state-changing actions.",
+    cause: "Form lacks CSRF token, accepts cross-origin submissions, or the handler trusts client-supplied fields without server-side validation.",
+    remediation: "Issue and validate per-session CSRF tokens on every state-changing form. Validate every server-side field (do not trust hidden inputs). Enforce same-origin via SameSite cookies and explicit Origin/Referer checks.",
+    validation: "Re-test: submitting the form without a valid CSRF token returns a 403, and submitting from a foreign Origin is rejected before any state change.",
+  },
+  fingerprinting: {
+    impact: "Stack/version disclosure narrows the attacker's exploit search to known CVEs for the disclosed components — does not directly compromise but materially shortens reconnaissance.",
+    cause: "Server, framework, or library is returning version information in headers, error pages, or static assets.",
+    remediation: "Strip server tokens (Server, X-Powered-By, X-AspNet-Version) at the edge or framework layer. Override default error pages so they do not echo stack/framework details.",
+    validation: "Re-fetch a representative response and confirm the version-disclosing headers/strings are absent.",
+  },
+  metadata: {
+    impact: "Missing or stale security metadata (security.txt, robots, well-known endpoints) reduces defensive surface and slows responsible-disclosure intake.",
+    cause: "Standard metadata file is not deployed, or contains stale contact / out-of-date references.",
+    remediation: "Publish a current security.txt at /.well-known/security.txt with valid Contact, Expires, and Encryption fields. Review and refresh on the same cadence as your security-team contact list.",
+    validation: "Re-fetch /.well-known/security.txt and confirm the file is present with current contact information and a non-expired Expires field.",
+  },
+};
+
+// Each helper returns "" when no category template matches AND no source
+// field exists on the finding. The render path then omits that section
+// cleanly — we never invent severity-based assertions that the underlying
+// finding does not actually support.
+function _operatorImpact(finding) {
+  const cat = String(finding.category || "").toLowerCase();
+  if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].impact;
+  return "";
+}
+
+function _operatorRootCause(finding) {
+  const meta = finding.metadata || {};
+  if (meta.root_cause) return String(meta.root_cause).trim();
+  const cat = String(finding.category || "").toLowerCase();
+  if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].cause;
+  return "";
+}
+
+function _operatorRemediation(finding) {
+  // Prefer AI-generated structured fix if present (already operator-grade).
+  const sug = parseAiSuggestion(finding.ai_suggestion);
+  if (sug && sug.how_to_fix && sug.how_to_fix.trim()) return sug.how_to_fix.trim();
+  if (finding.recommendation && String(finding.recommendation).trim()) {
+    return String(finding.recommendation).trim();
+  }
+  const cat = String(finding.category || "").toLowerCase();
+  if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].remediation;
+  return "";
+}
+
+function _operatorValidation(finding) {
+  const cat = String(finding.category || "").toLowerCase();
+  if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].validation;
+  return "";
+}
+
+function _operatorPinpointRows(finding) {
+  const meta = finding.metadata || {};
+  const fpc = meta.fingerprint_context || {};
+  const rows = [];
+  const push = (label, value) => {
+    if (value == null) return;
+    const v = Array.isArray(value) ? value.join(", ") : String(value);
+    const trimmed = v.trim();
+    if (trimmed) rows.push({ label, value: trimmed });
+  };
+  push("Affected asset", finding.asset_name);
+  push("Affected URL", finding.url);
+  push("Method", meta.method || meta.http_method);
+  push("Endpoint / route", meta.endpoint || meta.route || meta.path);
+  push("Parameter", meta.parameter || fpc.parameter);
+  push("Header", meta.header || meta.header_name || fpc.header);
+  push("Cookie", meta.cookie || meta.cookie_name || fpc.cookie);
+  push("Status code", meta.status_code);
+  push("Response type", meta.response_type || meta.content_type);
+  push("Scanner source", finding.source_scanner || finding.scanner);
+  push("Rule ID", finding.rule_id);
+  push("CWE", meta.cwe);
+  push("CVSS", meta.cvss);
+  return rows;
+}
+
+function _renderTechnicalCard(finding) {
+  const rows = _operatorPinpointRows(finding);
+  const pinpointHtml = rows.length
+    ? `<dl class="finding-tech-pinpoint">
+         ${rows.map((r) => `<div><dt>${escapeHtml(r.label)}</dt><dd>${escapeHtml(r.value)}</dd></div>`).join("")}
+       </dl>`
+    : "";
+  const impact = _operatorImpact(finding);
+  const cause = _operatorRootCause(finding);
+  const remediation = _operatorRemediation(finding);
+  const validation = _operatorValidation(finding);
+  const section = (label, body, pre) =>
+    body ? `<div class="finding-tech-section"><span class="finding-tech-label">${escapeHtml(label)}</span>${pre ? `<pre class="finding-tech-pre">${escapeHtml(body)}</pre>` : `<p>${escapeHtml(body)}</p>`}</div>` : "";
+  return `
+    <div class="finding-tech-card" data-audience-only="technical" aria-label="Operator-grade technical detail">
+      ${pinpointHtml ? `<div class="finding-tech-section"><span class="finding-tech-label">Pinpoint</span>${pinpointHtml}</div>` : ""}
+      ${section("Technical impact", impact, false)}
+      ${section("Root cause", cause, false)}
+      ${section("Remediation", remediation, true)}
+      ${section("Validation", validation, false)}
+    </div>
+  `;
+}
+
 function renderFindingCards(findings, emptyText) {
   if (!findings.length) {
     return `<p class="empty">${escapeHtml(emptyText)}</p>`;
@@ -2887,8 +3046,9 @@ function renderFindingCards(findings, emptyText) {
           </div>
         </div>
         <div class="finding-body">
-          <p class="finding-description">${escapeHtml(finding.description)}</p>
-          <div class="finding-biz-insight">
+          ${_renderTechnicalCard(finding)}
+          <p class="finding-description" data-audience-hide="technical">${escapeHtml(finding.description)}</p>
+          <div class="finding-biz-insight" data-audience-hide="technical">
             <div class="finding-biz-meta">
               ${_bizInsightChips(insight)}
             </div>
@@ -2901,7 +3061,7 @@ function renderFindingCards(findings, emptyText) {
             ${affectedItemsHtml}
           </div>
           ${evidenceCaptureHtml}
-          <div class="finding-field">
+          <div class="finding-field" data-audience-hide="technical">
             <span class="finding-field-label">Recommendation</span>
             <p class="finding-field-text">${escapeHtml(finding.recommendation || "No recommendation recorded.")}</p>
           </div>

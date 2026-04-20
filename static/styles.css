@@ -9804,3 +9804,76 @@ body.report-mode .trend-progress__note { color: #6b7280; }
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
+
+/* ─────────────────────────────────────────────────────────────────────────
+   Operator-grade Technical Finding Card
+   Renders only in body.audience-technical via data-audience-only="technical".
+   Light-theme card with monospace pinpoint table — engineering-handoff feel
+   without breaking the surrounding app theme.
+   ───────────────────────────────────────────────────────────────────────── */
+.finding-tech-card {
+  margin: 0 0 14px;
+  padding: 14px 16px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-left: 3px solid #0891b2;
+  border-radius: 8px;
+}
+.finding-tech-section { margin: 0 0 12px; }
+.finding-tech-section:last-child { margin-bottom: 0; }
+.finding-tech-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #475569;
+  margin-bottom: 6px;
+}
+.finding-tech-section p {
+  margin: 0;
+  line-height: 1.5;
+  color: #0f172a;
+  font-size: 13.5px;
+}
+.finding-tech-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #0f172a;
+  background: #ffffff;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+}
+.finding-tech-pinpoint {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: 13px;
+}
+.finding-tech-pinpoint > div { display: contents; }
+.finding-tech-pinpoint dt {
+  color: #475569;
+  font-weight: 600;
+  padding-right: 12px;
+  white-space: nowrap;
+}
+.finding-tech-pinpoint dd {
+  margin: 0;
+  color: #0f172a;
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+@media (max-width: 600px) {
+  .finding-tech-pinpoint {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .finding-tech-pinpoint dt { padding-right: 0; padding-top: 6px; }
+}

@@ -2792,10 +2792,51 @@ function computeDedupInfo(finding) {
 // ─────────────────────────────────────────────────────────────────────────────
 const _TECH_BY_CATEGORY = {
   headers: {
-    impact: "Response header missing on the affected response — the browser-side control the header normally activates is not in effect (Strict-Transport-Security → HTTPS pinning, Content-Security-Policy → script/object/source restriction, X-Content-Type-Options → MIME-sniffing block, X-Frame-Options / frame-ancestors → framing/clickjacking block, Referrer-Policy → cross-origin referrer suppression, Permissions-Policy → feature-API gating).",
-    cause: "Response handler (application code, framework middleware, reverse proxy, or CDN) does not set the header on the affected route.",
-    remediation: "Emit the header on every response from the affected origin. Prefer middleware or edge config so future routes inherit it. For CSP, start with default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self' and tighten in Report-Only mode before enforcing.",
-    validation: "Re-fetch the affected URL and confirm the response carries the header with a non-empty value. For policy-bearing headers (CSP, Permissions-Policy), additionally confirm the value is policy-conformant for that header (no wildcard sources, no 'unsafe-inline' / 'unsafe-eval', no empty directives).",
+    // Category-level fallback: used only when finding.rule_id is not in
+    // byRule below (i.e. a future headers rule we have not yet templated).
+    // Deliberately conservative — names only what the evidence "header
+    // absent" supports, with no header-specific prescription.
+    impact: "A security-relevant response header is absent on the affected response. The browser-side protection that header normally activates is not in effect for this response.",
+    cause: "The response from the affected URL was served without the header by the responsible layer (application code, framework middleware, reverse proxy, or CDN).",
+    remediation: "Emit the missing header on every response from the affected origin, set at whichever layer (edge, proxy, framework middleware, or application) owns response composition for this route.",
+    validation: "Re-fetch the affected URL and confirm the response carries the header with a non-empty, spec-conformant value: curl -sI {url}",
+    // Per-rule_id refinements grounded in:
+    //   - the actual scanner evidence ("header absent")
+    //   - the spec-defined behaviour of the specific named header
+    //   - finding.url (substituted into validation as a copy-pasteable curl)
+    // No claim made beyond what absence of that one header implies.
+    byRule: {
+      "header.missing_hsts": {
+        impact: "HTTPS responses from the affected URL do not carry Strict-Transport-Security. The browser is not instructed to refuse future plaintext HTTP requests to this origin, so a user navigating via http:// — or a request rewritten by an on-path attacker on the first hop — can complete in plaintext (SSL-stripping). The exposure is bounded to clients that have not previously received and cached an HSTS policy from this origin.",
+        cause: "The HTTPS response from the affected URL was served without a Strict-Transport-Security response header.",
+        remediation: "On the HTTPS listener for this origin, add the response header: Strict-Transport-Security: max-age=31536000; includeSubDomains. Only enable includeSubDomains once every subdomain is reachable over HTTPS. Add the preload directive only after the origin is submitted to and accepted by the HSTS preload list.",
+        validation: "curl -sI {url} | grep -i '^strict-transport-security:' returns a header line whose value contains a numeric max-age (and includeSubDomains if subdomains are in scope).",
+      },
+      "header.missing_csp": {
+        impact: "The response from the affected URL carries no Content-Security-Policy. The browser applies no source restriction to script, style, frame, object, or connect, so any HTML-injection or stored-XSS sink reachable from this response renders attacker-controlled script under this origin's privileges.",
+        cause: "The response from the affected URL was served without a Content-Security-Policy response header.",
+        remediation: "Stage the policy in Report-Only first to surface real violations without breaking the page: Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; report-uri /csp-report. Review the reports, narrow or expand source lists per the report data, then switch the header name to Content-Security-Policy (enforcing) with the same directives.",
+        validation: "curl -sI {url} | grep -i '^content-security-policy:' returns a header whose value (a) is non-empty, (b) contains no '*' source for script-src/default-src, and (c) contains neither 'unsafe-inline' nor 'unsafe-eval' in script-src.",
+      },
+      "header.missing_xfo": {
+        impact: "The response from the affected URL can be embedded in a third-party <iframe>. An attacker can frame the page on a hostile origin and overlay UI to perform clickjacking against an authenticated user (e.g. trick the user into clicking a state-changing control while the framed page renders behind a decoy).",
+        cause: "The response from the affected URL was served with neither X-Frame-Options nor an equivalent CSP frame-ancestors directive.",
+        remediation: "Return X-Frame-Options: DENY for endpoints that must never be framed, or X-Frame-Options: SAMEORIGIN for same-origin embedding. The forward-compatible equivalent is the CSP directive frame-ancestors 'none' (or 'self'); when CSP enforces frame-ancestors, X-Frame-Options can be omitted.",
+        validation: "curl -sI {url} | grep -iE '^(x-frame-options:|content-security-policy:)' shows either an X-Frame-Options header with DENY/SAMEORIGIN or a Content-Security-Policy whose value contains a frame-ancestors directive that excludes third-party origins.",
+      },
+      "header.missing_xcto": {
+        impact: "The response from the affected URL is served without X-Content-Type-Options: nosniff. Browsers fall back to MIME sniffing on responses whose Content-Type is missing, generic, or contradicts the body, raising the chance that user-uploaded or stored content is interpreted as an executable type (script, HTML).",
+        cause: "The response from the affected URL was served without an X-Content-Type-Options response header.",
+        remediation: "Return X-Content-Type-Options: nosniff on every response. Emit it at the edge or in framework middleware so static and dynamic responses inherit it; do not add it per-route.",
+        validation: "curl -sI {url} | grep -i '^x-content-type-options:' returns the value nosniff.",
+      },
+      "header.missing_referrer_policy": {
+        impact: "The response from the affected URL is served without a Referrer-Policy. The browser falls back to its built-in default, which on older clients can attach the full referring URL — including path and query string — to outbound navigations and sub-resource requests reaching third-party origins linked from the page.",
+        cause: "The response from the affected URL was served without a Referrer-Policy response header.",
+        remediation: "Return Referrer-Policy: strict-origin-when-cross-origin for general pages. For endpoints whose URL itself encodes sensitive data (tokens, account identifiers in path or query), return Referrer-Policy: no-referrer instead.",
+        validation: "curl -sI {url} | grep -i '^referrer-policy:' returns one of the spec-defined policy tokens (no-referrer, strict-origin, strict-origin-when-cross-origin, same-origin).",
+      },
+    },
   },
   cookies: {
     impact: "Set-Cookie attribute missing on the affected cookie. HttpOnly absence allows same-origin JavaScript to read the cookie value (if the cookie is session-bearing, this turns any XSS on the origin into session theft). Secure absence allows the cookie to ride a plaintext HTTP request and be captured on-path. SameSite absence (or SameSite=None without Secure) allows the cookie to be attached on cross-site requests, satisfying the precondition for CSRF when the cookie carries authority.",

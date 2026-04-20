@@ -2792,64 +2792,64 @@ function computeDedupInfo(finding) {
 // ─────────────────────────────────────────────────────────────────────────────
 const _TECH_BY_CATEGORY = {
   headers: {
-    impact: "Browser cannot enforce the missing protection — affected response is exposed to the attack class the header was designed to mitigate (clickjacking, MIME confusion, mixed-content downgrade, framing, referrer leakage).",
-    cause: "Security header absent on the affected response. The application server, framework middleware, or upstream proxy is not setting it on this route.",
-    remediation: "Set the missing header on every response from the affected origin. Prefer middleware/edge config that injects the header so future routes inherit it automatically. For CSP, start with default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self' and tighten with report-only first.",
-    validation: "Re-fetch the affected URL and confirm the response includes the missing header with the expected directive value.",
+    impact: "Response header missing on the affected response — the browser-side control the header normally activates is not in effect (Strict-Transport-Security → HTTPS pinning, Content-Security-Policy → script/object/source restriction, X-Content-Type-Options → MIME-sniffing block, X-Frame-Options / frame-ancestors → framing/clickjacking block, Referrer-Policy → cross-origin referrer suppression, Permissions-Policy → feature-API gating).",
+    cause: "Response handler (application code, framework middleware, reverse proxy, or CDN) does not set the header on the affected route.",
+    remediation: "Emit the header on every response from the affected origin. Prefer middleware or edge config so future routes inherit it. For CSP, start with default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self' and tighten in Report-Only mode before enforcing.",
+    validation: "Re-fetch the affected URL and confirm the response carries the header with a non-empty value. For policy-bearing headers (CSP, Permissions-Policy), additionally confirm the value is policy-conformant for that header (no wildcard sources, no 'unsafe-inline' / 'unsafe-eval', no empty directives).",
   },
   cookies: {
-    impact: "Missing cookie attributes weaken session protection. HttpOnly absence allows session theft via client-side script if XSS is present. Secure absence allows interception over plain HTTP. SameSite absence allows cross-site request forgery.",
-    cause: "Cookie issuance path does not append the required attributes when calling Set-Cookie. The framework default may be permissive, or the cookie is being set manually without the flags.",
-    remediation: "Update the cookie issuance path to append HttpOnly; Secure; SameSite=Lax. If cross-site login flows are required, validate whether SameSite=None; Secure is necessary instead.",
-    validation: "Trigger a fresh login (or whichever flow issues the cookie) and confirm the Set-Cookie response header contains the missing attribute(s).",
+    impact: "Set-Cookie attribute missing on the affected cookie. HttpOnly absence allows same-origin JavaScript to read the cookie value (if the cookie is session-bearing, this turns any XSS on the origin into session theft). Secure absence allows the cookie to ride a plaintext HTTP request and be captured on-path. SameSite absence (or SameSite=None without Secure) allows the cookie to be attached on cross-site requests, satisfying the precondition for CSRF when the cookie carries authority.",
+    cause: "Set-Cookie response header is issued without the required attribute on the affected cookie's issuance path.",
+    remediation: "Append HttpOnly; Secure; SameSite=Lax to the affected Set-Cookie. Use SameSite=None; Secure only where a cross-site flow legitimately requires it and that flow has been reviewed.",
+    validation: "Trigger the flow that issues the cookie and confirm the Set-Cookie response header contains the missing attribute(s) verbatim.",
   },
   session: {
-    impact: "Weak session handling enables session fixation, theft, or replay — directly enables account takeover.",
-    cause: "Session ID is not rotated on privilege change, lacks the required cookie hardening, or is exposed via URL/referrer leakage.",
-    remediation: "Rotate the session ID on login and on any privilege boundary crossing. Issue session cookies with HttpOnly; Secure; SameSite=Lax. Never place session tokens in URLs or query strings.",
-    validation: "Re-test: session ID changes after login, cookie response includes the required flags, and no session token appears in URL/referrer logs.",
+    impact: "Session-handling defect on the affected boundary. Depending on the specific weakness, this enables session fixation (a pre-set session ID survives the privilege transition), session theft (the token is reachable from JavaScript, URL, or Referer), or session replay (no rotation across the privilege boundary).",
+    cause: "Session ID is not regenerated at the privilege boundary, the session cookie is missing one of HttpOnly / Secure / SameSite, or the token is transported in a URL/query/Referer where it can be logged.",
+    remediation: "Regenerate the session ID at every privilege transition (login, role change, MFA step-up). Issue the session cookie with HttpOnly; Secure; SameSite=Lax. Carry the token in the cookie only — never in URL, query string, or fragment.",
+    validation: "Re-test: the session identifier value changes after login, the Set-Cookie carries the required attributes, and no session token appears in URL / query / Referer in any captured request.",
   },
   tls: {
-    impact: "Weak or outdated TLS configuration permits downgrade attacks, weak ciphers, or expired/invalid certificate chains — erodes transport confidentiality and authenticity for every user of the endpoint.",
-    cause: "TLS terminator (server, load balancer, or CDN) accepts protocols/ciphers that no longer meet current best practice, or the certificate is mis-issued / near expiry / missing intermediates.",
-    remediation: "Disable TLS < 1.2, remove weak ciphers (RC4, 3DES, CBC-SHA), enable HSTS with includeSubDomains and a year-long max-age, and rotate the certificate before expiry. Verify the full chain is served.",
-    validation: "Re-run the TLS scan and confirm only TLS 1.2/1.3 with strong cipher suites are negotiated, the chain validates end-to-end, and HSTS is present with the expected max-age.",
+    impact: "TLS configuration on the affected endpoint accepts a non-current protocol, weak cipher suite, or invalid certificate chain. Affected sessions can be downgraded, intercepted, or impersonated by an on-path attacker — exact reachable outcome depends on the specific weakness flagged (protocol version, cipher family, chain validity).",
+    cause: "TLS terminator (origin server, load balancer, or CDN) negotiates protocols/ciphers that no longer meet current baselines, or serves a certificate that is mis-issued, expired/near expiry, or missing the intermediate chain.",
+    remediation: "Disable TLS < 1.2 and remove the flagged weak cipher families (RC4, 3DES, CBC-mode SHA1, export, NULL). Enable HSTS with includeSubDomains; start with a short max-age, raise it after verifying no HTTP-only path remains. Re-issue any certificate that is mis-issued, near expiry, or missing intermediates.",
+    validation: "Re-run the TLS scan and confirm only TLS 1.2 / 1.3 with strong cipher suites are negotiated, the certificate chain validates end-to-end, and the HSTS header is present on HTTPS responses with the configured max-age.",
   },
   transport: {
-    impact: "Plaintext transport or weak TLS exposes traffic to interception and tampering on any network the user crosses.",
-    cause: "Endpoint is reachable over HTTP without redirect to HTTPS, or TLS configuration permits insecure protocols/ciphers.",
-    remediation: "Enforce HTTPS everywhere: 301-redirect HTTP → HTTPS at the edge, set HSTS with includeSubDomains; preload, and disable TLS < 1.2.",
-    validation: "Re-fetch the endpoint over HTTP and confirm a 301/308 to HTTPS. Confirm HSTS header is present on HTTPS responses.",
+    impact: "Endpoint is reachable over plaintext HTTP, or its TLS configuration permits a plaintext-fallback path. An on-path attacker on any hop the request crosses can observe and modify the request and response, including any credentials or session cookies in flight.",
+    cause: "Affected origin serves the route on port 80 without redirecting to HTTPS, or its HTTPS configuration permits an insecure protocol/cipher that lets a downgrade succeed.",
+    remediation: "301-redirect HTTP → HTTPS at the edge for every path on the affected origin. Set HSTS with includeSubDomains (and preload after verification). Disable TLS < 1.2 on the HTTPS listener.",
+    validation: "Request the endpoint over http:// and confirm a 301/308 to https://. Confirm the HTTPS response carries the HSTS header.",
   },
   "content-exposure": {
-    impact: "Sensitive content reachable from the public surface — directly leaks information that should require authentication or be removed entirely (backup files, debug pages, .git, environment dumps, internal API docs).",
-    cause: "Path is served by the web server / framework without an access check, or the deployment process did not strip the artifact from the production bundle.",
-    remediation: "Block the affected path at the edge or framework layer (return 404), and remove the artifact from the deployed asset bundle. Add the path pattern to a deny-list in the build/deploy pipeline so it cannot regress.",
-    validation: "Re-fetch the affected URL — response is 404 (or 403) and the leaked content is no longer accessible.",
+    impact: "Sensitive artifact is reachable from the public origin without authentication on the path observed. Direct data exposure for that path (typical examples: backup files, .git, .env, source maps, debug consoles, internal API docs, raw stack traces).",
+    cause: "Web server / framework serves the path without an access check, or the deployment artifact pipeline did not strip the file from the production bundle.",
+    remediation: "Return 404 (or 403) for the affected path at the edge or framework layer. Remove the artifact from the deployed bundle. Add the path pattern to a deny-list in the build/deploy pipeline so the regression is caught at release time.",
+    validation: "Re-fetch the affected URL and confirm a 404 (or 403) response with no leaked content in the body.",
   },
   "info-disclosure": {
-    impact: "Information leakage helps an attacker fingerprint the stack, locate hidden surface, or pull data that was not intended to be public.",
-    cause: "Response or page exposes internal data (server version, stack trace, internal hostnames, debug output, API keys, config) that should be stripped or guarded.",
-    remediation: "Strip the leaking response (server tokens, X-Powered-By, stack traces in production), redact sensitive values from logs/responses, and gate any debug/diagnostic surface behind authentication or remove it from production builds.",
-    validation: "Re-fetch the affected response and confirm the leaked tokens/values are no longer present.",
+    impact: "Response body or response headers expose runtime, dependency, or internal-state material that narrows attacker reconnaissance to the specific stack and surfaces hidden routes — typical leak categories: server / framework version banners, dependency version strings, stack traces, internal hostnames or file paths, debug output, accidental config or token values.",
+    cause: "Response handler emits internal state in production (default error page, debug middleware enabled, banner header not stripped), or templates/headers were not redacted before deployment.",
+    remediation: "Strip server-identifying response headers (Server, X-Powered-By, X-AspNet-Version, framework banners) at the edge or framework layer. Replace verbose error pages with generic responses in production. Gate any diagnostic / introspection surface behind authentication, or remove it from the production build.",
+    validation: "Re-fetch the affected response and confirm the leaked headers / strings / stack frames are absent from both headers and body.",
   },
   forms: {
-    impact: "Form submission surface is exposed to abuse — depending on the specific issue, this enables credential stuffing, CSRF, parameter tampering, or unauthenticated POST against state-changing actions.",
-    cause: "Form lacks CSRF token, accepts cross-origin submissions, or the handler trusts client-supplied fields without server-side validation.",
-    remediation: "Issue and validate per-session CSRF tokens on every state-changing form. Validate every server-side field (do not trust hidden inputs). Enforce same-origin via SameSite cookies and explicit Origin/Referer checks.",
-    validation: "Re-test: submitting the form without a valid CSRF token returns a 403, and submitting from a foreign Origin is rejected before any state change.",
+    impact: "Form-handling defect on the affected route. Specific exposed action depends on which control is missing: no CSRF token → cross-site state change executed with the victim's session; no Origin/Referer enforcement → same outcome via fetch; no server-side field validation → parameter tampering bypasses client-side rules; missing throttling on auth-adjacent forms → credential stuffing / enumeration.",
+    cause: "Form handler does not enforce one of: per-session CSRF token validation, Origin/Referer match against an allow-list, server-side field allow-list, or per-account/per-IP throttling on the action.",
+    remediation: "Issue and validate a per-session CSRF token on every state-changing submission. Reject submissions whose Origin/Referer is not on the allow-list. Validate every accepted field server-side against a typed schema (do not trust hidden inputs). Throttle credential / reset / signup endpoints per account and per IP.",
+    validation: "Re-test the affected form: submission without a valid CSRF token returns 403; submission from a foreign Origin is rejected before any state change; tampered fields outside the schema are rejected; throttled endpoints return 429 after the configured threshold.",
   },
   fingerprinting: {
-    impact: "Stack/version disclosure narrows the attacker's exploit search to known CVEs for the disclosed components — does not directly compromise but materially shortens reconnaissance.",
-    cause: "Server, framework, or library is returning version information in headers, error pages, or static assets.",
-    remediation: "Strip server tokens (Server, X-Powered-By, X-AspNet-Version) at the edge or framework layer. Override default error pages so they do not echo stack/framework details.",
-    validation: "Re-fetch a representative response and confirm the version-disclosing headers/strings are absent.",
+    impact: "Stack, framework, or dependency version is disclosed on the affected response — narrows the attacker's exploit search to known CVEs for the disclosed components and shortens the reconnaissance phase. Does not, on its own, grant access.",
+    cause: "Server, framework, or library emits version information in response headers, default error pages, static asset paths, or generated comments.",
+    remediation: "Strip version-bearing response headers (Server, X-Powered-By, X-AspNet-Version, X-Generator) at the edge or framework layer. Replace default error pages with generic templates. Remove version comments from generated HTML / JS bundles.",
+    validation: "Re-fetch a representative response and confirm the version-disclosing headers and body strings are absent.",
   },
   metadata: {
-    impact: "Missing or stale security metadata (security.txt, robots, well-known endpoints) reduces defensive surface and slows responsible-disclosure intake.",
-    cause: "Standard metadata file is not deployed, or contains stale contact / out-of-date references.",
-    remediation: "Publish a current security.txt at /.well-known/security.txt with valid Contact, Expires, and Encryption fields. Review and refresh on the same cadence as your security-team contact list.",
-    validation: "Re-fetch /.well-known/security.txt and confirm the file is present with current contact information and a non-expired Expires field.",
+    impact: "Standard discovery file at the affected well-known path is missing or stale. The defensive surface that file would normally provide is not in effect — for security.txt this is responsible-disclosure intake, for robots.txt this is crawl-control hinting, for other /.well-known/* paths it is the protocol the RFC defines.",
+    cause: "The file is not deployed at the affected path, or its contents are out of date for the format the path's RFC requires.",
+    remediation: "Publish (or refresh) the file at the affected path with values that conform to the format its RFC defines. For /.well-known/security.txt this means current Contact, future-dated Expires, and Canonical (RFC 9116). Review on the same cadence as the underlying contact / policy data.",
+    validation: "Re-fetch the affected path and confirm a 200 response with content that parses against the format the relevant RFC defines (e.g. for security.txt: Contact present, Expires future-dated).",
   },
 };
 
@@ -2936,14 +2936,14 @@ function _operatorPinpointRows(finding) {
   };
   push("Affected asset", finding.asset_name);
   push("Affected URL", finding.url);
-  push("Method", meta.method || meta.http_method);
-  push("Endpoint / route", meta.endpoint || meta.route || meta.path || fpc.location);
-  push("Parameter", meta.parameter || fpc.parameter);
-  push("Header", meta.header || meta.header_name || fpc.header);
-  push("Cookie", meta.cookie || meta.cookie_name || fpc.cookie);
-  push("Status code", meta.status_code);
-  push("Response type", meta.response_type || meta.content_type);
-  push("Scanner source", finding.source_scanner || finding.scanner);
+  push("HTTP method", meta.method || meta.http_method);
+  push("Affected route", meta.endpoint || meta.route || meta.path || fpc.location);
+  push("Affected parameter", meta.parameter || fpc.parameter);
+  push("Affected header", meta.header || meta.header_name || fpc.header);
+  push("Affected cookie", meta.cookie || meta.cookie_name || fpc.cookie);
+  push("Response status", meta.status_code);
+  push("Content-Type", meta.response_type || meta.content_type);
+  push("Scanner", finding.source_scanner || finding.scanner);
   push("Rule ID", finding.rule_id);
   push("CWE", meta.cwe);
   push("CVSS", meta.cvss);

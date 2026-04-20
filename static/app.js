@@ -2851,10 +2851,44 @@ const _TECH_BY_CATEGORY = {
     validation: "Re-test: the session identifier value changes after login, the Set-Cookie carries the required attributes, and no session token appears in URL / query / Referer in any captured request.",
   },
   tls: {
-    impact: "TLS configuration on the affected endpoint accepts a non-current protocol, weak cipher suite, or invalid certificate chain. Affected sessions can be downgraded, intercepted, or impersonated by an on-path attacker — exact reachable outcome depends on the specific weakness flagged (protocol version, cipher family, chain validity).",
-    cause: "TLS terminator (origin server, load balancer, or CDN) negotiates protocols/ciphers that no longer meet current baselines, or serves a certificate that is mis-issued, expired/near expiry, or missing the intermediate chain.",
-    remediation: "Disable TLS < 1.2 and remove the flagged weak cipher families (RC4, 3DES, CBC-mode SHA1, export, NULL). Enable HSTS with includeSubDomains; start with a short max-age, raise it after verifying no HTTP-only path remains. Re-issue any certificate that is mis-issued, near expiry, or missing intermediates.",
-    validation: "Re-run the TLS scan and confirm only TLS 1.2 / 1.3 with strong cipher suites are negotiated, the certificate chain validates end-to-end, and the HSTS header is present on HTTPS responses with the configured max-age.",
+    // Category-level fallback. Used only for TLS rule_ids that do not have
+    // a byRule override (e.g. testssl.* generic findings). Deliberately
+    // neutral: it does not list multiple failure modes in one sentence and
+    // it does not assume which TLS property the finding flagged.
+    impact: "TLS configuration on the affected endpoint deviates from the current baseline for the specific property flagged in this finding. Reachable consequence depends on which property is non-conformant and is not asserted here beyond the scanner's evidence.",
+    cause: "Configuration on the TLS terminator (origin, load balancer, or CDN) does not match the current baseline for the property the scanner flagged in this finding.",
+    remediation: "Apply the fix that corresponds to the specific TLS property flagged in this finding (protocol version, cipher suite, or certificate). Do not bundle unrelated TLS changes — address only what was reported.",
+    validation: "Re-test the affected endpoint with: HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); PORT=$(printf %s {url} | sed -E 's#https?://[^:/]+:?([0-9]*).*#\\1#'); echo | openssl s_client -connect \"$HOST:${PORT:-443}\" -servername \"$HOST\" </dev/null 2>/dev/null | head -40 — confirm the exact property flagged in the finding now satisfies the baseline.",
+    byRule: {
+      // No certificate served at all on the listener.
+      "tls.no_certificate": {
+        impact: "Affected HTTPS listener completes a TLS handshake without presenting a server certificate. Conforming clients cannot establish a trusted channel to this endpoint.",
+        cause: "The HTTPS listener on the affected origin is bound without a server certificate for the requested SNI hostname.",
+        remediation: "Bind a server certificate that matches the requested hostname to the HTTPS listener on the affected origin. No protocol or cipher change is implied by this finding.",
+        validation: "HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); echo | openssl s_client -connect \"$HOST:443\" -servername \"$HOST\" </dev/null 2>/dev/null | openssl x509 -noout -subject && echo PASS || echo FAIL — PASS only when a certificate is presented.",
+      },
+      // Current leaf certificate's notAfter is in the past.
+      "tls.certificate_expired": {
+        impact: "Certificate presented on the affected endpoint is past its notAfter date. Conforming clients reject the handshake or display a hard trust error.",
+        cause: "The current leaf certificate served by the affected listener has a notAfter date in the past; renewal did not complete before expiry.",
+        remediation: "Re-issue the leaf certificate for the affected hostname and deploy it to the listener. Repair the renewal automation (ACME / cert-manager / vendor pipeline) so the gap does not recur. Protocol and cipher configuration are not in scope of this finding.",
+        validation: "HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); echo | openssl s_client -connect \"$HOST:443\" -servername \"$HOST\" </dev/null 2>/dev/null | openssl x509 -noout -checkend 0 && echo PASS || echo FAIL — PASS only when the served certificate is currently valid.",
+      },
+      // Renewal-warning window: cert still valid but expiring imminently.
+      "tls.certificate_expiring_soon": {
+        impact: "Certificate on the affected endpoint expires within the renewal-warning window. The listener still completes handshakes today; without renewal before notAfter it will start failing them for conforming clients.",
+        cause: "Renewal of the leaf certificate served by the affected listener has not yet completed and the current certificate is approaching its notAfter date.",
+        remediation: "Trigger a renewal cycle for the affected certificate now and verify the renewal automation succeeded end-to-end. No protocol or cipher change is implied by this finding.",
+        validation: "HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); echo | openssl s_client -connect \"$HOST:443\" -servername \"$HOST\" </dev/null 2>/dev/null | openssl x509 -noout -checkend 2592000 && echo PASS || echo FAIL — PASS only when the served certificate is valid for at least 30 more days.",
+      },
+      // Chain does not validate against the system trust store.
+      "tls.certificate_invalid": {
+        impact: "Certificate chain presented on the affected endpoint does not validate against the system trust store. Conforming clients reject the handshake or surface a trust warning to the user.",
+        cause: "The leaf served by the affected listener is either issued for a hostname that does not match the requested SNI, or the intermediate chain served alongside it is incomplete or out of order.",
+        remediation: "Reconfigure the affected listener to serve the correct leaf certificate for the requested hostname together with the full, ordered intermediate chain. Re-issue the leaf if its subject / SAN does not cover the hostname. No protocol or cipher change is implied by this finding.",
+        validation: "HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); echo | openssl s_client -connect \"$HOST:443\" -servername \"$HOST\" -verify_return_error </dev/null 2>&1 | grep -E 'Verify return code: 0 \\(ok\\)' && echo PASS || echo FAIL — PASS only when the chain validates end-to-end.",
+      },
+    },
   },
   transport: {
     impact: "Endpoint is reachable over plaintext HTTP, or its TLS configuration permits a plaintext-fallback path. An on-path attacker on any hop the request crosses can observe and modify the request and response, including any credentials or session cookies in flight.",

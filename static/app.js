@@ -4317,10 +4317,12 @@ function renderAssetScanActions(detail) {
   `;
 }
 
+let _lastRenderedAssetId = null;
 function renderAssetDetail() {
   const detailEl = document.getElementById("asset-detail");
   const detail = state.assetDetail;
   if (!detail) {
+    _lastRenderedAssetId = null;
     detailEl.innerHTML = `
       <div class="empty-state">
         <span class="empty-state-icon">&#128274;</span>

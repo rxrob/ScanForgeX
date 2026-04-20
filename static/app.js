@@ -11488,6 +11488,7 @@ function bootApp() {
 }
 
 let _pollInterval = null;
+let _visibilityHooked = false;
 function startPolling() {
   if (_pollInterval) return;
   _pollInterval = window.setInterval(() => {
@@ -11496,6 +11497,15 @@ function startPolling() {
     loadData().catch(() => {});
     loadAlerts().catch(() => {});
   }, 30000);
+  if (!_visibilityHooked && typeof document !== "undefined") {
+    _visibilityHooked = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      if (!state.currentUser) return;
+      loadData().catch(() => {});
+      loadAlerts().catch(() => {});
+    });
+  }
 }
 
 setupAuthForms();

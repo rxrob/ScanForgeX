@@ -3836,7 +3836,7 @@ async function openShareModalScoped(opts) {
         method: "POST",
         body: JSON.stringify(body),
       });
-      const url = (result && result.share_url) || "";
+      const url = _withAudienceParam((result && result.share_url) || "");
       try { await navigator.clipboard.writeText(url); } catch (_) {}
       if (scopeType === "scan") setReportStatus(scopeId, "sent");
       flash("Share link created and copied to clipboard.");
@@ -3858,7 +3858,7 @@ function renderShareRow(share) {
   const accessLine = (share.access_count || 0) > 0
     ? `Opened ${share.access_count} time${share.access_count === 1 ? "" : "s"}`
     : "Not yet opened";
-  const url = share.share_url || `/share/${share.token}`;
+  const url = _withAudienceParam(share.share_url || `/share/${share.token}`);
   const escapedUrl = url.replace(/"/g, "&quot;");
   const actions = status === "active"
     ? `<button type="button" class="share-row-btn" data-copy-share="${escapedUrl}">Copy link</button>
@@ -4748,6 +4748,40 @@ function _audienceUrgency(tone, metricLabel) {
   return "Medium";
 }
 
+// Append the operator's currently-selected audience to a share URL so the
+// recipient lands on the same view (Executive / Technical / Simple). Pure
+// presentation: the share page reads ?view= and applies the audience class.
+// No backend or contract change. Idempotent — replaces an existing
+// view= param if one is already present.
+function _withAudienceParam(url, audience) {
+  const aud = _AUDIENCE_VALUES.includes(audience) ? audience : _currentAudience();
+  if (!url) return url;
+  try {
+    const u = new URL(url, window.location.origin);
+    u.searchParams.set("view", aud);
+    return u.toString();
+  } catch (_) {
+    // Best-effort string fallback for non-absolute URLs.
+    const sep = url.includes("?") ? "&" : "?";
+    return url.replace(/([?&])view=[^&]*&?/, "$1").replace(/[?&]$/, "") + sep + "view=" + encodeURIComponent(aud);
+  }
+}
+
+// Plain-language headline for Simple mode. The raw verdict string is
+// often phrased for security operators ("Hardening gaps remain —
+// immediate-action recommended"); a normal business owner needs a
+// one-line takeaway in their own words. Pure label translation — no
+// new scoring, no new analysis. Falls back to the verdict if tone
+// is unknown so we never lose information.
+function _simpleHeadline(tone, verdict) {
+  if (tone === "safe") return "Your site looks safe right now.";
+  if (tone === "critical") return "Your site needs urgent attention.";
+  if (tone === "warn" || tone === "warning" || tone === "elevated") {
+    return "Your site has fixes to make.";
+  }
+  return verdict || "We checked your site.";
+}
+
 function _threatHeroHtml(ts) {
   const tone = _threatTone(ts.verdict);
   const metric = ts.primary_metric || { value: 0, label: "" };
@@ -4766,14 +4800,14 @@ function _threatHeroHtml(ts) {
         <span class="audience-simple-card__urgency-label">Urgency</span>
         <span class="audience-simple-card__urgency-value">${escapeHtml(urgency)}</span>
       </div>
-      <h2 class="audience-simple-card__summary">${escapeHtml(ts.verdict || "")}</h2>
+      <h2 class="audience-simple-card__summary">${escapeHtml(_simpleHeadline(tone, ts.verdict))}</h2>
       <dl class="audience-simple-card__lines">
         <div>
           <dt>What this means</dt>
           <dd>${escapeHtml(ts.business_impact || ts.impact_line || "")}</dd>
         </div>
         <div>
-          <dt>What to do</dt>
+          <dt>What to do first</dt>
           <dd>${escapeHtml(ts.primary_action || "")}</dd>
         </div>
       </dl>
@@ -4807,17 +4841,17 @@ function _threatHeroHtml(ts) {
         </div>
         <dl class="threat-hero__lines">
           <div>
-            <dt>Exposure Summary</dt>
+            <dt>What's exposed</dt>
             <dd>${escapeHtml(ts.impact_line || "")}</dd>
           </div>
           <div>
-            <dt>Business Impact</dt>
+            <dt>If ignored</dt>
             <dd>${escapeHtml(ts.business_impact || "")}</dd>
           </div>
         </dl>
       </div>
       <footer class="threat-hero__action" data-audience-hide="simple">
-        <span class="threat-hero__action-label">Recommended Action</span>
+        <span class="threat-hero__action-label">Do this now</span>
         <p class="threat-hero__action-text">${escapeHtml(ts.primary_action || "")}</p>
       </footer>
     </section>
@@ -5893,6 +5927,9 @@ function _bindReportActions(root) {
         url = res?.share_url || res?.share?.share_url || "";
       }
       if (!url) throw new Error("No share URL returned");
+      // Pass operator's currently-selected audience so the recipient
+      // lands in the same view (Executive / Technical / Simple).
+      url = _withAudienceParam(url);
       try {
         await navigator.clipboard.writeText(url);
         flash("Share link copied to clipboard", true);

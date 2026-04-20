@@ -148,12 +148,48 @@
   .center-card .err { color: var(--high); min-height: 1.2em; font-size: 0.9rem; }
   .hidden { display: none !important; }
 
+  /* Audience switcher (Executive / Technical / Simple) — recipient can
+     re-skin the same report. The link the operator sent already carries
+     ?view=<audience> so the page opens in the right view. */
+  .aud-switcher { display: inline-flex; gap: 3px; padding: 3px; background: #f3f4f6; border: 1px solid #d1d5db; border-radius: 999px; margin: 14px 0 0; }
+  .aud-switcher button { background: transparent; border: 0; padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #4b5563; cursor: pointer; font-family: inherit; }
+  .aud-switcher button[aria-pressed="true"] { background: #ffffff; color: #111827; box-shadow: 0 1px 2px rgba(15,23,42,0.08); }
+  .aud-switcher button:hover { color: #111827; }
+
+  /* Per-audience visibility on the share page. Executive (default) hides
+     the technical detail (raw findings + technical appendix). Simple
+     collapses everything except cover + the plain-language card. */
+  body.audience-executive #evidence-panel,
+  body.audience-executive #appendix-panel { display: none !important; }
+  body.audience-simple #decision-panel,
+  body.audience-simple #exec-summary,
+  body.audience-simple #impact-panel,
+  body.audience-simple #next-steps-panel,
+  body.audience-simple #rem-panel,
+  body.audience-simple #action-panel,
+  body.audience-simple #trend-panel,
+  body.audience-simple #evidence-panel,
+  body.audience-simple #appendix-panel,
+  body.audience-simple #closing-panel { display: none !important; }
+  /* Simple-mode card lives between cover and the rest. Hidden unless
+     audience-simple is active. */
+  #aud-simple-card { display: none; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 26px 30px; margin-top: 18px; }
+  body.audience-simple #aud-simple-card { display: block; }
+  #aud-simple-card .urgency { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
+  #aud-simple-card .urgency--high { background: #fee2e2; color: #991b1b; }
+  #aud-simple-card .urgency--medium { background: #fef3c7; color: #b45309; }
+  #aud-simple-card .urgency--low { background: #dcfce7; color: #15803d; }
+  #aud-simple-card h2 { font-family: var(--font-display); font-size: 1.55rem; color: #111827; margin: 14px 0 16px; line-height: 1.25; }
+  #aud-simple-card dl { margin: 0; display: grid; gap: 14px; }
+  #aud-simple-card dt { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #6b7280; margin-bottom: 4px; }
+  #aud-simple-card dd { margin: 0; font-size: 15px; line-height: 1.6; color: #1f2937; }
+
   /* Print rules — File → Print or Save as PDF stays section-clean. */
   @media print {
     body { background: #ffffff; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .share-shell { max-width: none; }
     .cover { page-break-after: always; border: none; box-shadow: none; padding: 0 0 16px; }
-    .cover .actions, .no-print { display: none !important; }
+    .cover .actions, .no-print, .aud-switcher { display: none !important; }
     .panel, .risk-card { page-break-inside: avoid; break-inside: avoid; box-shadow: none; }
     .finding { page-break-inside: avoid; break-inside: avoid; }
   }
@@ -195,6 +231,26 @@
         <a href="#" id="print-link" onclick="window.print();return false;">Print / Save PDF</a>
         <a id="pdf-link" href="#" target="_blank" rel="noopener">Download PDF</a>
       </div>
+      <div class="aud-switcher no-print" role="tablist" aria-label="Report view">
+        <button type="button" data-share-audience="executive" role="tab" aria-pressed="true">Executive</button>
+        <button type="button" data-share-audience="technical" role="tab" aria-pressed="false">Technical</button>
+        <button type="button" data-share-audience="simple" role="tab" aria-pressed="false">Simple</button>
+      </div>
+    </section>
+
+    <!-- 1c. Plain-language Simple-mode card. Shown only when the recipient
+         picks "Simple" (or when ?view=simple is in the URL). All values
+         come from the existing share payload — no new analysis. -->
+    <section id="aud-simple-card" aria-label="Plain-language summary">
+      <div class="urgency urgency--medium" id="aud-simple-urgency">
+        <span>Urgency</span>
+        <strong id="aud-simple-urgency-val">—</strong>
+      </div>
+      <h2 id="aud-simple-headline">—</h2>
+      <dl>
+        <div><dt>What this means</dt><dd id="aud-simple-means">—</dd></div>
+        <div><dt>What to do first</dt><dd id="aud-simple-todo">—</dd></div>
+      </dl>
     </section>
 
     <!-- 1b. Decision Summary — readable in under 10 seconds -->
@@ -910,10 +966,83 @@
     renderDecisionPanel(data);
     renderActionPanel(data);
     renderClosingPanel(data);
+
+    // Plain-language Simple-mode card. Pulls only from the existing
+    // share payload — no new analysis. Card visibility is controlled
+    // purely by body.audience-simple via CSS.
+    renderSimpleCard(data);
+  }
+
+  // ─── Audience switcher (Executive / Technical / Simple) ─────────────
+  // Pure presentation: the same payload is re-skinned. Reads ?view=
+  // from the URL (set by the operator when they generated the share
+  // link) so the recipient lands on the right view by default.
+  function _shareAudience() {
+    try {
+      var qs = new URLSearchParams(window.location.search);
+      var v = String(qs.get("view") || "").toLowerCase();
+      if (v === "executive" || v === "technical" || v === "simple") return v;
+    } catch (e) {}
+    return "executive";
+  }
+  function _applyShareAudience(mode) {
+    var body = document.body;
+    body.classList.remove("audience-executive", "audience-technical", "audience-simple");
+    body.classList.add("audience-" + mode);
+    var btns = document.querySelectorAll("[data-share-audience]");
+    for (var i = 0; i < btns.length; i++) {
+      var v = btns[i].getAttribute("data-share-audience");
+      btns[i].setAttribute("aria-pressed", v === mode ? "true" : "false");
+    }
+    try {
+      var url = new URL(window.location.href);
+      url.searchParams.set("view", mode);
+      window.history.replaceState({}, "", url.toString());
+    } catch (e) {}
+  }
+  function _bindShareAudience() {
+    var btns = document.querySelectorAll("[data-share-audience]");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener("click", function(ev) {
+        _applyShareAudience(ev.currentTarget.getAttribute("data-share-audience"));
+      });
+    }
+  }
+  // Plain-language headline + urgency from the existing risk_rating.
+  function _simpleUrgencyFromRating(rating) {
+    var r = String(rating || "").toUpperCase();
+    if (r === "CRITICAL" || r === "HIGH") return "High";
+    if (r === "MEDIUM") return "Medium";
+    if (r === "LOW" || r === "MINIMAL") return "Low";
+    return "Medium";
+  }
+  function _simpleHeadlineFromRating(rating) {
+    var u = _simpleUrgencyFromRating(rating);
+    if (u === "High") return "Your site needs urgent attention.";
+    if (u === "Low") return "Your site looks safe right now.";
+    return "Your site has fixes to make.";
+  }
+  function renderSimpleCard(data) {
+    var rating = data && data.risk_rating;
+    var urgency = _simpleUrgencyFromRating(rating);
+    var headline = _simpleHeadlineFromRating(rating);
+    var means = String((data && data.what_this_means) || "").trim();
+    var steps = (data && data.recommended_next_steps) || [];
+    var todo = steps.length ? String(steps[0] || "").trim() : "";
+    if (!means) means = "We checked your site for the things attackers usually look for.";
+    if (!todo) todo = "Keep an eye on the site and re-check on your normal schedule.";
+    var pill = $("aud-simple-urgency");
+    pill.className = "urgency urgency--" + urgency.toLowerCase();
+    $("aud-simple-urgency-val").textContent = urgency;
+    $("aud-simple-headline").textContent = headline;
+    $("aud-simple-means").textContent = means;
+    $("aud-simple-todo").textContent = todo;
   }
 
   if (!token) { showError("Invalid share link."); return; }
   $("password-form").addEventListener("submit", unlock);
+  _bindShareAudience();
+  _applyShareAudience(_shareAudience());
   loadData();
 })();
 </script>

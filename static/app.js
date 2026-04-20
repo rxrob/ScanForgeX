@@ -2853,6 +2853,32 @@ const _TECH_BY_CATEGORY = {
   },
 };
 
+// Per-category template lookup. If the category entry exposes a `byRule`
+// dict, a per-rule_id override wins over the category-level string. The
+// {url} placeholder is substituted with the finding's affected URL,
+// shell-quoted so the operator can paste the validation command as-is.
+// Returns "" when neither a per-rule nor category-level template exists.
+function _shellQuote(s) {
+  return "'" + String(s == null ? "" : s).replace(/'/g, "'\\''") + "'";
+}
+function _techField(finding, key) {
+  const cat = String(finding.category || "").toLowerCase();
+  const entry = _TECH_BY_CATEGORY[cat];
+  if (!entry) return "";
+  const rid = String(finding.rule_id || "");
+  let raw = "";
+  if (entry.byRule && entry.byRule[rid] && entry.byRule[rid][key]) {
+    raw = entry.byRule[rid][key];
+  } else if (entry[key]) {
+    raw = entry[key];
+  }
+  if (!raw) return "";
+  if (raw.indexOf("{url}") !== -1) {
+    raw = raw.split("{url}").join(_shellQuote(finding.url));
+  }
+  return raw;
+}
+
 // Each helper PREFERS scanner-/finding-native fields when present and
 // only falls back to the per-category translation template. Returns ""
 // when neither source applies — the render path then omits that section
@@ -2862,9 +2888,7 @@ function _operatorImpact(finding) {
   const meta = finding.metadata || {};
   const native = meta.technical_impact || meta.impact;
   if (native && String(native).trim()) return String(native).trim();
-  const cat = String(finding.category || "").toLowerCase();
-  if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].impact;
-  return "";
+  return _techField(finding, "impact");
 }
 
 function _operatorRootCause(finding) {
@@ -2872,9 +2896,7 @@ function _operatorRootCause(finding) {
   if (meta.root_cause && String(meta.root_cause).trim()) {
     return String(meta.root_cause).trim();
   }
-  const cat = String(finding.category || "").toLowerCase();
-  if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].cause;
-  return "";
+  return _techField(finding, "cause");
 }
 
 function _operatorRemediation(finding) {
@@ -2884,18 +2906,14 @@ function _operatorRemediation(finding) {
   if (finding.recommendation && String(finding.recommendation).trim()) {
     return String(finding.recommendation).trim();
   }
-  const cat = String(finding.category || "").toLowerCase();
-  if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].remediation;
-  return "";
+  return _techField(finding, "remediation");
 }
 
 function _operatorValidation(finding) {
   const meta = finding.metadata || {};
   const native = meta.validation || meta.how_to_verify || meta.verification;
   if (native && String(native).trim()) return String(native).trim();
-  const cat = String(finding.category || "").toLowerCase();
-  if (_TECH_BY_CATEGORY[cat]) return _TECH_BY_CATEGORY[cat].validation;
-  return "";
+  return _techField(finding, "validation");
 }
 
 // Scanner-native references (CWE/OWASP/MDN URLs etc.). Returns a list of

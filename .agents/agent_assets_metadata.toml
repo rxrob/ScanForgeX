@@ -12,3 +12,9 @@ id = "7hNyTPqshj4yyTCnwrwZH"
 uri = "file://exports/sitewatch_technical_hardening_summary.pdf"
 type = "pdf"
 title = "SiteWatch Technical Card Hardening Summary"
+
+[[outputs]]
+id = "xKLi0l4P9bybbrxpgWRgJ"
+uri = "file://exports/sitewatch_tls_refinement.pdf"
+type = "pdf"
+title = "SiteWatch TLS Category Refinement"

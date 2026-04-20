@@ -770,9 +770,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path == "/api/dashboard":
-            if not self._require_permission("dashboard.view"):
+            user = self._require_permission("dashboard.view")
+            if not user:
                 return
-            self._json_response(self.server.state.database.dashboard_summary())
+            self._json_response(self.server.state.database.dashboard_summary(
+                viewer_user_id=user.get("user_id"),
+                viewer_role=user.get("role"),
+            ))
             return
 
         if parsed_url.path == "/api/test-target":
@@ -794,9 +798,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path == "/api/assets":
-            if not self._require_permission("asset.view"):
+            user = self._require_permission("asset.view")
+            if not user:
                 return
-            self._json_response({"assets": self.server.state.database.list_assets()})
+            self._json_response({"assets": self.server.state.database.list_assets(
+                viewer_user_id=user.get("user_id"),
+                viewer_role=user.get("role"),
+            )})
             return
 
         if parsed_url.path == "/api/clients":
@@ -872,7 +880,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             })
             return
         if parsed_url.path.startswith("/api/assets/"):
-            if not self._require_permission("asset.view"):
+            user = self._require_permission("asset.view")
+            if not user:
                 return
             if parsed_url.path.endswith("/verification"):
                 self._asset_verification_detail(parsed_url.path)
@@ -881,7 +890,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_url.path == "/api/scans":
-            if not self._require_permission("scan.view"):
+            user = self._require_permission("scan.view")
+            if not user:
                 return
             params = parse_qs(parsed_url.query)
             try:
@@ -889,19 +899,27 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             except (ValueError, TypeError):
                 self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
                 return
-            # IDOR hardening — when asset_id is supplied, confirm the
-            # asset exists. Without this, list_scans(asset_id=X)
-            # silently returns rows where asset_id=X regardless of
-            # ownership; today X is empty for unknown ids, but the
-            # moment a second tenant's asset is created with that id,
-            # this endpoint would leak their scans to anyone passing
-            # the right number.
-            if asset_id is not None and not self.server.state.database.get_asset(asset_id):
-                self._json_error("not_found", "Asset not found",
-                                 category="not_found", phase="request",
-                                 status=HTTPStatus.NOT_FOUND)
-                return
-            self._json_response({"scans": self.server.state.database.list_scans(asset_id)})
+            db = self.server.state.database
+            # Buyer-trial F-02 fix: when asset_id is supplied, the asset must
+            # exist AND belong to the caller (admins bypass). Without this
+            # guard, a non-admin could pass another tenant's asset_id and get
+            # a 200 with their scans — the original /api/scans isolation gap.
+            if asset_id is not None:
+                if not db.get_asset(asset_id):
+                    self._json_error("not_found", "Asset not found",
+                                     category="not_found", phase="request",
+                                     status=HTTPStatus.NOT_FOUND)
+                    return
+                if not db.user_can_access_asset(asset_id, user.get("user_id"), user.get("role")):
+                    self._json_error("not_found", "Asset not found",
+                                     category="not_found", phase="request",
+                                     status=HTTPStatus.NOT_FOUND)
+                    return
+            self._json_response({"scans": db.list_scans(
+                asset_id,
+                viewer_user_id=user.get("user_id"),
+                viewer_role=user.get("role"),
+            )})
             return
 
         if parsed_url.path.startswith("/api/scan-groups/"):
@@ -920,7 +938,22 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             # group ids that don't exist. Reject unknown group ids
             # with 404 so the endpoint can't be used as an oracle and
             # so future tenants' group ids can't be probed.
-            if not self.server.state.database.list_scans_by_group(group_id):
+            _group_scans = self.server.state.database.list_scans_by_group(group_id)
+            if not _group_scans:
+                self._json_error("not_found", "Scan group not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+                return
+            # Buyer-trial F-02: a scan group bundles per-scanner runs over
+            # one or more assets. Non-admin callers must own every member
+            # asset, otherwise the group payload would expose foreign
+            # findings. Uniform 404 to avoid an existence oracle.
+            _u = self._current_user or {}
+            _uid = _u.get("user_id") or _u.get("id")
+            _role = _u.get("role")
+            _asset_ids = {int(s["asset_id"]) for s in _group_scans if s.get("asset_id")}
+            if any(not self.server.state.database.user_can_access_asset(_aid, _uid, _role)
+                   for _aid in _asset_ids):
                 self._json_error("not_found", "Scan group not found",
                                  category="not_found", phase="request",
                                  status=HTTPStatus.NOT_FOUND)
@@ -970,7 +1003,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             if parsed_url.path.endswith("/shares"):
                 self._list_report_shares(parsed_url.path)
                 return
-            if not self._require_permission("scan.view"):
+            user = self._require_permission("scan.view")
+            if not user:
                 return
             try:
                 scan_id = int(parsed_url.path.rsplit("/", 1)[-1])
@@ -980,6 +1014,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             scan = self.server.state.database.get_scan_detail(scan_id)
             if not scan:
                 self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
+                return
+            # Buyer-trial F-02 fix: cross-tenant scan probe must 404.
+            if not self.server.state.database.user_can_access_asset(
+                int(scan["asset_id"]), user.get("user_id"), user.get("role")
+            ):
+                self._json_error("scan_not_found", "Scan not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
                 return
             self._json_response(self._scan_detail_payload(scan))
             return
@@ -1011,9 +1053,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                  category="validation", phase="request")
                 return
             db = self.server.state.database
-            # IDOR hardening — verify asset existence before scoping
-            # the recommendations query, matching /api/scans + trust.
-            if asset_id is not None and not db.get_asset(asset_id):
+            # Buyer-trial F-02: ownership-gate per-asset queries; without
+            # the check non-admins can read foreign open-finding-derived
+            # recommendations. Uniform 404 to avoid existence oracle.
+            if not self._require_asset_id_for_non_admin(asset_id):
+                return
+            _u = self._current_user or {}
+            if asset_id is not None and not db.user_can_access_asset(
+                    asset_id, _u.get("user_id") or _u.get("id"), _u.get("role")):
                 self._json_error("not_found", "Asset not found",
                                  category="not_found", phase="request",
                                  status=HTTPStatus.NOT_FOUND)
@@ -1052,8 +1099,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             # authorization decision and becomes a horizontal-privesc
             # landmine the moment a second tenant exists. Match the
             # /api/trust/snapshot pattern (already returned 404 here).
+            if not self._require_asset_id_for_non_admin(asset_id):
+                return
             if asset_id is not None:
-                if not db.get_asset(asset_id):
+                _u = self._current_user or {}
+                if not db.user_can_access_asset(
+                        asset_id, _u.get("user_id") or _u.get("id"), _u.get("role")):
                     self._json_error("not_found", "Asset not found",
                                       category="not_found", phase="request",
                                       status=HTTPStatus.NOT_FOUND)
@@ -1111,7 +1162,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                      category="validation", phase="request")
                     return
             db = self.server.state.database
-            if asset_id is not None and not db.get_asset(asset_id):
+            if not self._require_asset_id_for_non_admin(asset_id):
+                return
+            _u = self._current_user or {}
+            if asset_id is not None and not db.user_can_access_asset(
+                    asset_id, _u.get("user_id") or _u.get("id"), _u.get("role")):
                 self._json_error("not_found", "Asset not found",
                                  category="not_found", phase="request",
                                  status=HTTPStatus.NOT_FOUND)
@@ -1145,7 +1200,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                      category="validation", phase="request")
                     return
             db = self.server.state.database
-            if asset_id is not None and not db.get_asset(asset_id):
+            if not self._require_asset_id_for_non_admin(asset_id):
+                return
+            _u = self._current_user or {}
+            if asset_id is not None and not db.user_can_access_asset(
+                    asset_id, _u.get("user_id") or _u.get("id"), _u.get("role")):
                 self._json_error("not_found", "Asset not found",
                                  category="not_found", phase="request",
                                  status=HTTPStatus.NOT_FOUND)
@@ -1182,7 +1241,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                      category="validation", phase="request")
                     return
             db = self.server.state.database
-            if asset_id is not None and not db.get_asset(asset_id):
+            if not self._require_asset_id_for_non_admin(asset_id):
+                return
+            _u = self._current_user or {}
+            if asset_id is not None and not db.user_can_access_asset(
+                    asset_id, _u.get("user_id") or _u.get("id"), _u.get("role")):
                 self._json_error("not_found", "Asset not found",
                                  category="not_found", phase="request",
                                  status=HTTPStatus.NOT_FOUND)
@@ -1225,7 +1288,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                                      category="validation", phase="request")
                     return
             db = self.server.state.database
-            if asset_id is not None and not db.get_asset(asset_id):
+            if not self._require_asset_id_for_non_admin(asset_id):
+                return
+            _u = self._current_user or {}
+            if asset_id is not None and not db.user_can_access_asset(
+                    asset_id, _u.get("user_id") or _u.get("id"), _u.get("role")):
                 self._json_error("not_found", "Asset not found",
                                  category="not_found", phase="request",
                                  status=HTTPStatus.NOT_FOUND)
@@ -1250,7 +1317,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed_url.path == "/api/remediation/tasks":
             # Step 8 — global Tasks view. Treats every open / in_progress /
             # regressed finding as a task and joins the asset name for display.
-            if not self._require_permission("finding.view"):
+            user = self._require_permission("finding.view")
+            if not user:
                 return
             params = parse_qs(parsed_url.query)
             status = params.get("status", [None])[0] or None
@@ -1260,14 +1328,25 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             except (ValueError, TypeError):
                 self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
                 return
-            tasks = self.server.state.database.list_remediation_tasks(
+            db = self.server.state.database
+            # Buyer-trial F-01 fix: verify ownership when an asset_id filter
+            # is supplied; uniform 404 prevents id-probing.
+            if asset_id is not None and not db.user_can_access_asset(
+                    asset_id, user.get("user_id"), user.get("role")):
+                self._json_error("not_found", "Asset not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+                return
+            tasks = db.list_remediation_tasks(
                 status=status, quick_filter=quick_filter, asset_id=asset_id,
+                viewer_user_id=user.get("user_id"), viewer_role=user.get("role"),
             )
             self._json_response({"tasks": tasks, "count": len(tasks)})
             return
 
         if parsed_url.path == "/api/findings":
-            if not self._require_permission("finding.view"):
+            user = self._require_permission("finding.view")
+            if not user:
                 return
             params = parse_qs(parsed_url.query)
             severity = params.get("severity", [None])[0] or None
@@ -1277,22 +1356,31 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             except (ValueError, TypeError):
                 self._json_error("invalid_asset_id", "Invalid asset id", category="validation", phase="request")
                 return
-            # IDOR hardening — verify asset existence before scoping
-            # findings, matching /api/scans + trust endpoints.
-            if asset_id is not None and not self.server.state.database.get_asset(asset_id):
-                self._json_error("not_found", "Asset not found",
-                                 category="not_found", phase="request",
-                                 status=HTTPStatus.NOT_FOUND)
-                return
+            db = self.server.state.database
+            # Buyer-trial F-02 fix: verify asset exists AND is owned by the
+            # caller; otherwise 404 (matches /api/scans and trust endpoints).
+            if asset_id is not None:
+                if not db.get_asset(asset_id):
+                    self._json_error("not_found", "Asset not found",
+                                     category="not_found", phase="request",
+                                     status=HTTPStatus.NOT_FOUND)
+                    return
+                if not db.user_can_access_asset(asset_id, user.get("user_id"), user.get("role")):
+                    self._json_error("not_found", "Asset not found",
+                                     category="not_found", phase="request",
+                                     status=HTTPStatus.NOT_FOUND)
+                    return
             remediation_status = params.get("remediation_status", [None])[0] or None
             assignee_uid_raw = params.get("assignee_user_id", [""])[0]
             assignee_user_id = int(assignee_uid_raw) if assignee_uid_raw.isdigit() else None
-            findings = self.server.state.database.list_findings(
+            findings = db.list_findings(
                 severity=severity,
                 asset_id=asset_id,
                 query=query,
                 remediation_status=remediation_status,
                 assignee_user_id=assignee_user_id,
+                viewer_user_id=user.get("user_id"),
+                viewer_role=user.get("role"),
             )
             self._json_response({"findings": findings})
             return
@@ -1304,6 +1392,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 finding_id = int(parsed_url.path.split("/")[3])
             except (IndexError, ValueError):
                 self._json_error("invalid_id", "Invalid finding ID", status=HTTPStatus.BAD_REQUEST)
+                return
+            # Buyer-trial F-02: enforce ownership on finding-id history reads.
+            if not self._load_authorized_finding(finding_id):
                 return
             data = self.server.state.database.get_finding_history(finding_id)
             self._json_response(data)
@@ -1405,7 +1496,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
 
     def _create_asset(self) -> None:
-        if not self._require_permission("asset.manage"):
+        creator = self._require_permission("asset.manage")
+        if not creator:
             return
         # Anti-abuse: cap asset creation per user. A normal onboarding
         # flow creates a handful of assets; 10/min is generous and stops
@@ -1569,6 +1661,10 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 environment=environment,
                 verification_token=generate_verification_token(),
                 verification_status="unverified",
+                # Buyer-trial F-01 fix: stamp the asset with the
+                # creating user's id so list/detail tenant scoping
+                # has a column to filter on.
+                owner_user_id=int(creator.get("user_id")) if creator.get("user_id") else None,
             )
         except Exception as exc:
             self._json_error("asset_create_failed", str(exc), category="validation", phase="request")
@@ -1668,6 +1764,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if not asset:
             self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
             return
+        # Buyer-trial F-02 fix: cross-tenant asset probe must 404.
+        user = self._current_user or {}
+        if not self.server.state.database.user_can_access_asset(
+            asset_id, user.get("user_id"), user.get("role")
+        ):
+            self._json_error("asset_not_found", "Asset not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
         self._json_response(self._asset_payload(asset))
 
     def _asset_verification_detail(self, raw_path: str) -> None:
@@ -1679,6 +1784,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if not asset:
             self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
             return
+        # Buyer-trial F-02: cross-tenant verification probe must 404, just
+        # like the sibling /api/assets/<id> route.
+        user = self._current_user or {}
+        if not self.server.state.database.user_can_access_asset(
+                asset_id, user.get("user_id"), user.get("role")):
+            self._json_error("asset_not_found", "Asset not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
         payload = self._asset_payload(asset)
         self._json_response(
             {
@@ -1689,7 +1803,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         )
 
     def _run_asset_verification(self, raw_path: str) -> None:
-        if not self._require_permission("asset.manage"):
+        user = self._require_permission("asset.manage")
+        if not user:
             return
         asset_id = self._parse_asset_id(raw_path, suffix="verify")
         if asset_id is None:
@@ -1700,6 +1815,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         asset = self.server.state.database.get_asset(asset_id)
         if not asset:
             self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+        # Buyer-trial F-02: cross-tenant verification mutation must 404.
+        if not self.server.state.database.user_can_access_asset(
+                asset_id, user.get("user_id"), user.get("role")):
+            self._json_error("asset_not_found", "Asset not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
             return
 
         try:
@@ -1894,6 +2016,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                              category="not_found", phase="request",
                              status=HTTPStatus.NOT_FOUND)
             return
+        # Buyer-trial F-02: cross-tenant cancel must 404 — without this
+        # any scan.create holder could stop another tenant's scans.
+        if not db.user_can_access_asset(int(scan["asset_id"]),
+                                        user.get("user_id") or user.get("id"),
+                                        user.get("role")):
+            self._json_error("scan_not_found", "Scan not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
         result = self.server.state.scan_manager.request_cancel(scan_id)
         self._audit("scan.cancel", "scan", str(scan_id), metadata={
             "in_process": result.get("in_process"),
@@ -1922,6 +2053,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         original = db.get_scan(scan_id)
         if not original:
             self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
+            return
+        # Buyer-trial F-02: cross-tenant retry must 404.
+        _u = self._current_user or {}
+        if not db.user_can_access_asset(int(original["asset_id"]),
+                                        _u.get("user_id") or _u.get("id"),
+                                        _u.get("role")):
+            self._json_error("scan_not_found", "Scan not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
             return
         asset = db.get_asset(int(original["asset_id"]))
         if not asset:
@@ -1961,6 +2101,18 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         members = db.list_scans_by_group(group_id)
         if not members:
             self._json_error("group_not_found", "Scan group not found", category="not_found", phase="request")
+            return
+        # Buyer-trial F-02: caller must own every member asset, otherwise
+        # group-retry would let foreign tenants requeue our scans (or be
+        # used as a probe). Uniform 404 to avoid a group-id oracle.
+        _u = self._current_user or {}
+        _uid = _u.get("user_id") or _u.get("id")
+        _role = _u.get("role")
+        _asset_ids = {int(m["asset_id"]) for m in members if m.get("asset_id")}
+        if any(not db.user_can_access_asset(_aid, _uid, _role) for _aid in _asset_ids):
+            self._json_error("group_not_found", "Scan group not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
             return
         affected_statuses = {"failed", "skipped", "partial_complete"}
         retried: list[dict[str, Any]] = []
@@ -2016,6 +2168,16 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         asset = self.server.state.database.get_asset(int(asset_id))
         if not asset:
             self._json_error("asset_not_found", "Asset not found", category="not_found", phase="request")
+            return
+        # Buyer-trial F-02: cross-tenant scan queueing must 404. Without
+        # this check any user with scan.create can submit jobs against
+        # foreign assets (which also exfils host info via the result).
+        _u = self._current_user or {}
+        if not self.server.state.database.user_can_access_asset(
+                int(asset_id), _u.get("user_id") or _u.get("id"), _u.get("role")):
+            self._json_error("asset_not_found", "Asset not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
             return
 
         if not self.server.state.config.is_host_allowed(asset.get("host")):
@@ -2457,6 +2619,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
             return
+        # Buyer-trial F-02: cross-tenant status mutation must 404.
+        if not self._load_authorized_finding(finding_id):
+            return
         body = self._read_json_body()
         if not body or "status" not in body:
             self._json_error("missing_status", "status is required", category="validation", phase="request")
@@ -2511,6 +2676,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             finding_id = int(path.split("/")[3])
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
+            return
+        # Buyer-trial F-02: cross-tenant assignee mutation must 404.
+        if not self._load_authorized_finding(finding_id):
             return
         body = self._read_json_body()
         if body is None:
@@ -2572,6 +2740,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
             return
+        # Buyer-trial F-02: cross-tenant comment must 404.
+        if not self._load_authorized_finding(finding_id):
+            return
         self._audit("finding.comment", "finding", str(finding_id))
         body = self._read_json_body()
         if not body or not str(body.get("text", "")).strip():
@@ -2592,9 +2763,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
             return
-        finding = self.server.state.database.get_finding_by_id(finding_id)
+        # Buyer-trial F-02: gated load (handles missing AND cross-tenant).
+        finding = self._load_authorized_finding(finding_id)
         if not finding:
-            self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
             return
         rem_status = finding.get("remediation_status") or "open"
         if rem_status not in ("fixed", "verified"):
@@ -2633,9 +2804,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
             return
         self._audit("finding.ticket_create_attempt", "finding", str(finding_id))
-        finding = self.server.state.database.get_finding_by_id(finding_id)
+        # Buyer-trial F-02: gated load (handles missing AND cross-tenant).
+        finding = self._load_authorized_finding(finding_id)
         if not finding:
-            self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
             return
         body = self._read_json_body()
         provider = str(body.get("provider", "")).strip() if body else ""
@@ -2813,9 +2984,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid finding id", category="validation", phase="request")
             return
-        finding = self.server.state.database.get_finding_by_id(finding_id)
+        # Buyer-trial F-02: gated load (handles missing AND cross-tenant).
+        finding = self._load_authorized_finding(finding_id)
         if not finding:
-            self._json_error("not_found", "Finding not found", status=HTTPStatus.NOT_FOUND)
             return
         provider = finding.get("ticket_provider", "")
         ticket_id_val = finding.get("ticket_id", "")
@@ -2895,9 +3066,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_body", "Request body must be a JSON object", category="validation", phase="request")
             return
         force = bool(body.get("force", False))
-        finding = self.server.state.database.get_finding_by_id(finding_id)
+        # Buyer-trial F-02: gated load (handles missing AND cross-tenant).
+        finding = self._load_authorized_finding(finding_id)
         if not finding:
-            self._json_error("not_found", "Finding not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
             return
         if not ai_service.is_configured():
             self._json_error(
@@ -2970,9 +3141,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self._json_error("invalid_body", "Request body must be a JSON object", category="validation", phase="request")
             return
-        finding = self.server.state.database.get_finding_by_id(finding_id)
+        # Buyer-trial F-02: gated load (handles missing AND cross-tenant).
+        finding = self._load_authorized_finding(finding_id)
         if not finding:
-            self._json_error("not_found", "Finding not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
             return
         # Accept either {suggestion: {...}} or top-level fields.
         sug_in = body.get("suggestion") if isinstance(body.get("suggestion"), dict) else body
@@ -3026,6 +3197,10 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if not scan:
             self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
             return
+        # Buyer-trial F-02: cross-tenant share creation must 404 instead
+        # of letting an analyst mint a share token for someone else's scan.
+        if not self._scan_export_authorized(scan):
+            return
 
         # Optional expiration: hours-from-now or ISO timestamp.
         expires_at: str | None = None
@@ -3075,6 +3250,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_scan_id", "Invalid scan id", category="validation", phase="request")
             return
+        # Buyer-trial F-02: cross-tenant share enumeration must 404.
+        scan = self.server.state.database.get_scan_detail(scan_id)
+        if not scan or not self._scan_export_authorized(scan):
+            if scan is None:
+                self._json_error("scan_not_found", "Scan not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+            return
         shares = self.server.state.database.list_report_shares(scan_id)
         for s in shares:
             s["status"] = self.server.state.database.share_status(s)
@@ -3091,6 +3274,23 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             share_id = int(parts[5])
         except (ValueError, IndexError):
             self._json_error("invalid_id", "Invalid id", category="validation", phase="request")
+            return
+        # Buyer-trial F-02: cross-tenant share revocation must 404 AND the
+        # share_id must actually belong to this scan (else an analyst could
+        # combine an authorized scan_id with a guessed share_id from another
+        # tenant).
+        scan = self.server.state.database.get_scan_detail(scan_id)
+        if not scan or not self._scan_export_authorized(scan):
+            if scan is None:
+                self._json_error("scan_not_found", "Scan not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+            return
+        scoped_shares = self.server.state.database.list_report_shares(scan_id)
+        if not any(int(s.get("id", 0)) == share_id for s in scoped_shares):
+            self._json_error("not_found", "Share not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
             return
         ok = self.server.state.database.revoke_report_share(share_id)
         if not ok:
@@ -3157,6 +3357,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_scope_id", "scope_id is required",
                              category="validation", phase="request")
             return
+        # Buyer-trial F-02: cross-tenant share creation must 404.
+        if not self._share_scope_authorized(scope_type, scope_id):
+            return
         exp = self._resolve_expires_at(body)
         if isinstance(exp, tuple):
             self._json_error("invalid_expiration", exp[1],
@@ -3208,6 +3411,19 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_scope", "scope_type must be one of scan|asset|client",
                              category="validation", phase="request")
             return
+        # Buyer-trial F-02: a non-admin must not enumerate every share on
+        # the platform. When a scope is supplied, gate by ownership;
+        # otherwise restrict the open-ended listing to admins.
+        user = self._current_user or {}
+        if (user.get("role") or "") != "admin":
+            if scope_type and scope_id is not None:
+                if not self._share_scope_authorized(scope_type, scope_id):
+                    return
+            else:
+                self._json_error("forbidden", "scope_type and scope_id are required",
+                                 category="authorization", phase="request",
+                                 status=HTTPStatus.FORBIDDEN)
+                return
         shares = self.server.state.database.list_shares(scope_type=scope_type, scope_id=scope_id)
         for s in shares:
             s["status"] = self.server.state.database.share_status(s)
@@ -3222,6 +3438,18 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         except (ValueError, IndexError):
             self._json_error("invalid_share_id", "Invalid share id",
                              category="validation", phase="request")
+            return
+        # Buyer-trial F-02: cross-tenant revocation must 404. Look up the
+        # share row to recover its scope, then run the same scope check.
+        share_rows = self.server.state.database.list_shares()
+        share = next((s for s in share_rows if int(s.get("id", 0)) == share_id), None)
+        if not share:
+            self._json_error("share_not_found", "Share not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        if not self._share_scope_authorized(str(share.get("scope_type") or "scan"),
+                                            int(share.get("scope_id") or 0)):
             return
         ok = self.server.state.database.revoke_report_share(share_id)
         if not ok:
@@ -3241,6 +3469,18 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_share_id", "Invalid share id",
                              category="validation", phase="request")
             return
+        # Buyer-trial F-02: cross-tenant access-log enumeration must 404.
+        # Resolve the share -> scope -> asset, then run the same scope check.
+        share_rows = self.server.state.database.list_shares()
+        share = next((s for s in share_rows if int(s.get("id", 0)) == share_id), None)
+        if not share:
+            self._json_error("share_not_found", "Share not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        if not self._share_scope_authorized(str(share.get("scope_type") or "scan"),
+                                            int(share.get("scope_id") or 0)):
+            return
         events = self.server.state.database.list_share_access(share_id, limit=100)
         self._json_response({"events": events})
 
@@ -3251,8 +3491,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
         Idempotent: if a demo asset already exists, returns it unchanged. Only
         admins can trigger this so it can't be abused by lower-priv accounts.
+        Buyer-trial F-02: tightened to admin-only — `asset.manage` is held by
+        analysts, but the demo seed reads/writes globally and would let any
+        analyst observe (or destroy) another tenant's pre-existing demo data.
         """
-        if not self._require_permission("asset.manage"):
+        if not self._require_admin():
             return
         db = self.server.state.database
         existing = next((a for a in db.list_assets()
@@ -3267,6 +3510,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
 
         user = self._current_user or {}
+        # Buyer-trial F-02: stamp the seeding admin's id as the demo asset
+        # owner so it doesn't become a NULL-owner cross-tenant island.
         asset = db.create_asset(
             "Demo · example.com",
             "https://example.com",
@@ -3277,6 +3522,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             verification_status="verified",
             verification_method="demo seed",
             verified_at=utc_now(),
+            owner_user_id=int(user.get("user_id")) if user.get("user_id") else None,
         )
 
         scan = db.create_scan(
@@ -3328,8 +3574,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def _unseed_demo_workspace(self) -> None:
         """Cascade-delete the seeded demo asset(s) plus any example.com
         sample data left behind from earlier sessions.  Admin-only.
+        Buyer-trial F-02: tightened to admin-only (was `asset.manage`,
+        which analysts hold) — delete_demo_workspace is unscoped and
+        would otherwise let any analyst destroy another tenant's demo
+        records.
         """
-        if not self._require_permission("asset.manage"):
+        if not self._require_admin():
             return
         db = self.server.state.database
         counts = db.delete_demo_workspace()
@@ -4392,6 +4642,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return self.server.state.database.get_asset(int(existing["id"])) or existing
 
         parsed = urlparse(base_url)
+        # Buyer-trial F-02: stamp the bootstrap admin as owner so the
+        # validation target isn't a NULL-owner cross-tenant island. The
+        # endpoints that rely on this asset (system test-scan) are admin-
+        # only, so admin ownership is the right semantic.
+        admin_owner = next(
+            (int(u["id"]) for u in self.server.state.database.list_users()
+             if (u.get("role") or "") == "admin"),
+            None,
+        )
         asset = self.server.state.database.create_asset(
             name="Safe Validation Target",
             base_url=base_url,
@@ -4406,6 +4665,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             verification_method="system-test-target",
             verification_checked_at=utc_now(),
             verified_at=utc_now(),
+            owner_user_id=admin_owner,
         )
         return asset
 
@@ -4481,6 +4741,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if not scan:
             self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
             return
+        # Buyer-trial F-02 / F-06 fix: deny cross-tenant export with 404.
+        if not self._scan_export_authorized(scan):
+            return
         export_payload = self._scan_report_export(scan)
         self._file_response(
             json.dumps(with_contract_version(export_payload), indent=2).encode("utf-8"),
@@ -4497,6 +4760,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         scan = self.server.state.database.get_scan_detail(scan_id)
         if not scan:
             self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
+            return
+        if not self._scan_export_authorized(scan):
             return
         detail = self._scan_detail_payload(scan)
         qs = parse_qs(parsed.query)
@@ -4518,6 +4783,8 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         scan = self.server.state.database.get_scan_detail(scan_id)
         if not scan:
             self._json_error("scan_not_found", "Scan not found", category="not_found", phase="request")
+            return
+        if not self._scan_export_authorized(scan):
             return
         report = self._scan_report_export(scan)
         summary = report["summary"]
@@ -4601,6 +4868,124 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             content_type="text/plain; charset=utf-8",
             filename=f"sitewatch-scan-{scan_id}.txt",
         )
+
+    def _scan_export_authorized(self, scan: dict[str, Any]) -> bool:
+        """Buyer-trial F-02 / F-06 helper: deny cross-tenant exports.
+
+        Returns True when the current user owns the scan's parent asset
+        (or is admin); otherwise emits a 404 (mirroring the detail route's
+        non-disclosure pattern) and returns False so the caller can bail
+        out cleanly.
+        """
+        user = self._current_user or {}
+        db = self.server.state.database
+        if db.user_can_access_asset(int(scan["asset_id"]),
+                                    user.get("user_id"), user.get("role")):
+            return True
+        self._json_error("scan_not_found", "Scan not found",
+                         category="not_found", phase="request",
+                         status=HTTPStatus.NOT_FOUND)
+        return False
+
+    def _finding_authorized(self, finding: dict[str, Any]) -> bool:
+        """Buyer-trial F-02 helper: cross-tenant finding probe must 404."""
+        user = self._current_user or {}
+        db = self.server.state.database
+        if db.user_can_access_asset(int(finding["asset_id"]),
+                                    user.get("user_id"), user.get("role")):
+            return True
+        self._json_error("not_found", "Finding not found",
+                         category="not_found", phase="request",
+                         status=HTTPStatus.NOT_FOUND)
+        return False
+
+    def _require_asset_id_for_non_admin(self, asset_id: int | None) -> bool:
+        """Buyer-trial F-02 workspace-aggregate gate.
+
+        Trust/attack-chain/fix-plan/threat/exec-summary/protection
+        endpoints accept an optional ``asset_id``. When omitted they
+        synthesize over all findings — which leaks cross-tenant data
+        for non-admin callers. Require ``asset_id`` for non-admins;
+        admins keep the workspace view. Emits a 400 and returns False
+        on denial so callers can ``return``.
+        """
+        user = self._current_user or {}
+        if (user.get("role") or "") == "admin":
+            return True
+        if asset_id is None:
+            self._json_error("asset_required",
+                             "asset_id is required for this endpoint",
+                             category="validation", phase="request",
+                             status=HTTPStatus.BAD_REQUEST)
+            return False
+        return True
+
+    def _share_scope_authorized(self, scope_type: str, scope_id: int) -> bool:
+        """Buyer-trial F-02 share-surface gatekeeper.
+
+        Returns True when the current user owns the underlying asset
+        (admins always pass). Resolves scan/trust_asset → asset_id, treats
+        asset directly, and short-circuits unknown scopes / cross-tenant
+        client scopes to a uniform 404. The caller MUST bail out without
+        further work when this returns False.
+        """
+        user = self._current_user or {}
+        role = user.get("role")
+        uid = user.get("user_id")
+        db = self.server.state.database
+        if (role or "") == "admin":
+            return True
+        asset_id: int | None = None
+        if scope_type == "scan":
+            scan = db.get_scan_detail(int(scope_id))
+            if scan:
+                asset_id = int(scan.get("asset_id") or 0) or None
+        elif scope_type in ("asset", "trust_asset"):
+            # trust_asset.scope_id is the asset id directly (see
+            # _trust_create_share), not a scan id.
+            if db.get_asset(int(scope_id)):
+                asset_id = int(scope_id)
+        elif scope_type == "client":
+            # Client-scope shares cross asset boundaries; require the
+            # caller to own at least one asset in that client. Since the
+            # buyer trial focused on per-asset isolation, conservatively
+            # restrict client-scope shares to admins only.
+            self._json_error("not_found", "Share target not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return False
+        if asset_id is None or not db.user_can_access_asset(asset_id, uid, role):
+            self._json_error("not_found", "Share target not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return False
+        return True
+
+    def _load_authorized_finding(self, finding_id: int) -> dict[str, Any] | None:
+        """Buyer-trial F-02 single-finding gatekeeper.
+
+        Used by every endpoint that mutates or reads a specific finding by
+        id (history, status, assignee, comments, verify-scan, ticket,
+        ticket-refresh, ai-suggest, ai-edit). Returns the finding dict on
+        success or None after emitting a uniform 404 (so cross-tenant
+        callers can't distinguish "missing" from "forbidden" — closes the
+        IDOR class flagged by the architect review).
+        """
+        db = self.server.state.database
+        finding = db.get_finding_by_id(int(finding_id))
+        if not finding:
+            self._json_error("not_found", "Finding not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return None
+        user = self._current_user or {}
+        if not db.user_can_access_asset(int(finding["asset_id"]),
+                                        user.get("user_id"), user.get("role")):
+            self._json_error("not_found", "Finding not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return None
+        return finding
 
     def _scan_detail_payload(self, scan: dict[str, Any]) -> dict[str, Any]:
         payload = dict(scan)
@@ -4800,6 +5185,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_asset_id", "asset_id is required",
                              category="validation", phase="request")
             return
+        # Buyer-trial F-02: cross-tenant trust-share creation must 404.
+        if not self._share_scope_authorized("trust_asset", asset_id):
+            return
         exp = self._resolve_expires_at(body)
         if isinstance(exp, tuple):
             self._json_error("invalid_expiration", exp[1],
@@ -4877,7 +5265,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if len(password) < 6:
             self._json_error("weak_password", "Password must be at least 6 characters", category="validation", phase="request")
             return
-        user = self.server.state.database.create_user(name, email, password, role="admin")
+        # Buyer-trial F-03 fix: self-service registration must NOT mint admins.
+        # We default to "analyst" so a new tenant can complete onboarding
+        # (register an asset, run scans, manage their own findings) without
+        # inheriting the admin-only surfaces — user.manage, integration.manage,
+        # job.manage, scanner-diagnostics, system-health — which were the
+        # actual cross-tenant blast-radius the buyer trial flagged. The
+        # bootstrap safety-net in create_user() still promotes the very first
+        # user to admin so a fresh install isn't left without an operator.
+        user = self.server.state.database.create_user(name, email, password, role="analyst")
         if not user:
             self._json_error("email_taken", "An account with this email already exists", category="validation", phase="request", status=HTTPStatus.CONFLICT)
             return

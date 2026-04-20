@@ -1,0 +1,92 @@
+Task:
+Fix the platform-layer blockers identified in the buyer mock-trial report before any more scanner or wording work.
+
+First:
+Read the current implementation for:
+- auth/register
+- auth/me
+- /api/users
+- /api/assets
+- /api/scans
+- /api/dashboard
+- scan export routes
+- asset verification / scan policy enforcement
+- any DB list/get helpers used by those routes
+
+Goal:
+Resolve the buyer-trial CRITICAL and HIGH blockers in the smallest safe patch set.
+
+Priority order:
+1. Tenant isolation on all list and detail routes
+2. Registration role hardening
+3. Verification-gate enforcement for quick/full scans
+4. Export endpoint repair
+5. Findings-count dedup strategy
+
+Requirements:
+
+A. Tenant isolation
+- Ensure every list route is scoped to the authenticated user_id or org_id
+- Ensure every detail route enforces ownership before returning records
+- Cover at minimum:
+  - /api/assets
+  - /api/scans
+  - /api/dashboard
+  - /api/scans/:id
+  - /api/assets/:id
+  - /api/findings/:id if present
+- If cross-tenant access occurs, return 404 or equivalent safe denial
+- Add regression tests for two users proving isolation
+
+B. Registration / role model
+- Self-service registration must NOT create admin users by default
+- Default new users to lowest safe role
+- Keep bootstrap behavior only if explicitly intended and safely gated
+- Ensure /api/users cannot expose global user roster to ordinary tenants
+- Scope user listing to caller's organization, or disable it until orgs exist
+
+C. Verification-gate enforcement
+- Enforce require_verified in the scan-create handler
+- Reject quick/full scans for unverified assets with explicit error
+- Add regression tests for unverified vs verified assets
+
+D. Export paths
+- Inspect export route parsing and canonical URLs
+- Fix invalid_scan_id behavior for valid owned completed scans
+- Ensure PDF/JSON/CSV exports return 200 for a valid completed scan
+- If a route is unimplemented, remove it from UI/contract rather than advertising it
+
+E. Findings inflation
+- Inspect how findings are counted vs how technical view groups them
+- Propose and implement the smallest safe dedup strategy so totals reflect grouped rule-level signal rather than raw repeated noise
+- Do not delete raw data; improve presentation/counting layer
+
+Constraints:
+- Do not modify operator-grade technical wording unless absolutely required
+- Do not add new scanner-side logic
+- Do not change scoring unless necessary for dedup display integrity
+- Keep changes minimal, testable, and production-oriented
+
+Validation:
+- Run full tests
+- Add or update regression tests for:
+  1. cross-tenant list isolation
+  2. cross-tenant detail isolation
+  3. non-admin registration role
+  4. /api/users access restrictions
+  5. verification gate
+  6. valid export path
+- Then produce a short remediation summary mapping each fix to:
+  - F-01
+  - F-02
+  - F-03
+  - F-04
+  - F-05
+  - F-06
+  - F-07
+
+Output:
+- exact files changed
+- exact routes/helpers fixed
+- tests added
+- any remaining unresolved buyer-trial risks

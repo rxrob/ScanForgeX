@@ -555,6 +555,13 @@ class Database:
             self._ensure_column(connection, "scans", "client_id", "INTEGER")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_assets_client ON assets(client_id)")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_scans_client ON scans(client_id)")
+            # Buyer-trial F-01/F-02 fix: per-tenant ownership column on assets.
+            # Existing rows backfill to NULL = "legacy / pre-tenant"; non-admin
+            # callers see only their own owned assets, admins see everything,
+            # so legacy rows stay visible to operators while new rows enforce
+            # tenant isolation across list/detail/scan/finding routes.
+            self._ensure_column(connection, "assets", "owner_user_id", "INTEGER")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_assets_owner ON assets(owner_user_id)")
             # Auto-populate scans.client_id from the parent asset on insert/update so
             # tenant filtering on scans is always consistent without changing every
             # callsite of create_scan.
@@ -680,6 +687,7 @@ class Database:
         verification_error: str = "",
         verified_at: str | None = None,
         auth_profile_id: int | None = None,
+        owner_user_id: int | None = None,
     ) -> dict[str, Any]:
         with self._lock, self._connect() as connection:
             cursor = connection.execute(
@@ -700,9 +708,10 @@ class Database:
                     verification_error,
                     verified_at,
                     auth_profile_id,
+                    owner_user_id,
                     created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     name,
@@ -720,6 +729,7 @@ class Database:
                     verification_error,
                     verified_at,
                     auth_profile_id,
+                    owner_user_id,
                     utc_now(),
                 ),
             )
@@ -811,10 +821,58 @@ class Database:
             connection.commit()
         return self.get_asset(asset_id)
 
-    def list_assets(self) -> list[dict[str, Any]]:
+    @staticmethod
+    def _tenant_clause(viewer_user_id: int | None, viewer_role: str | None,
+                       alias: str = "a") -> tuple[str, list[Any]]:
+        """Buyer-trial F-01/F-02 helper.
+
+        Returns ("", []) for admin callers (full visibility) and for
+        unauthenticated/legacy callers (back-compat with internal helpers
+        that pre-date tenant scoping). Returns a parameterized AND clause
+        for every other role so list/detail/dashboard helpers can reuse a
+        single ownership filter without duplicating SQL.
+        """
+        if not viewer_user_id or (viewer_role or "") == "admin":
+            return "", []
+        return f" AND {alias}.owner_user_id = ? ", [int(viewer_user_id)]
+
+    def get_asset_owner(self, asset_id: int) -> int | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT owner_user_id FROM assets WHERE id = ?",
+                (asset_id,),
+            ).fetchone()
+            if not row:
+                return None
+            value = row["owner_user_id"]
+            return int(value) if value is not None else None
+
+    def user_can_access_asset(self, asset_id: int, viewer_user_id: int | None,
+                              viewer_role: str | None) -> bool:
+        """Buyer-trial F-02 ownership probe.
+
+        Admins always pass; every other caller must own the asset.
+        Round-3 hardening: NULL-owner rows are admin-only — the previous
+        "visible to any authenticated caller" branch was a cross-tenant
+        bypass for system-seeded / legacy assets, so it has been removed.
+        Returns False when the asset id does not resolve so callers can
+        emit a uniform 404.
+        """
+        if self.get_asset(asset_id) is None:
+            return False
+        if (viewer_role or "") == "admin":
+            return True
+        owner = self.get_asset_owner(asset_id)
+        if owner is None:
+            return False
+        return owner == int(viewer_user_id or 0)
+
+    def list_assets(self, viewer_user_id: int | None = None,
+                    viewer_role: str | None = None) -> list[dict[str, Any]]:
+        clause, params = self._tenant_clause(viewer_user_id, viewer_role, alias="a")
         with self._connect() as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT
                     a.*,
                     (
@@ -851,8 +909,10 @@ class Database:
                         WHERE f.asset_id = a.id
                     ) AS finding_count
                 FROM assets AS a
+                WHERE 1 = 1 {clause}
                 ORDER BY a.created_at DESC
-                """
+                """,
+                params,
             ).fetchall()
             return [dict(row) for row in rows]
 
@@ -1172,7 +1232,9 @@ class Database:
                 "oldest_queued_at": (oldest_queued_row["oldest"] if oldest_queued_row else None),
             }
 
-    def list_scans(self, asset_id: int | None = None) -> list[dict[str, Any]]:
+    def list_scans(self, asset_id: int | None = None,
+                    viewer_user_id: int | None = None,
+                    viewer_role: str | None = None) -> list[dict[str, Any]]:
         query = """
             SELECT
                 s.*,
@@ -1198,11 +1260,18 @@ class Database:
             FROM scans AS s
             JOIN assets AS a ON a.id = s.asset_id
             LEFT JOIN auth_profiles AS ap ON ap.id = s.auth_profile_id
+            WHERE 1 = 1
         """
         params: list[Any] = []
         if asset_id is not None:
-            query += " WHERE s.asset_id = ?"
+            query += " AND s.asset_id = ?"
             params.append(asset_id)
+        # Buyer-trial F-01 fix: scope to assets owned by the caller
+        # (admins bypass; legacy NULL-owner rows are excluded for non-admins
+        # to prevent cross-tenant scan leakage).
+        clause, sp = self._tenant_clause(viewer_user_id, viewer_role, alias="a")
+        query += clause
+        params.extend(sp)
         query += " ORDER BY s.id DESC LIMIT 50"
 
         with self._connect() as connection:
@@ -1835,6 +1904,8 @@ class Database:
         query: str | None = None,
         remediation_status: str | None = None,
         assignee_user_id: int | None = None,
+        viewer_user_id: int | None = None,
+        viewer_role: str | None = None,
     ) -> list[dict[str, Any]]:
         sql = """
             SELECT
@@ -1858,6 +1929,10 @@ class Database:
         if assignee_user_id is not None:
             sql += " AND f.assignee_user_id = ?"
             params.append(assignee_user_id)
+        # Buyer-trial F-01 fix: tenant-scope findings via owning asset.
+        clause, sp = self._tenant_clause(viewer_user_id, viewer_role, alias="a")
+        sql += clause
+        params.extend(sp)
         if query:
             term = f"%{query}%"
             sql += """
@@ -2908,30 +2983,54 @@ class Database:
             )
             conn.commit()
 
-    def dashboard_summary(self) -> dict[str, Any]:
+    def dashboard_summary(self, viewer_user_id: int | None = None,
+                           viewer_role: str | None = None) -> dict[str, Any]:
+        # Buyer-trial F-01 fix: scope every aggregate to the caller's
+        # tenant. Admins still see workspace-wide totals.
+        clause, params = self._tenant_clause(viewer_user_id, viewer_role, alias="a")
         with self._connect() as connection:
-            asset_count = connection.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
-            scan_count = connection.execute("SELECT COUNT(*) FROM scans").fetchone()[0]
-            finding_count = connection.execute("SELECT COUNT(*) FROM findings").fetchone()[0]
+            asset_count = connection.execute(
+                f"SELECT COUNT(*) FROM assets AS a WHERE 1 = 1 {clause}", params
+            ).fetchone()[0]
+            scan_count = connection.execute(
+                f"SELECT COUNT(*) FROM scans AS s JOIN assets AS a ON a.id = s.asset_id "
+                f"WHERE 1 = 1 {clause}", params
+            ).fetchone()[0]
+            # Buyer-trial F-07 dedup: top-line finding total is now distinct
+            # (rule_id, asset_id) so the dashboard reflects unique signal
+            # rather than per-page repetition. Raw rows remain in the
+            # database; the technical view already groups by rule.
+            finding_count = connection.execute(
+                f"SELECT COUNT(*) FROM (SELECT DISTINCT f.rule_id, f.asset_id "
+                f"FROM findings AS f JOIN assets AS a ON a.id = f.asset_id "
+                f"WHERE 1 = 1 {clause})", params
+            ).fetchone()[0]
             severity_rows = connection.execute(
-                "SELECT severity, COUNT(*) AS total FROM findings GROUP BY severity"
+                f"SELECT f.severity, COUNT(*) AS total FROM ("
+                f"  SELECT DISTINCT f2.rule_id, f2.asset_id, f2.severity "
+                f"  FROM findings AS f2 JOIN assets AS a ON a.id = f2.asset_id "
+                f"  WHERE 1 = 1 {clause}"
+                f") AS f GROUP BY f.severity",
+                params,
             ).fetchall()
             latest_scans = connection.execute(
-                """
+                f"""
                 SELECT
                     s.*,
                     a.name AS asset_name,
                     a.base_url AS asset_base_url,
                     (
-                        SELECT COUNT(*)
+                        SELECT COUNT(DISTINCT f.rule_id)
                         FROM findings AS f
                         WHERE f.scan_id = s.id
                     ) AS finding_count
                 FROM scans AS s
                 JOIN assets AS a ON a.id = s.asset_id
+                WHERE 1 = 1 {clause}
                 ORDER BY s.id DESC
                 LIMIT 10
-                """
+                """,
+                params,
             ).fetchall()
 
         severity_counts = {key: 0 for key in SEVERITY_ORDER}
@@ -2939,22 +3038,36 @@ class Database:
             severity_counts[row["severity"]] = row["total"]
 
         # Step 8 — executive remediation tile inputs.
+        # Buyer-trial F-01 fix: scope these counts by asset ownership so a
+        # non-admin viewer cannot infer another tenant's open / critical /
+        # regressed remediation volume from the dashboard tile.
+        rem_clause, rem_params = self._tenant_clause(viewer_user_id, viewer_role, "a")
+        rem_join = " JOIN assets a ON a.id = f.asset_id " if rem_clause else ""
         with self._connect() as conn:
             open_count = conn.execute(
-                "SELECT COUNT(*) FROM findings WHERE remediation_status IN ('open','in_progress','regressed')"
+                f"SELECT COUNT(*) FROM findings f{rem_join} "
+                f"WHERE f.remediation_status IN ('open','in_progress','regressed') {rem_clause}",
+                rem_params,
             ).fetchone()[0]
             critical_open = conn.execute(
-                "SELECT COUNT(*) FROM findings WHERE severity IN ('critical','high') AND remediation_status IN ('open','in_progress','regressed')"
+                f"SELECT COUNT(*) FROM findings f{rem_join} "
+                f"WHERE f.severity IN ('critical','high') "
+                f"AND f.remediation_status IN ('open','in_progress','regressed') {rem_clause}",
+                rem_params,
             ).fetchone()[0]
             regressed_count = conn.execute(
-                "SELECT COUNT(*) FROM findings WHERE remediation_status = 'regressed'"
+                f"SELECT COUNT(*) FROM findings f{rem_join} "
+                f"WHERE f.remediation_status = 'regressed' {rem_clause}",
+                rem_params,
             ).fetchone()[0]
         remediation_widget = {
             "open_count": open_count,
             "critical_count": critical_open,
             "regressed_count": regressed_count,
-            "identity_exposure_level": self.compute_identity_exposure_level(),
-            "trend": self.compute_remediation_trend(),
+            "identity_exposure_level": self.compute_identity_exposure_level(
+                viewer_user_id=viewer_user_id, viewer_role=viewer_role),
+            "trend": self.compute_remediation_trend(
+                viewer_user_id=viewer_user_id, viewer_role=viewer_role),
         }
 
         return {
@@ -3859,6 +3972,8 @@ class Database:
         quick_filter: str | None = None,
         asset_id: int | None = None,
         limit: int = 500,
+        viewer_user_id: int | None = None,
+        viewer_role: str | None = None,
     ) -> list[dict[str, Any]]:
         """Step 8 — global Tasks view backing query.
 
@@ -3877,6 +3992,12 @@ class Database:
             "WHERE 1 = 1",
         ]
         params: list[Any] = []
+        # Buyer-trial F-01: tenant-scope the global Tasks list so a non-admin
+        # cannot see remediation work belonging to another customer.
+        tenant_clause, tenant_params = self._tenant_clause(viewer_user_id, viewer_role, "a")
+        if tenant_clause:
+            sql.append(tenant_clause)
+            params.extend(tenant_params)
         if status:
             sql.append("AND f.remediation_status = ?")
             params.append(status)
@@ -3906,18 +4027,24 @@ class Database:
             rows = conn.execute("\n".join(sql), params).fetchall()
             return [self._normalize_finding_row(r) for r in rows]
 
-    def compute_identity_exposure_level(self) -> str:
+    def compute_identity_exposure_level(self, viewer_user_id: int | None = None,
+                                        viewer_role: str | None = None) -> str:
         """Returns 'high' / 'medium' / 'low' based on currently-open identity
-        surface findings across all assets. Used by the dashboard tile.
+        surface findings. Buyer-trial F-01: scoped by viewer ownership so the
+        dashboard tile cannot leak another tenant's identity posture.
         """
+        clause, p = self._tenant_clause(viewer_user_id, viewer_role, "a")
+        join = " JOIN assets a ON a.id = f.asset_id " if clause else ""
         with self._connect() as conn:
             row = conn.execute(
-                """
-                SELECT severity, COUNT(*) AS cnt FROM findings
-                WHERE lower(category) IN ('identity', 'authentication', 'auth')
-                  AND remediation_status IN ('open', 'in_progress', 'regressed')
-                GROUP BY severity
-                """
+                f"""
+                SELECT f.severity AS severity, COUNT(*) AS cnt FROM findings f{join}
+                WHERE lower(f.category) IN ('identity', 'authentication', 'auth')
+                  AND f.remediation_status IN ('open', 'in_progress', 'regressed')
+                  {clause}
+                GROUP BY f.severity
+                """,
+                p,
             ).fetchall()
             counts = {(r["severity"] or "info").lower(): r["cnt"] for r in row}
         if counts.get("critical", 0) > 0 or counts.get("high", 0) > 0:
@@ -3926,13 +4053,21 @@ class Database:
             return "medium"
         return "low"
 
-    def compute_remediation_trend(self) -> str:
+    def compute_remediation_trend(self, viewer_user_id: int | None = None,
+                                  viewer_role: str | None = None) -> str:
         """Returns 'improving' / 'worsening' / 'flat' from the last two
-        completed scans across the workspace, using `_quick_score`.
+        completed scans visible to the viewer. Buyer-trial F-01: scope by
+        ownership so the dashboard trend cannot infer another tenant's
+        scan posture.
         """
+        clause, p = self._tenant_clause(viewer_user_id, viewer_role, "a")
+        join = " JOIN assets a ON a.id = s.asset_id " if clause else ""
         with self._connect() as conn:
             scan_rows = conn.execute(
-                "SELECT id FROM scans WHERE status IN ('completed','partial_complete') ORDER BY id DESC LIMIT 2"
+                f"SELECT s.id AS id FROM scans s{join} "
+                f"WHERE s.status IN ('completed','partial_complete') {clause} "
+                f"ORDER BY s.id DESC LIMIT 2",
+                p,
             ).fetchall()
             if len(scan_rows) < 2:
                 return "flat"

@@ -2858,14 +2858,14 @@ const _TECH_BY_CATEGORY = {
     impact: "TLS configuration on the affected endpoint deviates from the current baseline for the specific property flagged in this finding. Reachable consequence depends on which property is non-conformant and is not asserted here beyond the scanner's evidence.",
     cause: "Configuration on the TLS terminator (origin, load balancer, or CDN) does not match the current baseline for the property the scanner flagged in this finding.",
     remediation: "Apply the fix that corresponds to the specific TLS property flagged in this finding (protocol version, cipher suite, or certificate). Do not bundle unrelated TLS changes — address only what was reported.",
-    validation: "Re-test the affected endpoint with: HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); PORT=$(printf %s {url} | sed -E 's#https?://[^:/]+:?([0-9]*).*#\\1#'); echo | openssl s_client -connect \"$HOST:${PORT:-443}\" -servername \"$HOST\" </dev/null 2>/dev/null | head -40 — confirm the exact property flagged in the finding now satisfies the baseline.",
+    validation: "HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); PORT=$(printf %s {url} | sed -E 's#https?://[^:/]+:?([0-9]*).*#\\1#'); echo | openssl s_client -connect \"$HOST:${PORT:-443}\" -servername \"$HOST\" </dev/null 2>/dev/null | grep -E 'Protocol|Cipher|Verify return code' — read the printed Protocol / Cipher / Verify return code lines and confirm the line corresponding to the property flagged in this finding now satisfies the baseline (e.g. Protocol = TLSv1.2 / TLSv1.3, Cipher excludes the flagged suite, Verify return code = 0). Do not infer PASS for properties the finding did not flag.",
     byRule: {
-      // No certificate served at all on the listener.
+      // No certificate presented during the TLS handshake on the listener.
       "tls.no_certificate": {
-        impact: "Affected HTTPS listener completes a TLS handshake without presenting a server certificate. Conforming clients cannot establish a trusted channel to this endpoint.",
+        impact: "Affected HTTPS listener does not present a server certificate during the TLS handshake. The handshake therefore cannot complete and conforming clients cannot establish a trusted channel to this endpoint.",
         cause: "The HTTPS listener on the affected origin is bound without a server certificate for the requested SNI hostname.",
         remediation: "Bind a server certificate that matches the requested hostname to the HTTPS listener on the affected origin. No protocol or cipher change is implied by this finding.",
-        validation: "HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); echo | openssl s_client -connect \"$HOST:443\" -servername \"$HOST\" </dev/null 2>/dev/null | openssl x509 -noout -subject && echo PASS || echo FAIL — PASS only when a certificate is presented.",
+        validation: "HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); PORT=$(printf %s {url} | sed -E 's#https?://[^:/]+:?([0-9]*).*#\\1#'); echo | openssl s_client -connect \"$HOST:${PORT:-443}\" -servername \"$HOST\" </dev/null 2>/dev/null | openssl x509 -noout -subject && echo PASS || echo FAIL — PASS only when a certificate is presented.",
       },
       // Current leaf certificate's notAfter is in the past.
       "tls.certificate_expired": {
@@ -2884,9 +2884,9 @@ const _TECH_BY_CATEGORY = {
       // Chain does not validate against the system trust store.
       "tls.certificate_invalid": {
         impact: "Certificate chain presented on the affected endpoint does not validate against the system trust store. Conforming clients reject the handshake or surface a trust warning to the user.",
-        cause: "The leaf served by the affected listener is either issued for a hostname that does not match the requested SNI, or the intermediate chain served alongside it is incomplete or out of order.",
-        remediation: "Reconfigure the affected listener to serve the correct leaf certificate for the requested hostname together with the full, ordered intermediate chain. Re-issue the leaf if its subject / SAN does not cover the hostname. No protocol or cipher change is implied by this finding.",
-        validation: "HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); echo | openssl s_client -connect \"$HOST:443\" -servername \"$HOST\" -verify_return_error </dev/null 2>&1 | grep -E 'Verify return code: 0 \\(ok\\)' && echo PASS || echo FAIL — PASS only when the chain validates end-to-end.",
+        cause: "The certificate chain served by the affected listener fails standard trust-store validation for the requested hostname. The specific sub-case is not asserted here beyond the scanner's evidence — inspect the chain returned by the listener to determine which.",
+        remediation: "Inspect the chain returned by the affected listener (for example with openssl s_client -showcerts) to determine which validation step fails, then apply only the fix that corresponds to the observed sub-case. No protocol or cipher change is implied by this finding.",
+        validation: "HOST=$(printf %s {url} | sed -E 's#https?://([^/:]+).*#\\1#'); PORT=$(printf %s {url} | sed -E 's#https?://[^:/]+:?([0-9]*).*#\\1#'); echo | openssl s_client -connect \"$HOST:${PORT:-443}\" -servername \"$HOST\" -verify_return_error </dev/null 2>&1 | grep -E 'Verify return code: 0 \\(ok\\)' && echo PASS || echo FAIL — PASS only when the chain validates end-to-end.",
       },
     },
   },

@@ -24,3 +24,9 @@ id = "S8NeLEI2UYcG1c15mpq4v"
 uri = "file://exports/sitewatch_tls_edgecase_refinement.pdf"
 type = "pdf"
 title = "SiteWatch TLS Edge-Case Refinement"
+
+[[outputs]]
+id = "BY4YVl_G8R2FySRS4ecTr"
+uri = "file://exports/sitewatch_cookies_refinement.pdf"
+type = "pdf"
+title = "SiteWatch — Cookies Category Refinement"

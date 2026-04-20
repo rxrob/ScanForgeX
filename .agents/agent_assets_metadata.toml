@@ -30,3 +30,9 @@ id = "BY4YVl_G8R2FySRS4ecTr"
 uri = "file://exports/sitewatch_cookies_refinement.pdf"
 type = "pdf"
 title = "SiteWatch — Cookies Category Refinement"
+
+[[outputs]]
+id = "ZTOOFexrdReStrSu--QPN"
+uri = "file://exports/sitewatch_technical_hardening_final.pdf"
+type = "pdf"
+title = "SiteWatch — Technical Hardening (Final Consolidated Pass)"

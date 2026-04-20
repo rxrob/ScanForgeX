@@ -4372,15 +4372,6 @@ function renderAssetDetail() {
       <dl class="remediation-progress__stats" data-role="stats"></dl>
       <div class="remediation-progress__cols" data-role="cols"></div>
     </section>
-    <section id="trend-progress" class="trend-progress" data-asset-id="${asset.id}" aria-label="Progress Over Time" hidden>
-      <header class="trend-progress__head">
-        <span class="trend-progress__eyebrow">Progress Over Time</span>
-        <span class="trend-progress__verdict" data-role="verdict"></span>
-      </header>
-      <p class="trend-progress__summary" data-role="summary"></p>
-      <dl class="trend-progress__metrics" data-role="metrics"></dl>
-      <p class="trend-progress__note muted" data-role="note" hidden></p>
-    </section>
     <section id="remediation-ownership" class="rem-ownership" data-asset-id="${asset.id}" aria-label="Remediation Ownership" hidden>
       <header class="rem-ownership__head">
         <span class="rem-ownership__eyebrow">Remediation Ownership</span>
@@ -4418,6 +4409,15 @@ function renderAssetDetail() {
       </div>
       <p class="action-status__summary" data-role="summary"></p>
       <p class="action-status__note muted">Tracking reflects real assignment and ticket data on each finding. Items show "Not Yet Tracked" when no ticket has been linked.</p>
+    </section>
+    <section id="trend-progress" class="trend-progress" data-asset-id="${asset.id}" aria-label="Progress Over Time" hidden>
+      <header class="trend-progress__head">
+        <span class="trend-progress__eyebrow">Progress Over Time</span>
+        <span class="trend-progress__verdict" data-role="verdict"></span>
+      </header>
+      <p class="trend-progress__summary" data-role="summary"></p>
+      <dl class="trend-progress__metrics" data-role="metrics"></dl>
+      <p class="trend-progress__note muted" data-role="note" hidden></p>
     </section>
     <article class="artifact">
       <div class="finding-head">
@@ -4535,7 +4535,7 @@ function renderAssetDetail() {
     </article>
     <section id="closing-cta" class="closing-cta" data-asset-id="${asset.id}" aria-label="Closing summary" hidden>
       <header class="closing-cta__head">
-        <span class="closing-cta__eyebrow">What happens next</span>
+        <span class="closing-cta__eyebrow">What Happens Next</span>
         <h3 class="closing-cta__title" data-role="title">Recommended path forward</h3>
       </header>
       <div class="closing-cta__grid">
@@ -4814,24 +4814,12 @@ async function loadNextSteps(assetId, ts) {
       </li>
     `).join("");
 
-    // Remediation Handoff — generic owner suggestion (no owner data exists in
-    // current contracts; we deliberately do NOT invent any). Reuses the same
-    // top 3 fix_plan_steps already rendered above.
-    let handoff = cur.querySelector('[data-role="handoff"]');
-    if (!handoff) {
-      handoff = document.createElement("div");
-      handoff.className = "threat-handoff";
-      handoff.setAttribute("data-role", "handoff");
-      cur.appendChild(handoff);
-    }
-    handoff.innerHTML = `
-      <h4 class="threat-handoff__title">Remediation Handoff</h4>
-      <p class="threat-handoff__lead">Route the items above to whoever maintains this site&rsquo;s code, hosting, and identity configuration. Confirm each fix is deployed, then re-run a verified scan to close the loop.</p>
-      <dl class="threat-handoff__meta">
-        <div><dt>Suggested owner</dt><dd>Web / security operator responsible for this asset</dd></div>
-        <div><dt>Verification</dt><dd>Re-scan after each fix to confirm the finding is resolved</dd></div>
-      </dl>
-    `;
+    // Remediation Handoff was previously appended here. Removed in the
+    // Workflow Hardening pass — the per-step ownership in Remediation
+    // Ownership and the assignment/ticket data in Action Tracking now
+    // cover the same ground with real, deterministic information.
+    const staleHandoff = cur.querySelector('[data-role="handoff"]');
+    if (staleHandoff) staleHandoff.remove();
 
     cur.classList.remove("threat-next-steps--loading");
     cur.hidden = false;

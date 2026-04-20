@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "4fEWrVCUoasscGgmIIIN0"
+uri = "file://exports/sitewatch_technical_card_audit.pdf"
+type = "pdf"
+title = "SiteWatch — Technical Finding Card audit & headers refinement"

@@ -4733,32 +4733,74 @@ function _threatTone(verdict) {
   return "warn";
 }
 
+// Maps the existing threat_summary tone + primary_metric label to a
+// plain-language urgency word for Simple mode. NO new analysis — this is
+// just a label translation.
+function _audienceUrgency(tone, metricLabel) {
+  if (tone === "critical") return "High";
+  if (tone === "elevated" || tone === "warning") return "Medium";
+  if (tone === "safe") return "Low";
+  // Fall back to inferring from the metric label.
+  const ml = String(metricLabel || "").toUpperCase();
+  if (ml.includes("IMMEDIATE") || ml.includes("CRITICAL")) return "High";
+  if (ml.includes("HIGH")) return "High";
+  if (ml.includes("MEDIUM")) return "Medium";
+  return "Medium";
+}
+
 function _threatHeroHtml(ts) {
   const tone = _threatTone(ts.verdict);
   const metric = ts.primary_metric || { value: 0, label: "" };
   const isSafe = tone === "safe";
   const icon = isSafe ? "&#10003;" : tone === "critical" ? "&#9888;" : "&#9679;";
-  const execActive = document.body.classList.contains("exec-mode");
+  const audience = _currentAudience();
   const reportActive = document.body.classList.contains("report-mode");
+  const urgency = _audienceUrgency(tone, metric.label);
+  // Simple-mode card: same fields, plain-language framing. Mirrors the
+  // "Simple / Client Report" structure (summary / what_this_means /
+  // what_to_do / urgency). All values are existing threat_summary fields,
+  // re-skinned — no new scoring or analysis.
+  const simpleCardHtml = `
+    <aside class="audience-simple-card" data-audience-only="simple" aria-label="Plain-language summary">
+      <div class="audience-simple-card__urgency audience-simple-card__urgency--${urgency.toLowerCase()}">
+        <span class="audience-simple-card__urgency-label">Urgency</span>
+        <span class="audience-simple-card__urgency-value">${escapeHtml(urgency)}</span>
+      </div>
+      <h2 class="audience-simple-card__summary">${escapeHtml(ts.verdict || "")}</h2>
+      <dl class="audience-simple-card__lines">
+        <div>
+          <dt>What this means</dt>
+          <dd>${escapeHtml(ts.business_impact || ts.impact_line || "")}</dd>
+        </div>
+        <div>
+          <dt>What to do</dt>
+          <dd>${escapeHtml(ts.primary_action || "")}</dd>
+        </div>
+      </dl>
+    </aside>
+  `;
   return `
     <section class="threat-hero threat-hero--${tone}" aria-label="Security Assessment" data-asset-id="${escapeHtml(String(ts.asset_id ?? ""))}" data-asset-name="${escapeHtml(ts.asset_name || "")}">
       <header class="threat-hero__top">
         <span class="threat-hero__eyebrow">Security Assessment</span>
         <span class="threat-hero__asset">${escapeHtml(ts.asset_name || "")}</span>
         <span class="threat-hero__toggles">
-          <button type="button" class="threat-hero__exec-toggle" data-exec-toggle aria-pressed="${execActive ? "true" : "false"}">
-            ${execActive ? "Exit Executive View" : "Executive View"}
-          </button>
+          <div class="audience-switcher" role="tablist" aria-label="Report audience">
+            <button type="button" class="audience-switcher__btn" data-audience-set="executive" role="tab" aria-pressed="${audience === "executive" ? "true" : "false"}">Executive</button>
+            <button type="button" class="audience-switcher__btn" data-audience-set="technical" role="tab" aria-pressed="${audience === "technical" ? "true" : "false"}">Technical</button>
+            <button type="button" class="audience-switcher__btn" data-audience-set="simple" role="tab" aria-pressed="${audience === "simple" ? "true" : "false"}">Simple</button>
+          </div>
           <button type="button" class="threat-hero__report-toggle" data-report-toggle aria-pressed="${reportActive ? "true" : "false"}">
             ${reportActive ? "Exit Report Mode" : "Report Mode"}
           </button>
         </span>
       </header>
-      <div class="threat-hero__verdict">
+      ${simpleCardHtml}
+      <div class="threat-hero__verdict" data-audience-hide="simple">
         <span class="threat-hero__icon" aria-hidden="true">${icon}</span>
         <h2>${escapeHtml(ts.verdict || "")}</h2>
       </div>
-      <div class="threat-hero__body">
+      <div class="threat-hero__body" data-audience-hide="simple">
         <div class="threat-hero__metric" role="figure" aria-label="${escapeHtml(metric.label || "")}">
           <span class="threat-hero__metric-value">${escapeHtml(String(metric.value ?? 0))}</span>
           <span class="threat-hero__metric-label">${escapeHtml(metric.label || "")}</span>
@@ -4774,7 +4816,7 @@ function _threatHeroHtml(ts) {
           </div>
         </dl>
       </div>
-      <footer class="threat-hero__action">
+      <footer class="threat-hero__action" data-audience-hide="simple">
         <span class="threat-hero__action-label">Recommended Action</span>
         <p class="threat-hero__action-text">${escapeHtml(ts.primary_action || "")}</p>
       </footer>
@@ -4790,7 +4832,7 @@ async function loadThreatSummary(assetId) {
     const current = document.getElementById("threat-summary-hero");
     if (!current || String(current.dataset.assetId) !== String(assetId)) return;
     current.outerHTML = _threatHeroHtml(ts);
-    _bindExecToggle();
+    _bindAudienceSwitcher();
     _bindReportToggle();
     _renderReportCover();
     loadNextSteps(assetId, ts);
@@ -5622,31 +5664,115 @@ async function loadTrendProgress(assetId) {
   cur.hidden = false;
 }
 
-function _bindExecToggle() {
-  const btn = document.querySelector("[data-exec-toggle]");
-  if (!btn || btn.dataset.bound === "1") return;
-  btn.dataset.bound = "1";
-  btn.addEventListener("click", () => {
-    const on = !document.body.classList.contains("exec-mode");
-    document.body.classList.toggle("exec-mode", on);
-    try { localStorage.setItem("sw_exec_mode", on ? "1" : "0"); } catch (_) {}
-    btn.setAttribute("aria-pressed", on ? "true" : "false");
-    btn.textContent = on ? "Exit Executive View" : "Executive View";
+// ─────────────────────────────────────────────────────────────────────────────
+// Audience switcher (Executive / Technical / Simple) — pure presentation
+// layer over existing threat_summary + fix_plan + findings data. NO new
+// scoring, NO new analysis, NO contract changes. Each audience composes
+// existing CSS classes + adds one new layer:
+//   executive → adds body.audience-executive AND body.exec-mode (reuses
+//               every existing exec-mode hiding rule for operator clutter)
+//   technical → removes exec-mode entirely (full operator visibility)
+//   simple    → adds body.audience-simple AND body.exec-mode (composes
+//               with exec-mode then hides everything except a single
+//               plain-language card)
+// Report Mode stays orthogonal: it controls the print-clean visual wrapper
+// for client share and is independent of audience.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const _AUDIENCE_VALUES = ["executive", "technical", "simple"];
+const _AUDIENCE_DEFAULT = "executive";
+
+function _currentAudience() {
+  for (const v of _AUDIENCE_VALUES) {
+    if (document.body.classList.contains(`audience-${v}`)) return v;
+  }
+  return _AUDIENCE_DEFAULT;
+}
+
+function setAudience(mode, opts) {
+  let next = _AUDIENCE_VALUES.includes(mode) ? mode : _AUDIENCE_DEFAULT;
+  // Centralized precedence: report-mode hides operator clutter, so it is
+  // structurally incompatible with the "technical" audience (which exposes
+  // the operator surface). Whenever report-mode is active, coerce a
+  // technical request to "executive" — this closes ALL entry points
+  // (switcher click, _restoreModes, programmatic callers) consistently.
+  if (next === "technical" && document.body.classList.contains("report-mode")) {
+    next = "executive";
+  }
+  for (const v of _AUDIENCE_VALUES) {
+    document.body.classList.toggle(`audience-${v}`, v === next);
+  }
+  // Compose with the existing exec-mode rules. Technical = full operator
+  // view, so exec-mode is OFF. Executive and Simple both inherit the
+  // exec-mode operator-clutter hiding.
+  if (next === "technical") {
+    document.body.classList.remove("exec-mode");
+  } else {
+    document.body.classList.add("exec-mode");
+  }
+  try {
+    localStorage.setItem("sw_audience", next);
+    // Keep legacy key in sync so any older code paths still see a
+    // consistent exec-mode preference.
+    localStorage.setItem("sw_exec_mode", next === "technical" ? "0" : "1");
+  } catch (_) {}
+  // Refresh aria-pressed on any rendered switcher buttons.
+  document.querySelectorAll("[data-audience-set]").forEach((btn) => {
+    const v = btn.getAttribute("data-audience-set");
+    btn.setAttribute("aria-pressed", v === next ? "true" : "false");
+  });
+  if (!opts || opts.silent !== true) {
+    // Fire a single event in case other layers want to react (e.g.
+    // re-render simple-card if the cached threat_summary changed).
+    try {
+      document.dispatchEvent(new CustomEvent("sw:audience-changed", {
+        detail: { audience: next },
+      }));
+    } catch (_) {}
+  }
+}
+
+function _bindAudienceSwitcher() {
+  document.querySelectorAll("[data-audience-set]").forEach((btn) => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => {
+      const v = btn.getAttribute("data-audience-set");
+      setAudience(v);
+    });
   });
 }
 
-// Restore exec-mode / report-mode preference on load.
+// Legacy binder — the old single-button [data-exec-toggle] is no longer
+// rendered, but keep the function as a safe no-op so callers don't break.
+function _bindExecToggle() { /* superseded by _bindAudienceSwitcher */ }
+
+// Restore audience / report-mode preference on load.
 // Invariant: report-mode always implies exec-mode (operator clutter hidden).
+// Backward compat: if no sw_audience is stored but sw_exec_mode=0 was
+// previously set, treat that as "technical"; otherwise default to
+// "executive" (the buyer-narrative direction the product is in).
 (function _restoreModes() {
   try {
     const reportOn = localStorage.getItem("sw_report_mode") === "1";
-    const execOn = reportOn || localStorage.getItem("sw_exec_mode") === "1";
-    if (execOn) document.body.classList.add("exec-mode");
-    if (reportOn) {
-      document.body.classList.add("report-mode");
-      localStorage.setItem("sw_exec_mode", "1");
+    let stored = localStorage.getItem("sw_audience");
+    if (!_AUDIENCE_VALUES.includes(stored)) {
+      const legacyExec = localStorage.getItem("sw_exec_mode");
+      if (legacyExec === "0") stored = "technical";
+      else stored = _AUDIENCE_DEFAULT;
     }
-  } catch (_) {}
+    // Precedence: report-mode is for client share, which by definition
+    // hides operator clutter — it cannot coexist with the technical
+    // audience (which exposes the operator surface). If both are stored,
+    // report-mode wins and we upgrade the audience to "executive". This
+    // keeps body classes AND localStorage consistent (setAudience writes
+    // both sw_audience and the legacy sw_exec_mode key).
+    if (reportOn && stored === "technical") stored = "executive";
+    setAudience(stored, { silent: true });
+    if (reportOn) document.body.classList.add("report-mode");
+  } catch (_) {
+    setAudience(_AUDIENCE_DEFAULT, { silent: true });
+  }
 })();
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -5663,10 +5789,14 @@ function _bindReportToggle() {
   btn.addEventListener("click", () => {
     const on = !document.body.classList.contains("report-mode");
     document.body.classList.toggle("report-mode", on);
-    if (on) document.body.classList.add("exec-mode");
+    // Report mode hides operator clutter, so it cannot coexist with the
+    // technical audience. Upgrade to executive when turning report-mode
+    // ON from technical — keeps body classes + localStorage consistent.
+    if (on && _currentAudience() === "technical") {
+      setAudience("executive", { silent: true });
+    }
     try {
       localStorage.setItem("sw_report_mode", on ? "1" : "0");
-      if (on) localStorage.setItem("sw_exec_mode", "1");
     } catch (_) {}
     btn.setAttribute("aria-pressed", on ? "true" : "false");
     btn.textContent = on ? "Exit Report Mode" : "Report Mode";

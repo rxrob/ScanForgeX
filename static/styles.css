@@ -8982,6 +8982,150 @@ body.report-mode .threat-next-steps__findings li {
 }
 body.report-mode .threat-next-steps__more { color: #6b7280; }
 
+/* ============================================================
+   Audience switcher — Executive | Technical | Simple.
+   Pure presentation layer over existing fields. Composes with the
+   existing exec-mode and report-mode rules; never duplicates logic.
+   ============================================================ */
+.audience-switcher {
+  display: inline-flex;
+  background: rgba(20, 16, 10, 0.06);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px;
+  gap: 2px;
+}
+.audience-switcher__btn {
+  background: transparent;
+  border: none;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.audience-switcher__btn:hover { color: var(--text); }
+.audience-switcher__btn[aria-pressed="true"] {
+  background: var(--brand);
+  color: #fff;
+}
+
+/* Simple-mode plain-language card — ALWAYS in DOM, hidden unless
+   audience=simple. Mirrors the "Simple / Client Report" structure
+   from the buyer playbook. Same data, plain framing. */
+.audience-simple-card {
+  display: none;
+  margin: 18px 0;
+  padding: 22px 24px;
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+body.audience-simple .audience-simple-card { display: block; }
+.audience-simple-card__urgency {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  margin-bottom: 16px;
+}
+.audience-simple-card__urgency--high {
+  background: rgba(213, 60, 60, 0.12);
+  color: var(--critical, #b91c1c);
+}
+.audience-simple-card__urgency--medium {
+  background: rgba(217, 119, 6, 0.12);
+  color: var(--high, #b45309);
+}
+.audience-simple-card__urgency--low {
+  background: rgba(34, 139, 34, 0.12);
+  color: var(--low, #15803d);
+}
+.audience-simple-card__urgency-label { opacity: 0.7; }
+.audience-simple-card__urgency-value { font-size: 13px; }
+.audience-simple-card__summary {
+  font-family: var(--font-display);
+  font-size: clamp(22px, 2.6vw, 30px);
+  line-height: 1.2;
+  margin: 0 0 18px;
+  color: var(--text);
+  letter-spacing: -0.005em;
+}
+.audience-simple-card__lines {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 18px 28px;
+  margin: 0;
+}
+.audience-simple-card__lines > div { margin: 0; }
+.audience-simple-card__lines dt {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--brand-deep);
+  margin-bottom: 4px;
+}
+.audience-simple-card__lines dd {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+/* Per-audience visibility rules. Anything tagged
+   data-audience-only="X" only shows when body.audience-X is active.
+   Anything tagged data-audience-hide="X" is hidden when
+   body.audience-X is active. */
+[data-audience-only] { display: none; }
+body.audience-executive [data-audience-only="executive"],
+body.audience-technical [data-audience-only="technical"],
+body.audience-simple    [data-audience-only="simple"] { display: block; }
+
+body.audience-executive [data-audience-hide="executive"],
+body.audience-technical [data-audience-hide="technical"],
+body.audience-simple    [data-audience-hide="simple"] { display: none !important; }
+
+/* Simple mode: keep only the audience-simple-card visible inside the
+   asset detail. Decision summary, threat-hero internals,
+   next-steps, remediation, ownership, action-status, trend-progress,
+   closing-cta, operator artifact — all hidden. The simple-card
+   itself sits inside the threat-hero so the hero shell remains
+   visible (provides the colored background tone) but its content
+   is collapsed via data-audience-hide. */
+body.audience-simple #decision-summary,
+body.audience-simple #threat-next-steps,
+body.audience-simple #remediation-progress,
+body.audience-simple #remediation-ownership,
+body.audience-simple #action-status,
+body.audience-simple #trend-progress,
+body.audience-simple #closing-cta { display: none !important; }
+body.audience-simple .threat-hero {
+  background: var(--surface);
+  padding-top: 16px;
+}
+body.audience-simple .threat-hero__top { padding-bottom: 0; border-bottom: none; }
+
+/* Executive mode rule: keep all the buyer-narrative sections, hide
+   operator surface. This is achieved by the existing body.exec-mode
+   rules below — body.audience-executive composes by also having
+   exec-mode applied automatically by setAudience(). No new hiding
+   needed here. */
+
+/* Technical mode: every existing rule is the default. exec-mode is
+   removed, so all operator panels (scan controls, raw evidence, tool
+   diagnostics, scanner catalog, etc.) are visible. The audience-simple
+   card is hidden by default (display:none) so no visual leak. */
+
 /* Executive Mode — hide operator clutter so only the buyer-facing
    sections (hero, next steps, asset header, findings/chains/fix plan)
    remain. Triggered by the toggle button on the hero. */

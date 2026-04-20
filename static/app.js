@@ -4814,18 +4814,56 @@ async function loadNextSteps(assetId, ts) {
       loadTrendProgress(assetId);
       return;
     }
-    cur.querySelector('[data-role="list"]').innerHTML = steps.map((s, i) => `
-      <li>
-        <span class="threat-next-steps__num">${i + 1}</span>
-        <div class="threat-next-steps__item">
-          <strong>${escapeHtml(s.title || "")}</strong>
-          ${s.rationale ? `<p>${escapeHtml(s.rationale)}</p>` : ""}
-          ${typeof s.finding_count === "number"
-              ? `<span class="threat-next-steps__count">${s.finding_count} finding${s.finding_count === 1 ? "" : "s"}</span>`
-              : ""}
-        </div>
-      </li>
-    `).join("");
+    cur.querySelector('[data-role="list"]').innerHTML = steps.map((s, i) => {
+      const findings = Array.isArray(s.findings) ? s.findings : [];
+      const hasFindings = findings.length > 0;
+      const previewLimit = 8;
+      const preview = findings.slice(0, previewLimit);
+      const overflow = Math.max(0, findings.length - preview.length);
+      const findingsList = hasFindings
+        ? `
+          <ul class="threat-next-steps__findings">
+            ${preview.map((f) => {
+              const sev = String(f.severity || "info").toLowerCase();
+              const status = String(f.remediation_status || "open").toLowerCase();
+              const isRegressed = status === "regressed";
+              return `
+                <li>
+                  <span class="threat-next-steps__sev threat-next-steps__sev--${sev}">${escapeHtml(sev)}</span>
+                  <span class="threat-next-steps__finding-title">${escapeHtml(f.title || f.rule_id || "Finding")}</span>
+                  ${isRegressed ? `<span class="threat-next-steps__regressed">regressed</span>` : ""}
+                </li>
+              `;
+            }).join("")}
+            ${overflow > 0 ? `<li class="threat-next-steps__more">+${overflow} more in this group — see Findings tab for full detail</li>` : ""}
+          </ul>
+        `
+        : "";
+      const count = typeof s.finding_count === "number" ? s.finding_count : findings.length;
+      const countLabel = `${count} finding${count === 1 ? "" : "s"}`;
+      return `
+        <li>
+          <span class="threat-next-steps__num">${i + 1}</span>
+          <div class="threat-next-steps__item">
+            ${hasFindings ? `
+              <details class="threat-next-steps__details">
+                <summary>
+                  <strong>${escapeHtml(s.title || "")}</strong>
+                  ${s.rationale ? `<p>${escapeHtml(s.rationale)}</p>` : ""}
+                  <span class="threat-next-steps__count">${countLabel}</span>
+                  <span class="threat-next-steps__toggle" aria-hidden="true">Show findings</span>
+                </summary>
+                ${findingsList}
+              </details>
+            ` : `
+              <strong>${escapeHtml(s.title || "")}</strong>
+              ${s.rationale ? `<p>${escapeHtml(s.rationale)}</p>` : ""}
+              ${typeof s.finding_count === "number" ? `<span class="threat-next-steps__count">${countLabel}</span>` : ""}
+            `}
+          </div>
+        </li>
+      `;
+    }).join("");
 
     // Remediation Handoff was previously appended here. Removed in the
     // Workflow Hardening pass — the per-step ownership in Remediation

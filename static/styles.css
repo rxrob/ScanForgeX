@@ -8620,6 +8620,84 @@ body.has-hero-state #security-summary-statement {
   text-transform: uppercase;
   color: rgba(245, 247, 251, 0.5);
 }
+.threat-next-steps__details > summary {
+  display: block;
+  cursor: pointer;
+  list-style: none;
+  position: relative;
+  padding-right: 110px;
+}
+.threat-next-steps__details > summary::-webkit-details-marker { display: none; }
+.threat-next-steps__details > summary::marker { content: ""; }
+.threat-next-steps__toggle {
+  position: absolute; top: 0; right: 0;
+  font-size: 11px; letter-spacing: 0.04em;
+  color: rgba(245, 247, 251, 0.7);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px; padding: 3px 10px;
+  user-select: none;
+}
+.threat-next-steps__details[open] .threat-next-steps__toggle::after { content: ""; }
+.threat-next-steps__details[open] .threat-next-steps__toggle { color: #fff; }
+.threat-next-steps__details:not([open]) .threat-next-steps__toggle::before { content: "▸ "; }
+.threat-next-steps__details[open] .threat-next-steps__toggle::before { content: "▾ "; }
+.threat-next-steps__details:not([open]) .threat-next-steps__toggle::after { content: ""; }
+.threat-next-steps__findings {
+  list-style: none;
+  margin: 10px 0 0 0;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.threat-next-steps__findings li {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 0;
+  font-size: 13px; color: rgba(245, 247, 251, 0.85);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.threat-next-steps__findings li:last-child { border-bottom: none; }
+.threat-next-steps__finding-title { flex: 1; min-width: 0; }
+.threat-next-steps__sev {
+  flex: 0 0 auto;
+  font-size: 9px; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 7px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08); color: #f5f7fb;
+  min-width: 56px; text-align: center;
+}
+.threat-next-steps__sev--critical { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+.threat-next-steps__sev--high     { background: rgba(249, 115, 22, 0.22); color: #fdba74; }
+.threat-next-steps__sev--medium   { background: rgba(234, 179, 8, 0.22); color: #fde047; }
+.threat-next-steps__sev--low      { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
+.threat-next-steps__sev--info     { background: rgba(148, 163, 184, 0.22); color: #cbd5e1; }
+.threat-next-steps__regressed {
+  flex: 0 0 auto;
+  font-size: 9px; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 7px; border-radius: 999px;
+  background: rgba(239, 68, 68, 0.18); color: #fca5a5;
+}
+.threat-next-steps__more {
+  font-style: italic;
+  color: rgba(245, 247, 251, 0.55);
+  font-size: 12px;
+}
+body.report-mode .threat-next-steps__toggle {
+  background: rgba(0, 0, 0, 0.06);
+  border-color: rgba(0, 0, 0, 0.12);
+  color: #374151;
+}
+body.report-mode .threat-next-steps__findings {
+  background: rgba(0, 0, 0, 0.03);
+  border-color: rgba(0, 0, 0, 0.08);
+}
+body.report-mode .threat-next-steps__findings li {
+  color: #1f2937;
+  border-bottom-color: rgba(0, 0, 0, 0.05);
+}
+body.report-mode .threat-next-steps__more { color: #6b7280; }
 
 /* Executive Mode — hide operator clutter so only the buyer-facing
    sections (hero, next steps, asset header, findings/chains/fix plan)

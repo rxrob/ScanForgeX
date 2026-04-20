@@ -6,3 +6,9 @@ id = "4fEWrVCUoasscGgmIIIN0"
 uri = "file://exports/sitewatch_technical_card_audit.pdf"
 type = "pdf"
 title = "SiteWatch — Technical Finding Card audit & headers refinement"
+
+[[outputs]]
+id = "7hNyTPqshj4yyTCnwrwZH"
+uri = "file://exports/sitewatch_technical_hardening_summary.pdf"
+type = "pdf"
+title = "SiteWatch Technical Card Hardening Summary"

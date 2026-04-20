@@ -72,7 +72,14 @@
   .closing-panel__col h4 { margin:0 0 4px; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:#6b7280; }
   .closing-panel__col p { margin:0; font-size:13px; line-height:1.5; color:#111827; }
   @media (max-width: 720px) { .closing-panel__grid { grid-template-columns: 1fr; } }
-  @media print { .decision-panel, .closing-panel { page-break-inside: avoid; } }
+  @media print { .decision-panel, .closing-panel, .action-panel { page-break-inside: avoid; } }
+  .action-panel__stats { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px 18px; margin:0 0 10px; }
+  .action-panel__stats > div { margin:0; min-width:0; }
+  .action-panel__stats dt { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:#6b7280; margin-bottom:2px; }
+  .action-panel__stats dd { margin:0; font-size:14px; color:#111827; line-height:1.45; }
+  .action-panel__summary { margin:8px 0 0; font-size:13px; color:#111827; font-weight:600; }
+  .action-panel__note { margin:6px 0 0; font-size:12px; color:#6b7280; }
+  @media (max-width: 720px) { .action-panel__stats { grid-template-columns: 1fr; } }
   .next-steps { margin: 0; padding-left: 1.2rem; }
   .own-teams { margin-top: 16px; padding-top: 14px; border-top: 1px dashed #d1d5db; }
   .own-teams__eyebrow { display:block; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6b7280; margin-bottom:6px; }
@@ -250,6 +257,19 @@
         <span class="rem-progress__bar-fill" id="rem-bar" style="width:0%"></span>
       </div>
       <dl class="rem-progress__stats" id="rem-stats"></dl>
+    </section>
+
+    <!-- 5b. Action Tracking — assignment / linked work / current status -->
+    <section class="panel action-panel" id="action-panel" hidden>
+      <span class="eyebrow">Action Tracking</span>
+      <h2 style="margin-top:6px">Assignment State &amp; Current Status</h2>
+      <dl class="action-panel__stats">
+        <div><dt>Assignment State</dt><dd id="action-assigned">&mdash;</dd></div>
+        <div><dt>Linked Work</dt><dd id="action-linked">&mdash;</dd></div>
+        <div><dt>Current Status</dt><dd id="action-status-counts">&mdash;</dd></div>
+      </dl>
+      <p class="action-panel__summary" id="action-summary">&mdash;</p>
+      <p class="action-panel__note" id="action-note"></p>
     </section>
 
     <!-- 6. Progress Over Time -->
@@ -545,6 +565,49 @@
     panel.hidden = false;
   }
 
+  // Action Sync Mode (share view) — derived ONLY from per-finding
+  // remediation_status, which IS exposed in the share payload. The share
+  // payload deliberately does NOT carry assignee or ticket data, so the
+  // share view stays at the safe, client-appropriate level: counts +
+  // accountability summary, no internal-only clutter, no edit controls.
+  function renderActionPanel(data) {
+    var panel = $("action-panel");
+    var findings = data.findings || [];
+    if (!findings.length) { panel.hidden = true; return; }
+
+    var open = 0, inProg = 0, done = 0, reviewed = 0;
+    for (var i = 0; i < findings.length; i++) {
+      var s = String((findings[i] && findings[i].remediation_status) || "open").toLowerCase();
+      if (s === "open" || s === "regressed") open++;
+      else if (s === "in_progress") inProg++;
+      else if (s === "fixed" || s === "verified") done++;
+      else if (s === "false_positive" || s === "accepted_risk") reviewed++;
+      else open++;
+    }
+    var remaining = open + inProg;
+    var total = findings.length;
+
+    // Tracked = items already moved off "open" (in progress, completed, or
+    // reviewed). This is the only signal the share payload carries about
+    // whether work has begun.
+    var tracked = inProg + done + reviewed;
+    $("action-assigned").textContent = (inProg + done) + " of " + total + " in active remediation";
+    $("action-linked").textContent = tracked + " of " + total + " moved off open";
+    $("action-status-counts").textContent =
+      inProg + " in progress · " + done + " completed · " + open + " unresolved";
+
+    var summary;
+    if (remaining === 0) summary = "No unresolved actions remain.";
+    else if (inProg === 0 && done === 0) summary = "Priority work is identified but not yet assigned.";
+    else if (inProg + done >= remaining) summary = "Most priority actions are now tracked and in progress.";
+    else summary = "Some priority work is tracked — assign the remaining items to keep momentum.";
+    $("action-summary").textContent = summary;
+    $("action-note").textContent =
+      "Status is based on the remediation state recorded for each finding.";
+
+    panel.hidden = false;
+  }
+
   // Remediation Progress — derived ONLY from existing remediation_status on
   // each finding (open/regressed, in_progress, fixed/verified, false_positive,
   // accepted_risk). No invented workflow.
@@ -718,7 +781,7 @@
 
     // Hide single-scan-only sections in index view.
     ["impact-panel", "next-steps-panel", "rem-panel", "trend-panel", "appendix-panel",
-     "decision-panel", "closing-panel"].forEach(hide);
+     "decision-panel", "closing-panel", "action-panel"].forEach(hide);
     $("exec-summary").classList.add("hidden");
 
     // Repurpose the evidence panel as the scan picker.
@@ -778,7 +841,7 @@
     // visibility is controlled via the HTML `hidden` attribute by their
     // renderers, and a lingering .hidden CSS class would override that.
     ["impact-panel", "next-steps-panel", "appendix-panel", "evidence-panel",
-     "rem-panel", "trend-panel", "decision-panel", "closing-panel"].forEach(function(id) {
+     "rem-panel", "trend-panel", "decision-panel", "closing-panel", "action-panel"].forEach(function(id) {
       $(id).classList.remove("hidden");
     });
     $("exec-summary").classList.remove("hidden");
@@ -845,6 +908,7 @@
     // Demo Closing Mode panels — populated last so they reflect the same
     // data the rest of the report just rendered.
     renderDecisionPanel(data);
+    renderActionPanel(data);
     renderClosingPanel(data);
   }
 

@@ -4397,6 +4397,28 @@ function renderAssetDetail() {
       </div>
       <p class="rem-ownership__note muted">Owners are suggested based on the type of fix. Where you have an explicit owner on record, route the work to them — otherwise use the responsible team shown above.</p>
     </section>
+    <section id="action-status" class="action-status" data-asset-id="${asset.id}" aria-label="Action Tracking" hidden>
+      <header class="action-status__head">
+        <span class="action-status__eyebrow">Action Tracking</span>
+        <span class="action-status__sub" data-role="sub"></span>
+      </header>
+      <dl class="action-status__stats">
+        <div><dt>Assignment State</dt><dd data-role="assigned">&mdash;</dd></div>
+        <div><dt>Linked Work</dt><dd data-role="linked">&mdash;</dd></div>
+        <div><dt>Current Status</dt><dd data-role="status">&mdash;</dd></div>
+      </dl>
+      <div class="action-status__table" role="table" aria-label="Recommendation tracking">
+        <div class="action-status__row action-status__row--head" role="row">
+          <span role="columnheader">Recommendation</span>
+          <span role="columnheader">Owner / Team</span>
+          <span role="columnheader">Linked Work</span>
+          <span role="columnheader">Current Status</span>
+        </div>
+        <div data-role="rows"></div>
+      </div>
+      <p class="action-status__summary" data-role="summary"></p>
+      <p class="action-status__note muted">Tracking reflects real assignment and ticket data on each finding. Items show "Not Yet Tracked" when no ticket has been linked.</p>
+    </section>
     <article class="artifact">
       <div class="finding-head">
         <div>
@@ -4773,6 +4795,7 @@ async function loadNextSteps(assetId, ts) {
       // even when no open recommendations exist for this asset.
       _renderRemediationProgress(assetId, fp, []);
       _renderRemediationOwnership(assetId, fp, []);
+      _renderActionStatus(assetId, fp, []);
       _renderDecisionSummary(assetId, ts, fp, []);
       _renderClosingCta(assetId, ts, fp, []);
       loadTrendProgress(assetId);
@@ -4817,6 +4840,7 @@ async function loadNextSteps(assetId, ts) {
     // and the same fix-plan payload — no new endpoints, no invented workflow.
     _renderRemediationProgress(assetId, fp, steps);
     _renderRemediationOwnership(assetId, fp, steps);
+    _renderActionStatus(assetId, fp, steps);
     _renderDecisionSummary(assetId, ts, fp, steps);
     _renderClosingCta(assetId, ts, fp, steps);
     loadTrendProgress(assetId);
@@ -4826,6 +4850,7 @@ async function loadNextSteps(assetId, ts) {
     if (cur) cur.hidden = true;
     _renderRemediationProgress(assetId, null, []);
     _renderRemediationOwnership(assetId, null, []);
+    _renderActionStatus(assetId, null, []);
     _renderDecisionSummary(assetId, ts, null, []);
     _renderClosingCta(assetId, ts, null, []);
     loadTrendProgress(assetId);
@@ -5157,6 +5182,162 @@ function _renderClosingCta(assetId, ts, fp, topSteps) {
   host.querySelector('[data-role="next"]').textContent = nextLine;
   host.querySelector('[data-role="first-team"]').textContent = team;
   host.querySelector('[data-role="validation"]').textContent = validationLine;
+  host.hidden = false;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Action Sync Mode — Action Status section
+// Surfaces whether each top recommendation has been turned into tracked
+// work, using ONLY existing per-finding fields:
+//   findings[].assignee / assignee_user_id / assignee_name / assignee_email
+//   findings[].ticket_id / ticket_provider / ticket_url / ticket_key
+//                        / ticket_status_cached
+//   findings[].remediation_status
+// No new analysis layer, no scoring, no invented workflow. Step rows reuse
+// _ownerForStep (same mapping as Remediation Ownership) and _stepStatus.
+// ─────────────────────────────────────────────────────────────────────────────
+
+function _findingByIdMap(assetId) {
+  const list = _findingsForAsset(assetId);
+  const m = new Map();
+  for (const f of list) {
+    if (f && f.id != null) m.set(Number(f.id), f);
+  }
+  return m;
+}
+
+function _isAssigned(f) {
+  if (!f) return false;
+  if (f.assignee_user_id != null && String(f.assignee_user_id).trim() !== "") return true;
+  const a = String(f.assignee || "").trim();
+  const an = String(f.assignee_name || "").trim();
+  const ae = String(f.assignee_email || "").trim();
+  return Boolean(a || an || ae);
+}
+
+function _isTracked(f) {
+  if (!f) return false;
+  const url = String(f.ticket_url || "").trim();
+  const key = String(f.ticket_key || "").trim();
+  const id  = String(f.ticket_id  || "").trim();
+  return Boolean(url || key || id);
+}
+
+function _stepFindings(step, byId) {
+  const out = [];
+  const list = Array.isArray(step && step.findings) ? step.findings : [];
+  for (const e of list) {
+    const fid = e && e.finding_id;
+    if (fid == null) continue;
+    const full = byId.get(Number(fid));
+    if (full) out.push(full);
+  }
+  return out;
+}
+
+function _trackedSummaryForStep(stepFindings) {
+  // Pick the first finding in the step that has any ticket reference, so the
+  // user sees a real link if one exists. If multiple are tracked, indicate
+  // the additional count without inventing aggregate state.
+  let primary = null;
+  let trackedCount = 0;
+  for (const f of stepFindings) {
+    if (_isTracked(f)) {
+      trackedCount++;
+      if (!primary) primary = f;
+    }
+  }
+  if (!primary) return { html: '<span class="action-status__not-tracked">Not Yet Tracked</span>', tracked: 0 };
+  const provider = String(primary.ticket_provider || "").trim();
+  const key = String(primary.ticket_key || primary.ticket_id || "").trim();
+  const url = String(primary.ticket_url || "").trim();
+  const cachedStatus = String(primary.ticket_status_cached || "").trim();
+  const label = (provider ? provider + ": " : "") + (key || "tracked");
+  const linkHtml = url
+    ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>`
+    : escapeHtml(label);
+  const extra = trackedCount > 1 ? ` <span class="muted">+${trackedCount - 1} more</span>` : "";
+  const statusBadge = cachedStatus
+    ? ` <span class="action-status__ticket-status">${escapeHtml(cachedStatus)}</span>`
+    : "";
+  return { html: linkHtml + statusBadge + extra, tracked: trackedCount };
+}
+
+function _accountabilityLine(totals) {
+  // Plain-language summary chosen from a small fixed set — no scoring.
+  const { remaining, assigned, tracked, completed } = totals;
+  if (remaining === 0 && completed >= 0) return "No unresolved actions remain.";
+  if (assigned === 0 && tracked === 0) return "Priority work is identified but not yet assigned.";
+  const covered = Math.max(assigned, tracked);
+  if (covered >= remaining) return "Most priority actions are now tracked and in progress.";
+  if (covered >= Math.ceil(remaining / 2)) return "Some priority work is tracked — assign the remaining items to keep momentum.";
+  return "Most priority work is not yet tracked — assign owners and link tickets to begin progress.";
+}
+
+function _renderActionStatus(assetId, fp, topSteps) {
+  const host = document.getElementById("action-status");
+  if (!host || String(host.dataset.assetId) !== String(assetId)) return;
+
+  const findings = _findingsForAsset(assetId);
+  if (!findings.length) { host.hidden = true; return; }
+
+  const byId = _findingByIdMap(assetId);
+  const buckets = _remediationBuckets(findings);
+  const remainingFindings = buckets.open.concat(buckets.in_progress);
+  const remaining = remainingFindings.length;
+  const completed = buckets.completed.length;
+  const total = findings.length;
+
+  // Top stat row counts apply to remaining (open + in_progress) work — that
+  // is what assignment / tracking actually concerns. If nothing is open, fall
+  // back to the all-findings denominator so the row still makes sense.
+  const denom = remaining > 0 ? remainingFindings : findings;
+  let assigned = 0, tracked = 0;
+  for (const f of denom) {
+    if (_isAssigned(f)) assigned++;
+    if (_isTracked(f))  tracked++;
+  }
+  const inProg = buckets.in_progress.length;
+  const open   = buckets.open.length;
+
+  host.querySelector('[data-role="sub"]').textContent =
+    `${remaining} remaining · ${completed} completed (out of ${total})`;
+  host.querySelector('[data-role="assigned"]').textContent =
+    `${assigned} of ${denom.length} assigned`;
+  host.querySelector('[data-role="linked"]').textContent =
+    `${tracked} of ${denom.length} tracked`;
+  host.querySelector('[data-role="status"]').textContent =
+    `${inProg} in progress · ${completed} completed · ${open} unresolved`;
+
+  // Per-recommendation rows. Use the same top-3 fix steps that the rest of
+  // the report already shows, so the buyer sees identical priorities.
+  const steps = (Array.isArray(topSteps) && topSteps.length)
+    ? topSteps
+    : (fp && Array.isArray(fp.fix_plan_steps) ? fp.fix_plan_steps.slice(0, 3) : []);
+
+  const rowsHost = host.querySelector('[data-role="rows"]');
+  if (steps.length) {
+    rowsHost.innerHTML = steps.map((s) => {
+      const sf = _stepFindings(s, byId);
+      const owner = _ownerForStep(s);
+      const trackedCell = _trackedSummaryForStep(sf);
+      const status = _stepStatus(s);
+      return `
+        <div class="action-status__row" role="row">
+          <span role="cell"><strong>${escapeHtml(s.title || "Recommendation")}</strong></span>
+          <span role="cell">${escapeHtml(owner)}</span>
+          <span role="cell">${trackedCell.html}</span>
+          <span role="cell"><span class="action-status__pill action-status__pill--${status.tone}">${escapeHtml(status.label)}</span></span>
+        </div>
+      `;
+    }).join("");
+  } else {
+    rowsHost.innerHTML = `<div class="action-status__row action-status__row--empty" role="row"><span role="cell" class="muted">No open recommendations to track.</span></div>`;
+  }
+
+  host.querySelector('[data-role="summary"]').textContent =
+    _accountabilityLine({ remaining, assigned, tracked, completed });
+
   host.hidden = false;
 }
 

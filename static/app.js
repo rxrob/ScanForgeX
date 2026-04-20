@@ -4344,7 +4344,10 @@ function renderAssetDetail() {
   detailEl.innerHTML = `
     <section id="decision-summary" class="decision-summary" data-asset-id="${asset.id}" aria-label="Decision Summary" hidden>
       <header class="decision-summary__head">
-        <span class="decision-summary__eyebrow">Decision Summary</span>
+        <div class="decision-summary__eyebrow-wrap">
+          <span class="decision-summary__eyebrow">Decision Summary</span>
+          <span class="decision-summary__sub">10-second snapshot</span>
+        </div>
         <span class="decision-summary__priority" data-role="priority"></span>
       </header>
       <dl class="decision-summary__grid">

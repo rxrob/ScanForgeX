@@ -36,3 +36,9 @@ id = "ZTOOFexrdReStrSu--QPN"
 uri = "file://exports/sitewatch_technical_hardening_final.pdf"
 type = "pdf"
 title = "SiteWatch — Technical Hardening (Final Consolidated Pass)"
+
+[[outputs]]
+id = "QG_9zmfMaBZOnlvm_MZ1J"
+uri = "file://exports/sitewatch_buyer_trial_report.pdf"
+type = "pdf"
+title = "SiteWatch — Buyer Mock-Trial Evaluation"

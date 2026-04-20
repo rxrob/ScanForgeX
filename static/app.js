@@ -2902,10 +2902,33 @@ const _TECH_BY_CATEGORY = {
 function _shellQuote(s) {
   return "'" + String(s == null ? "" : s).replace(/'/g, "'\\''") + "'";
 }
+// Categories whose findings are anchored to a filesystem / artifact path
+// (not a route). Used by _operatorPinpointRows to render meta.path under
+// "Affected file" instead of mis-labelling it as "Affected route".
+const _PATH_BASED_CATEGORIES = new Set([
+  "content-exposure",
+  "info-disclosure",
+  "metadata",
+]);
+
+// One-shot dev warning per unmapped category. Gated on
+// window.SITEWATCH_DEBUG so it never fires for end users.
+const _UNMAPPED_CAT_WARNED = new Set();
+function _warnUnmappedCategory(cat) {
+  if (typeof window === "undefined" || !window.SITEWATCH_DEBUG) return;
+  if (!cat || _UNMAPPED_CAT_WARNED.has(cat)) return;
+  _UNMAPPED_CAT_WARNED.add(cat);
+  // eslint-disable-next-line no-console
+  console.warn(`[SiteWatch] no _TECH_BY_CATEGORY entry for category="${cat}"`);
+}
+
 function _techField(finding, key) {
   const cat = String(finding.category || "").toLowerCase();
   const entry = _TECH_BY_CATEGORY[cat];
-  if (!entry) return "";
+  if (!entry) {
+    if (cat) _warnUnmappedCategory(cat);
+    return "";
+  }
   const rid = String(finding.rule_id || "");
   let raw = "";
   if (entry.byRule && entry.byRule[rid] && entry.byRule[rid][key]) {
@@ -2924,10 +2947,13 @@ function _techField(finding, key) {
 // only falls back to the per-category translation template. Returns ""
 // when neither source applies — the render path then omits that section
 // cleanly. We never invent severity-based assertions that the underlying
-// finding does not actually support.
+// finding does not actually support. Buyer-facing fields (meta.impact,
+// finding.recommendation) are NEVER consulted in the technical surface.
 function _operatorImpact(finding) {
   const meta = finding.metadata || {};
-  const native = meta.technical_impact || meta.impact;
+  // Trust order: scanner-native technical impact, then category template.
+  // meta.impact is buyer/executive copy elsewhere — deliberately excluded.
+  const native = meta.technical_impact;
   if (native && String(native).trim()) return String(native).trim();
   return _techField(finding, "impact");
 }
@@ -2940,14 +2966,24 @@ function _operatorRootCause(finding) {
   return _techField(finding, "cause");
 }
 
+// Returns { text, source } where source is one of:
+//   "scanner"  — metadata.remediation (scanner-native, highest trust)
+//   "template" — _TECH_BY_CATEGORY entry (curated static text)
+//   "ai"       — parseAiSuggestion(...).how_to_fix (last-resort, badged)
+//   null       — nothing applicable; renderer omits the section
+// finding.recommendation is buyer-facing and is intentionally NOT used.
 function _operatorRemediation(finding) {
-  // Prefer AI-generated structured fix if present (already operator-grade).
-  const sug = parseAiSuggestion(finding.ai_suggestion);
-  if (sug && sug.how_to_fix && sug.how_to_fix.trim()) return sug.how_to_fix.trim();
-  if (finding.recommendation && String(finding.recommendation).trim()) {
-    return String(finding.recommendation).trim();
+  const meta = finding.metadata || {};
+  if (meta.remediation && String(meta.remediation).trim()) {
+    return { text: String(meta.remediation).trim(), source: "scanner" };
   }
-  return _techField(finding, "remediation");
+  const tpl = _techField(finding, "remediation");
+  if (tpl) return { text: tpl, source: "template" };
+  const sug = parseAiSuggestion(finding.ai_suggestion);
+  if (sug && sug.how_to_fix && sug.how_to_fix.trim()) {
+    return { text: sug.how_to_fix.trim(), source: "ai" };
+  }
+  return { text: "", source: null };
 }
 
 function _operatorValidation(finding) {
@@ -2957,16 +2993,19 @@ function _operatorValidation(finding) {
   return _techField(finding, "validation");
 }
 
-// Scanner-native references (CWE/OWASP/MDN URLs etc.). Returns a list of
-// {label, href} where href is only set for safe http(s) URLs. Anything
-// else renders as plain text. Empty list when scanner did not provide.
+// Scanner-native references (CWE/OWASP/MDN URLs etc.). Returns
+// { items, hiddenCount } where items is a deduplicated list (by
+// label+href), capped at REF_CAP. hiddenCount tells the renderer how
+// many additional unique references were trimmed.
+const _OPERATOR_REF_CAP = 6;
 function _operatorReferences(finding) {
   const meta = finding.metadata || {};
   const raw = meta.references;
-  if (!raw) return [];
-  const items = Array.isArray(raw) ? raw : [raw];
-  const out = [];
-  for (const it of items) {
+  if (!raw) return { items: [], hiddenCount: 0 };
+  const incoming = Array.isArray(raw) ? raw : [raw];
+  const seen = new Set();
+  const dedup = [];
+  for (const it of incoming) {
     if (it == null) continue;
     let label = "", href = "";
     if (typeof it === "string") {
@@ -2978,14 +3017,25 @@ function _operatorReferences(finding) {
     if (!label) continue;
     if (!href && /^https?:\/\//i.test(label)) href = label;
     if (href && !/^https?:\/\//i.test(href)) href = "";
-    out.push({ label, href });
+    const key = label + "\u0000" + href;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dedup.push({ label, href });
   }
-  return out;
+  if (dedup.length <= _OPERATOR_REF_CAP) {
+    return { items: dedup, hiddenCount: 0 };
+  }
+  return {
+    items: dedup.slice(0, _OPERATOR_REF_CAP),
+    hiddenCount: dedup.length - _OPERATOR_REF_CAP,
+  };
 }
 
 function _operatorPinpointRows(finding) {
   const meta = finding.metadata || {};
   const fpc = meta.fingerprint_context || {};
+  const cat = String(finding.category || "").toLowerCase();
+  const isPathCat = _PATH_BASED_CATEGORIES.has(cat);
   const rows = [];
   const push = (label, value) => {
     if (value == null) return;
@@ -2996,7 +3046,13 @@ function _operatorPinpointRows(finding) {
   push("Affected asset", finding.asset_name);
   push("Affected URL", finding.url);
   push("HTTP method", meta.method || meta.http_method);
-  push("Affected route", meta.endpoint || meta.route || meta.path || fpc.location);
+  // meta.path is ambiguous: a route in some scanners, a filesystem /
+  // artifact path in path-based categories. Route merge no longer
+  // includes meta.path; the path-based file row picks it up below.
+  push("Affected route", meta.endpoint || meta.route || fpc.location);
+  if (isPathCat) {
+    push("Affected file", meta.path || meta.file || meta.artifact_path);
+  }
   push("Affected parameter", meta.parameter || fpc.parameter);
   push("Affected header", meta.header || meta.header_name || fpc.header);
   push("Affected cookie", meta.cookie || meta.cookie_name || fpc.cookie);
@@ -3009,21 +3065,38 @@ function _operatorPinpointRows(finding) {
   return rows;
 }
 
+// Pinpoint is suppressed when it would only show the asset name —
+// that is decoration, not evidence. Requires at least one row beyond
+// "Affected asset".
+function _pinpointHasEvidence(rows) {
+  if (!rows || rows.length === 0) return false;
+  if (rows.length === 1 && rows[0].label === "Affected asset") return false;
+  return true;
+}
+
 function _renderTechnicalCard(finding) {
+  // D1: defense-in-depth — never emit operator-grade HTML when the
+  // active audience is not "technical". CSS hiding alone is not
+  // sufficient (CSS may fail to load, the audience class may be
+  // missing on body, or DOM may be inspected/printed by a buyer).
+  if (typeof _currentAudience === "function" && _currentAudience() !== "technical") {
+    return "";
+  }
   const rows = _operatorPinpointRows(finding);
-  const pinpointHtml = rows.length
+  const pinpointHtml = _pinpointHasEvidence(rows)
     ? `<dl class="finding-tech-pinpoint">
          ${rows.map((r) => `<div><dt>${escapeHtml(r.label)}</dt><dd>${escapeHtml(r.value)}</dd></div>`).join("")}
        </dl>`
     : "";
   const refs = _operatorReferences(finding);
-  const refsHtml = refs.length
+  const refsHtml = refs.items.length
     ? `<div class="finding-tech-section">
          <span class="finding-tech-label">References</span>
          <ul class="finding-tech-refs">
-           ${refs.map((r) => r.href
+           ${refs.items.map((r) => r.href
              ? `<li><a href="${escapeHtml(r.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.label)}</a></li>`
              : `<li>${escapeHtml(r.label)}</li>`).join("")}
+           ${refs.hiddenCount > 0 ? `<li class="finding-tech-refs-more">+${refs.hiddenCount} more</li>` : ""}
          </ul>
        </div>`
     : "";
@@ -3041,12 +3114,27 @@ function _renderTechnicalCard(finding) {
       : `<p>${escapeHtml(body)}</p>`;
     return `<div class="finding-tech-section"><span class="finding-tech-label">${escapeHtml(label)}</span>${inner}</div>`;
   };
+  // Remediation has provenance: scanner | template | ai. AI text is the
+  // last resort and is visibly badged so the operator can apply judgment.
+  const renderRemediation = (rem) => {
+    if (!rem || !rem.text) return "";
+    const isMulti = rem.text.indexOf("\n") !== -1;
+    const inner = isMulti
+      ? `<pre class="finding-tech-pre">${escapeHtml(rem.text)}</pre>`
+      : `<p>${escapeHtml(rem.text)}</p>`;
+    const aiBadge = rem.source === "ai"
+      ? ` <span class="tool-chip tool-chip-import finding-tech-ai-badge" title="Last-resort AI-generated remediation — verify before applying">AI-generated</span>`
+      : "";
+    return `<div class="finding-tech-section" data-source="${escapeHtml(rem.source || "")}">
+      <span class="finding-tech-label">Remediation${aiBadge}</span>${inner}
+    </div>`;
+  };
   return `
     <div class="finding-tech-card" data-audience-only="technical" aria-label="Operator-grade technical detail">
       ${pinpointHtml ? `<div class="finding-tech-section"><span class="finding-tech-label">Pinpoint</span>${pinpointHtml}</div>` : ""}
       ${section("Technical impact", impact)}
       ${section("Root cause", cause)}
-      ${section("Remediation", remediation)}
+      ${renderRemediation(remediation)}
       ${section("Validation", validation)}
       ${refsHtml}
     </div>
@@ -6050,6 +6138,28 @@ function _bindAudienceSwitcher() {
     });
   });
 }
+
+// Findings now gate the operator-grade technical card in JS (defense-in-
+// depth against CSS failure / DOM inspection / printing). That means a
+// runtime audience swap must trigger a re-render so the gated content
+// actually appears or disappears in the DOM, not just visually.
+//
+// Two surfaces emit `_renderTechnicalCard(finding)`:
+//   1) the live findings list (renderFindings → renderFindingCards)
+//   2) the scan-detail report cards (renderScanDetail → renderFindingCards)
+//
+// Both must re-render on audience change, otherwise stale operator-grade
+// HTML stays in the DOM after a buyer downshift (CSS hidden only — leaks
+// on print, DOM inspect, or if styles fail to load). We bind once.
+(function _bindAudienceReRender() {
+  if (typeof document === "undefined") return;
+  if (document.body && document.body.dataset.audienceRerenderBound === "1") return;
+  document.addEventListener("sw:audience-changed", () => {
+    try { if (typeof renderFindings === "function") renderFindings(); } catch (_) {}
+    try { if (typeof renderScanDetail === "function") renderScanDetail(); } catch (_) {}
+  });
+  if (document.body) document.body.dataset.audienceRerenderBound = "1";
+})();
 
 // Legacy binder — the old single-button [data-exec-toggle] is no longer
 // rendered, but keep the function as a safe no-op so callers don't break.

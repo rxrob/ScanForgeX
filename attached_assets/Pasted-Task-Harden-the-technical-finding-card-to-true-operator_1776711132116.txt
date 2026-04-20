@@ -1,0 +1,177 @@
+Task:
+Harden the technical finding card to true operator-grade by fixing data exposure, enforcing trust order, removing audience leakage, and anchoring all technical statements to real evidence.
+
+First:
+Read and understand the current implementation in:
+- static/app.js
+- static/styles.css
+
+Specifically inspect:
+- _renderTechnicalCard()
+- where _renderTechnicalCard() is called (around ~3104)
+- _operatorImpact
+- _operatorRootCause
+- _operatorRemediation
+- _operatorValidation
+- _operatorPinpointRows
+- _TECH_BY_CATEGORY (especially headers)
+- any helper functions (including parseAiSuggestion)
+
+--------------------------------
+OBJECTIVES
+--------------------------------
+
+1. Fix D1 — TRUE audience gating (CRITICAL)
+Technical card HTML must NEVER be included in the DOM unless audience === "technical".
+
+- Wrap the call site:
+  (_currentAudience === "technical") ? _renderTechnicalCard(finding) : ""
+- Do NOT rely on CSS hiding
+- Verify that no technical-only data (CWE, rule_id, references, internal paths, metadata) appears in DOM for non-technical audiences
+
+--------------------------------
+
+2. Fix D2 — Remove buyer-facing leakage
+Technical mode must NOT use buyer/executive fields.
+
+- In _operatorImpact:
+  REMOVE fallback to meta.impact
+  ONLY allow:
+    meta.technical_impact
+    OR category template
+
+- In _operatorRemediation:
+  REMOVE fallback to finding.recommendation
+  This is buyer-facing language and must not appear in technical mode
+
+--------------------------------
+
+3. Fix D3 — Enforce trust order + provenance
+
+Correct order must be:
+1. metadata.remediation (scanner-native)
+2. category template
+3. AI suggestion (last resort)
+
+Update _operatorRemediation to:
+
+- Check metadata.remediation FIRST
+- Then category template
+- Then AI (parseAiSuggestion)
+
+Return structured result:
+{
+  text: "...",
+  source: "scanner" | "template" | "ai"
+}
+
+- Attach a data-source attribute to rendered remediation
+- If AI is used, include a visible "AI-generated" badge using existing chip styles
+
+--------------------------------
+
+4. Evidence anchoring (IMPORTANT)
+
+Ensure all technical statements are tied to real fields.
+
+- In Pinpoint:
+  Only render rows that have actual values
+  If only "Affected asset" exists → DO NOT render Pinpoint section
+
+- Do NOT imply anything not present in:
+  - finding fields
+  - metadata
+  - rule_id-specific templates
+
+--------------------------------
+
+5. Fix meta.path ambiguity
+
+- REMOVE meta.path from "Affected route"
+- Add separate row:
+  "Affected file" (ONLY when category is path-based)
+- Do not assume meta.path is always a route
+
+--------------------------------
+
+6. References cleanup
+
+- Deduplicate references by (label + href)
+- Cap to 6 entries
+- Show "+N more" if truncated
+
+--------------------------------
+
+7. Dev-time safety check
+
+- If a finding.category exists but is missing from _TECH_BY_CATEGORY:
+  console.warn (ONLY when window.SITEWATCH_DEBUG is true)
+
+--------------------------------
+
+8. Preserve headers refinement (DO NOT BREAK)
+
+- Keep existing byRule logic for headers
+- Keep rule_id-based precision
+- Do NOT revert to generic templates
+
+--------------------------------
+
+9. DO NOT modify other categories yet
+
+Do NOT change:
+- tls
+- transport
+- cookies
+- forms
+- info-disclosure
+- session
+- metadata
+- fingerprinting
+
+Only ensure they still work through existing logic.
+
+--------------------------------
+
+10. Maintain strict constraints
+
+- NO new database changes
+- NO API changes
+- NO new fields added to findings
+- NO AI-generated assumptions
+- NO vague language like "could be risky"
+- DO NOT change clean report mode
+- DO NOT change executive/simple audience rendering
+- DO NOT change scoring or contract logic
+
+--------------------------------
+
+11. Validation
+
+After implementation:
+
+1. Run all tests (must pass)
+2. Manually verify:
+   - Technical card appears ONLY in technical mode
+   - No technical data in DOM for other audiences
+3. Confirm:
+   - remediation source ordering works
+   - AI badge appears only when used
+4. Check Pinpoint:
+   - no empty/trivial render
+5. Confirm headers category still uses rule_id precision
+
+--------------------------------
+
+12. Output report
+
+After completing, report:
+
+- exact code changes made
+- confirmation D1, D2, D3 are resolved
+- any remaining weak areas
+- any assumptions still present
+- any categories that still rely on generic templates
+
+Do NOT add new features beyond this scope.
+Do NOT refactor unrelated parts of the code.

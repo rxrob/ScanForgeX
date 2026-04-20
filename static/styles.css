@@ -8659,6 +8659,72 @@ body.has-hero-state #security-summary-statement {
 }
 .threat-next-steps__findings li:last-child { border-bottom: none; }
 .threat-next-steps__finding-title { flex: 1; min-width: 0; }
+button.threat-next-steps__jump {
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  display: flex; align-items: center; gap: 6px;
+  text-decoration: underline;
+  text-decoration-color: rgba(245, 247, 251, 0.25);
+  text-underline-offset: 2px;
+}
+button.threat-next-steps__jump:hover,
+button.threat-next-steps__jump:focus {
+  color: #fff;
+  text-decoration-color: rgba(245, 247, 251, 0.6);
+  outline: none;
+}
+.threat-next-steps__jump-icon {
+  font-size: 11px; opacity: 0.6; flex: 0 0 auto;
+}
+button.threat-next-steps__jump:hover .threat-next-steps__jump-icon { opacity: 1; }
+button.threat-next-steps__jump-all {
+  background: transparent;
+  border: 1px dashed rgba(245, 247, 251, 0.25);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: rgba(245, 247, 251, 0.75);
+  cursor: pointer;
+  width: 100%;
+  text-align: center;
+}
+button.threat-next-steps__jump-all:hover,
+button.threat-next-steps__jump-all:focus {
+  color: #fff;
+  border-color: rgba(245, 247, 251, 0.5);
+  outline: none;
+}
+body.report-mode button.threat-next-steps__jump {
+  text-decoration-color: rgba(0, 0, 0, 0.25);
+}
+body.report-mode button.threat-next-steps__jump:hover,
+body.report-mode button.threat-next-steps__jump:focus {
+  color: #111827;
+  text-decoration-color: #1f2937;
+}
+body.report-mode button.threat-next-steps__jump-all {
+  border-color: rgba(0, 0, 0, 0.2);
+  color: #374151;
+}
+body.report-mode button.threat-next-steps__jump-all:hover,
+body.report-mode button.threat-next-steps__jump-all:focus {
+  color: #111827;
+  border-color: #1f2937;
+}
+@keyframes findingJumpFlash {
+  0%   { box-shadow: 0 0 0 3px rgba(99, 179, 237, 0.65); }
+  100% { box-shadow: 0 0 0 3px rgba(99, 179, 237, 0); }
+}
+.finding-jump-flash {
+  animation: findingJumpFlash 1.6s ease-out 1;
+  border-radius: 8px;
+}
 .threat-next-steps__sev {
   flex: 0 0 auto;
   font-size: 9px; font-weight: 700; letter-spacing: 0.08em;

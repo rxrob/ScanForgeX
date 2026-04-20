@@ -234,7 +234,20 @@ const filterForm = document.getElementById("finding-filters");
 const zapFileInput = document.getElementById("zap-file");
 const zapJsonInput = document.getElementById("zap-json");
 
+let _backgroundOps = 0;
 function flash(message, isError = false) {
+  // Narrow suppression: ONLY the specific connection-timeout message,
+  // and ONLY while a background poll is in flight. User-initiated
+  // errors (form validation, server 4xx/5xx with other messages, scan
+  // failures, etc.) always surface normally. The next poll will
+  // silently retry the timed-out background fetch.
+  if (
+    isError &&
+    _backgroundOps > 0 &&
+    /Request timed out/i.test(String(message || ""))
+  ) {
+    return;
+  }
   flashEl.textContent = message;
   flashEl.classList.toggle("error", isError);
   window.clearTimeout(flashEl._timer);
@@ -4827,15 +4840,19 @@ async function loadNextSteps(assetId, ts) {
               const sev = String(f.severity || "info").toLowerCase();
               const status = String(f.remediation_status || "open").toLowerCase();
               const isRegressed = status === "regressed";
+              const fid = f.finding_id != null ? String(f.finding_id) : "";
               return `
                 <li>
                   <span class="threat-next-steps__sev threat-next-steps__sev--${sev}">${escapeHtml(sev)}</span>
-                  <span class="threat-next-steps__finding-title">${escapeHtml(f.title || f.rule_id || "Finding")}</span>
+                  <button type="button" class="threat-next-steps__finding-title threat-next-steps__jump" data-jump-finding-id="${escapeHtml(fid)}" title="Open technical detail in Findings">
+                    ${escapeHtml(f.title || f.rule_id || "Finding")}
+                    <span class="threat-next-steps__jump-icon" aria-hidden="true">↗</span>
+                  </button>
                   ${isRegressed ? `<span class="threat-next-steps__regressed">regressed</span>` : ""}
                 </li>
               `;
             }).join("")}
-            ${overflow > 0 ? `<li class="threat-next-steps__more">+${overflow} more in this group — see Findings tab for full detail</li>` : ""}
+            ${overflow > 0 ? `<li class="threat-next-steps__more"><button type="button" class="threat-next-steps__jump-all" data-jump-findings-tab="1">See all ${findings.length} findings in this group →</button></li>` : ""}
           </ul>
         `
         : "";
@@ -4895,6 +4912,44 @@ async function loadNextSteps(assetId, ts) {
     loadTrendProgress(assetId);
   }
 }
+
+// Delegated jump-to-finding handler for the Next Steps drill-in. Bound once
+// at module load — works regardless of how many times loadNextSteps re-renders
+// the inner HTML.
+let _nextStepsJumpBound = false;
+function _bindNextStepsJump() {
+  if (_nextStepsJumpBound) return;
+  _nextStepsJumpBound = true;
+  document.addEventListener("click", (ev) => {
+    const jumpAll = ev.target.closest && ev.target.closest("[data-jump-findings-tab]");
+    const jumpOne = ev.target.closest && ev.target.closest("[data-jump-finding-id]");
+    if (!jumpAll && !jumpOne) return;
+    ev.preventDefault();
+    const navLink = document.querySelector('[data-nav-target="section-findings"]');
+    if (navLink) navLink.click();
+    if (jumpOne) {
+      const fid = jumpOne.getAttribute("data-jump-finding-id");
+      if (!fid) return;
+      // Wait one tick so the section becomes visible before we look for the row.
+      setTimeout(() => {
+        const row = document.querySelector(`[data-finding-row-id="${CSS.escape(fid)}"]`);
+        if (!row) return;
+        try { row.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_) { row.scrollIntoView(); }
+        row.classList.remove("finding-jump-flash");
+        // Force reflow so the animation restarts on rapid re-clicks.
+        // eslint-disable-next-line no-unused-expressions
+        void row.offsetWidth;
+        row.classList.add("finding-jump-flash");
+        if (row._flashTimer) clearTimeout(row._flashTimer);
+        row._flashTimer = setTimeout(() => {
+          row.classList.remove("finding-jump-flash");
+          row._flashTimer = null;
+        }, 1800);
+      }, 60);
+    }
+  });
+}
+_bindNextStepsJump();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Remediation Tracking — buyer-friendly view of existing remediation_status
@@ -11527,21 +11582,25 @@ function bootApp() {
 
 let _pollInterval = null;
 let _visibilityHooked = false;
+function _backgroundRefresh() {
+  _backgroundOps++;
+  Promise.allSettled([loadData(), loadAlerts()]).finally(() => {
+    _backgroundOps = Math.max(0, _backgroundOps - 1);
+  });
+}
 function startPolling() {
   if (_pollInterval) return;
   _pollInterval = window.setInterval(() => {
     if (!state.currentUser) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    loadData().catch(() => {});
-    loadAlerts().catch(() => {});
+    _backgroundRefresh();
   }, 30000);
   if (!_visibilityHooked && typeof document !== "undefined") {
     _visibilityHooked = true;
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState !== "visible") return;
       if (!state.currentUser) return;
-      loadData().catch(() => {});
-      loadAlerts().catch(() => {});
+      _backgroundRefresh();
     });
   }
 }

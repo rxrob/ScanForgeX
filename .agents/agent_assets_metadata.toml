@@ -18,3 +18,9 @@ id = "xKLi0l4P9bybbrxpgWRgJ"
 uri = "file://exports/sitewatch_tls_refinement.pdf"
 type = "pdf"
 title = "SiteWatch TLS Category Refinement"
+
+[[outputs]]
+id = "S8NeLEI2UYcG1c15mpq4v"
+uri = "file://exports/sitewatch_tls_edgecase_refinement.pdf"
+type = "pdf"
+title = "SiteWatch TLS Edge-Case Refinement"

@@ -42,3 +42,9 @@ id = "QG_9zmfMaBZOnlvm_MZ1J"
 uri = "file://exports/sitewatch_buyer_trial_report.pdf"
 type = "pdf"
 title = "SiteWatch — Buyer Mock-Trial Evaluation"
+
+[[outputs]]
+id = "7XRhvJlARzRBvTl9vrCmp"
+uri = "file://exports/sitewatch_tenant_isolation_hardening.pdf"
+type = "pdf"
+title = "SiteWatch Tenant-Isolation Hardening (for ChatGPT review)"

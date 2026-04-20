@@ -7157,6 +7157,223 @@ body:not(.is-admin) #section-jobs { display: none !important; }
   .marketing-nav-actions .btn-ghost { display: none; }
 }
 
+/* ============================================================
+   Public marketing homepage (signed-out only).
+   Buyer-facing. No operator UI. Short, high-whitespace, premium.
+   ============================================================ */
+.mkt-hero {
+  max-width: 1080px;
+  margin: 56px auto 0;
+  padding: 64px 5vw 32px;
+  text-align: center;
+}
+.mkt-hero-inner { max-width: 760px; margin: 0 auto; }
+.mkt-eyebrow {
+  display: inline-block;
+  font-size: 12px; font-weight: 600;
+  letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--brand-deep);
+  background: rgba(157, 77, 36, 0.08);
+  padding: 6px 14px; border-radius: 999px;
+  margin-bottom: 22px;
+}
+.mkt-headline {
+  font-family: var(--font-display);
+  font-size: clamp(34px, 5.2vw, 60px);
+  line-height: 1.05;
+  margin: 0 0 20px;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+.mkt-sub {
+  font-size: clamp(17px, 1.6vw, 20px);
+  color: var(--muted);
+  margin: 0 auto 36px;
+  max-width: 620px;
+  line-height: 1.55;
+}
+.mkt-cta-row {
+  display: flex; gap: 12px; flex-wrap: wrap;
+}
+.mkt-cta-row--center { justify-content: center; }
+.mkt-cta-row:not(.mkt-cta-row--center) { justify-content: center; }
+.mkt-cta-primary,
+.mkt-cta-secondary {
+  padding: 0.95rem 1.7rem;
+  font-size: 15px; font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.mkt-trust {
+  max-width: 1080px;
+  margin: 24px auto 0;
+  padding: 32px 5vw;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.mkt-trust-row {
+  list-style: none; margin: 0; padding: 0;
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+}
+.mkt-trust-item {
+  display: flex; align-items: center; gap: 10px;
+  font-size: 14px; font-weight: 500; color: var(--text);
+}
+.mkt-trust-mark {
+  flex: 0 0 22px;
+  width: 22px; height: 22px; border-radius: 50%;
+  background: var(--brand);
+  color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700;
+}
+
+.mkt-section-head {
+  text-align: center;
+  max-width: 720px;
+  margin: 0 auto 40px;
+}
+.mkt-section-eyebrow {
+  font-size: 12px; font-weight: 600;
+  letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--brand-deep);
+  margin-bottom: 12px;
+}
+.mkt-section-title {
+  font-family: var(--font-display);
+  font-size: clamp(26px, 3.2vw, 36px);
+  line-height: 1.15;
+  margin: 0;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.mkt-how {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 80px 5vw;
+}
+.mkt-steps {
+  list-style: none; margin: 0; padding: 0;
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  gap: 18px;
+}
+.mkt-step {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 24px 22px;
+}
+.mkt-step-num {
+  width: 30px; height: 30px; border-radius: 50%;
+  background: var(--brand); color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 13px;
+  margin-bottom: 14px;
+}
+.mkt-step-title {
+  font-size: 16px; font-weight: 600;
+  margin: 0 0 6px; color: var(--text);
+}
+.mkt-step-text {
+  font-size: 13.5px; line-height: 1.55;
+  color: var(--muted); margin: 0;
+}
+
+.mkt-deliverable {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 5vw 80px;
+}
+.mkt-deliv-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 18px;
+}
+.mkt-deliv-grid > .mkt-deliv-card:nth-child(4),
+.mkt-deliv-grid > .mkt-deliv-card:nth-child(5) {
+  /* On 3-col layout, the last two sit centered on the second row. */
+}
+.mkt-deliv-card {
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 22px;
+  display: flex; flex-direction: column; gap: 10px;
+  min-height: 130px;
+}
+.mkt-deliv-tag {
+  font-size: 11px; font-weight: 700;
+  letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--brand-deep);
+}
+.mkt-deliv-desc {
+  font-size: 14px; line-height: 1.55;
+  color: var(--text); margin: 0;
+}
+
+.mkt-final {
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 72px 5vw;
+  text-align: center;
+}
+.mkt-final-inner {
+  max-width: 640px; margin: 0 auto;
+}
+.mkt-final-title {
+  font-family: var(--font-display);
+  font-size: clamp(26px, 3.2vw, 36px);
+  line-height: 1.2;
+  margin: 0 0 12px;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+.mkt-final-sub {
+  font-size: 16px; color: var(--muted);
+  margin: 0 0 28px;
+}
+
+.mkt-footer {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 28px 5vw 40px;
+  display: flex; justify-content: space-between; align-items: center;
+  flex-wrap: wrap; gap: 12px;
+  font-size: 12.5px; color: var(--muted);
+}
+.mkt-footer-brand {
+  font-family: var(--font-display);
+  font-weight: 600; color: var(--brand-deep);
+  letter-spacing: 0.04em;
+}
+
+@media (max-width: 900px) {
+  .mkt-trust-row { grid-template-columns: repeat(2, 1fr); }
+  .mkt-steps { grid-template-columns: repeat(2, 1fr); }
+  .mkt-deliv-grid { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 560px) {
+  .mkt-hero { padding: 40px 5vw 24px; }
+  .mkt-trust-row { grid-template-columns: 1fr; }
+  .mkt-steps { grid-template-columns: 1fr; }
+  .mkt-deliv-grid { grid-template-columns: 1fr; }
+  .mkt-how { padding: 56px 5vw; }
+  .mkt-final { padding: 56px 5vw; }
+}
+
+/* Hide ALL operator UI when signed out — defence-in-depth on top of
+   the JS toggling. Anything inside <main class="shell"> or workspace
+   nav must never leak onto the public homepage. */
+body.signed-out .shell,
+body.signed-out #workspace-nav,
+body.signed-out #onboarding-strip,
+body.signed-out #first-run-path,
+body.signed-out #first-run-dashboard,
+body.signed-out #onboarding-root { display: none !important; }
+
 /* ---------- Auth modal ---------- */
 .auth-modal-backdrop {
   position: fixed; inset: 0;

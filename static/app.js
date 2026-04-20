@@ -11245,8 +11245,14 @@ function setupAuthForms() {
   // Marketing CTAs → open the auth modal in the right mode.
   document.getElementById("mkt-signin-link")?.addEventListener("click", () => openAuthModal("login"));
   document.getElementById("mkt-cta-signin")?.addEventListener("click", () => openAuthModal("login"));
+  document.getElementById("mkt-cta-signin-2")?.addEventListener("click", () => openAuthModal("login"));
   document.getElementById("mkt-signup-link")?.addEventListener("click", () => openAuthModal("register"));
   document.getElementById("mkt-cta-signup")?.addEventListener("click", () => openAuthModal("register"));
+  // "Book a demo" CTAs route to the existing register flow — that's how
+  // prospects start a guided walkthrough today. Keeping this consistent
+  // avoids inventing a new contact channel.
+  document.getElementById("mkt-cta-demo")?.addEventListener("click", () => openAuthModal("register"));
+  document.getElementById("mkt-cta-demo-2")?.addEventListener("click", () => openAuthModal("register"));
   document.getElementById("auth-modal-close")?.addEventListener("click", closeAuthModal);
   document.getElementById("auth-modal")?.addEventListener("click", (e) => {
     if (e.target.id === "auth-modal") closeAuthModal();

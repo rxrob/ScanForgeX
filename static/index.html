@@ -9,64 +9,129 @@
   <body>
     <div id="onboarding-root" hidden></div>
 
-    <!-- Signed-out marketing shell. Replaces the bare login screen. -->
+    <!-- Public marketing homepage. Buyer-facing only. No operator UI. -->
     <div id="auth-screen" class="marketing-shell" style="display:none">
       <header class="marketing-nav">
-        <div class="marketing-brand">SiteWatch</div>
+        <div class="marketing-brand">ScanForge</div>
         <div class="marketing-nav-actions">
           <button type="button" class="btn-ghost" id="mkt-signin-link">Sign in</button>
-          <button type="button" class="btn-primary" id="mkt-signup-link">Create account</button>
         </div>
       </header>
 
-      <section class="marketing-hero">
-        <div class="marketing-hero-text">
-          <h1>Find security risks on your sites — before attackers do.</h1>
-          <p class="marketing-sub">Verify ownership, run authorized scans, and ship client-ready reports in minutes.</p>
-          <div class="marketing-cta-row">
-            <button type="button" class="btn-primary marketing-cta" id="mkt-cta-signup">Create account</button>
-            <button type="button" class="btn-ghost marketing-cta" id="mkt-cta-signin">Sign in</button>
-          </div>
-        </div>
-        <div class="marketing-hero-card" aria-hidden="true">
-          <div class="sample-report">
-            <div class="sample-report-head">
-              <div>
-                <div class="sample-report-title">example.com — Quick Scan</div>
-                <div class="sample-report-meta">12 findings · 2 critical · 3 high</div>
-              </div>
-              <span class="sample-report-badge">Sample report</span>
-            </div>
-            <ul class="sample-report-findings">
-              <li><span class="sev sev-crit">CRIT</span>Exposed admin endpoint without auth</li>
-              <li><span class="sev sev-high">HIGH</span>Missing Content-Security-Policy</li>
-              <li><span class="sev sev-med">MED</span>Weak TLS cipher suite enabled</li>
-              <li><span class="sev sev-low">LOW</span>Server header reveals software version</li>
-            </ul>
+      <!-- 1. Hero -->
+      <section class="mkt-hero">
+        <div class="mkt-hero-inner">
+          <div class="mkt-eyebrow">Authorized Web Security Assessments</div>
+          <h1 class="mkt-headline">Security assessments your clients can actually act on.</h1>
+          <p class="mkt-sub">
+            Authorized assessments of the web assets you own — verified, evidence-based,
+            and delivered as a clean, client-ready report.
+          </p>
+          <div class="mkt-cta-row">
+            <button type="button" class="btn-primary mkt-cta-primary" id="mkt-cta-demo">Book a demo</button>
+            <button type="button" class="btn-ghost mkt-cta-secondary" id="mkt-cta-signin">Sign in</button>
           </div>
         </div>
       </section>
 
-      <section class="marketing-how">
-        <h2>How it works</h2>
-        <ol class="marketing-steps">
-          <li>
-            <div class="marketing-step-num">1</div>
-            <h3>Connect a site</h3>
-            <p>Add the hostname you own and verify with DNS, file, or meta-tag.</p>
+      <!-- 2. Trust / value strip -->
+      <section class="mkt-trust" aria-label="What ScanForge stands for">
+        <ul class="mkt-trust-row">
+          <li class="mkt-trust-item">
+            <span class="mkt-trust-mark" aria-hidden="true">✓</span>
+            <span class="mkt-trust-label">Authorized Security Assessments</span>
           </li>
-          <li>
-            <div class="marketing-step-num">2</div>
-            <h3>Run an authorized scan</h3>
-            <p>Quick or full scan — only against assets you've proven you own.</p>
+          <li class="mkt-trust-item">
+            <span class="mkt-trust-mark" aria-hidden="true">✓</span>
+            <span class="mkt-trust-label">Ownership Verification</span>
           </li>
-          <li>
-            <div class="marketing-step-num">3</div>
-            <h3>Share the report</h3>
-            <p>Export PDF or send a scoped share link to your client or team.</p>
+          <li class="mkt-trust-item">
+            <span class="mkt-trust-mark" aria-hidden="true">✓</span>
+            <span class="mkt-trust-label">Evidence-Based Findings</span>
+          </li>
+          <li class="mkt-trust-item">
+            <span class="mkt-trust-mark" aria-hidden="true">✓</span>
+            <span class="mkt-trust-label">Client-Ready Reports</span>
+          </li>
+        </ul>
+      </section>
+
+      <!-- 3. How it works -->
+      <section class="mkt-how">
+        <div class="mkt-section-head">
+          <div class="mkt-section-eyebrow">How it works</div>
+          <h2 class="mkt-section-title">Four steps from setup to share.</h2>
+        </div>
+        <ol class="mkt-steps">
+          <li class="mkt-step">
+            <div class="mkt-step-num">1</div>
+            <h3 class="mkt-step-title">Register asset</h3>
+            <p class="mkt-step-text">Add the web property you've been engaged to assess.</p>
+          </li>
+          <li class="mkt-step">
+            <div class="mkt-step-num">2</div>
+            <h3 class="mkt-step-title">Verify ownership</h3>
+            <p class="mkt-step-text">Confirm authorization via DNS, file, or meta-tag before any scan runs.</p>
+          </li>
+          <li class="mkt-step">
+            <div class="mkt-step-num">3</div>
+            <h3 class="mkt-step-title">Run assessment</h3>
+            <p class="mkt-step-text">Evidence-based checks across the verified scope, with audit trail.</p>
+          </li>
+          <li class="mkt-step">
+            <div class="mkt-step-num">4</div>
+            <h3 class="mkt-step-title">Share report</h3>
+            <p class="mkt-step-text">Deliver a concise, client-ready report by scoped link or PDF.</p>
           </li>
         </ol>
       </section>
+
+      <!-- 4. What clients receive -->
+      <section class="mkt-deliverable">
+        <div class="mkt-section-head">
+          <div class="mkt-section-eyebrow">What clients receive</div>
+          <h2 class="mkt-section-title">A report a non-technical stakeholder can read in 60 seconds.</h2>
+        </div>
+        <div class="mkt-deliv-grid">
+          <article class="mkt-deliv-card">
+            <div class="mkt-deliv-tag">Executive summary</div>
+            <p class="mkt-deliv-desc">A plain-language read on overall posture and what changed.</p>
+          </article>
+          <article class="mkt-deliv-card">
+            <div class="mkt-deliv-tag">Business impact</div>
+            <p class="mkt-deliv-desc">What each issue could mean for the business — not just the engineer.</p>
+          </article>
+          <article class="mkt-deliv-card">
+            <div class="mkt-deliv-tag">Recommended next steps</div>
+            <p class="mkt-deliv-desc">A short, prioritized action list — drilled into technical detail on demand.</p>
+          </article>
+          <article class="mkt-deliv-card">
+            <div class="mkt-deliv-tag">Remediation progress</div>
+            <p class="mkt-deliv-desc">Visible movement between assessments, so clients see the work landing.</p>
+          </article>
+          <article class="mkt-deliv-card">
+            <div class="mkt-deliv-tag">Client-ready share</div>
+            <p class="mkt-deliv-desc">Report-mode link your client opens directly — no operator surface visible.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- 5. Final CTA -->
+      <section class="mkt-final">
+        <div class="mkt-final-inner">
+          <h2 class="mkt-final-title">Ready to deliver assessments your clients trust?</h2>
+          <p class="mkt-final-sub">See ScanForge in action with a guided walkthrough.</p>
+          <div class="mkt-cta-row mkt-cta-row--center">
+            <button type="button" class="btn-primary mkt-cta-primary" id="mkt-cta-demo-2">Book a demo</button>
+            <button type="button" class="btn-ghost mkt-cta-secondary" id="mkt-cta-signin-2">Sign in</button>
+          </div>
+        </div>
+      </section>
+
+      <footer class="mkt-footer">
+        <span class="mkt-footer-brand">ScanForge</span>
+        <span class="mkt-footer-meta">Authorized assessments only. Ownership verification required.</span>
+      </footer>
     </div>
 
     <!-- Auth modal (login + register), opened from marketing CTAs. -->

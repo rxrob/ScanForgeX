@@ -2839,10 +2839,37 @@ const _TECH_BY_CATEGORY = {
     },
   },
   cookies: {
-    impact: "Set-Cookie attribute missing on the affected cookie. HttpOnly absence allows same-origin JavaScript to read the cookie value (if the cookie is session-bearing, this turns any XSS on the origin into session theft). Secure absence allows the cookie to ride a plaintext HTTP request and be captured on-path. SameSite absence (or SameSite=None without Secure) allows the cookie to be attached on cross-site requests, satisfying the precondition for CSRF when the cookie carries authority.",
-    cause: "Set-Cookie response header is issued without the required attribute on the affected cookie's issuance path.",
-    remediation: "Append HttpOnly; Secure; SameSite=Lax to the affected Set-Cookie. Use SameSite=None; Secure only where a cross-site flow legitimately requires it and that flow has been reviewed.",
-    validation: "Trigger the flow that issues the cookie and confirm the Set-Cookie response header contains the missing attribute(s) verbatim.",
+    // Category-level fallback for any cookie.* rule_id without a byRule
+    // override. Deliberately neutral: it does not assume the cookie
+    // carries session authority, does not assume the user is
+    // authenticated, and does not assert any specific attack outcome.
+    impact: "A Set-Cookie attribute that the scanner expects on the affected cookie is absent. Reachable consequence depends on which attribute is missing and on what authority the cookie carries — neither is asserted here beyond the scanner's evidence.",
+    cause: "The Set-Cookie response header for the affected cookie is issued without the attribute the scanner flagged in this finding.",
+    remediation: "Add only the specific Set-Cookie attribute flagged in this finding to the affected cookie's response header. Do not bundle unrelated cookie or session changes.",
+    validation: "curl -s -D - {url} -o /dev/null | grep -i '^set-cookie:' — confirm each Set-Cookie line for the affected cookie carries the attribute the finding flagged. Browser dev tools (Network → Headers → Set-Cookie) show the same data.",
+    byRule: {
+      // Set-Cookie issued without the Secure attribute.
+      "cookie.missing_secure": {
+        impact: "Cookie on the affected response is issued without the Secure attribute. If a request to this origin is ever made over plaintext HTTP, the browser will attach the cookie to that request and an on-path observer of the request can read its value. Reachable consequence depends on what authority the cookie carries — not asserted here beyond the scanner's evidence.",
+        cause: "The Set-Cookie response header for this cookie is issued without the Secure attribute on the affected issuance path.",
+        remediation: "Append Secure to the Set-Cookie response header for this cookie. No other Set-Cookie attributes are implied by this finding.",
+        validation: "curl -s -D - {url} -o /dev/null | grep -i '^set-cookie:' | grep -iE '(^|;[[:space:]]*)Secure([[:space:]]*;|[[:space:]]*$)' && echo PASS || echo FAIL — PASS only when every Set-Cookie line for the affected cookie carries the Secure attribute. Browser dev tools (Network → Headers → Set-Cookie) show the same data.",
+      },
+      // Set-Cookie issued without the HttpOnly attribute.
+      "cookie.missing_httponly": {
+        impact: "Cookie on the affected response is issued without the HttpOnly attribute. Same-origin JavaScript can therefore read the cookie value via document.cookie. Reachable consequence depends on what authority the cookie carries and on whether script-execution paths exist on the origin — neither is asserted here beyond the scanner's evidence.",
+        cause: "The Set-Cookie response header for this cookie is issued without the HttpOnly attribute on the affected issuance path.",
+        remediation: "Append HttpOnly to the Set-Cookie response header for this cookie. No other Set-Cookie attributes are implied by this finding.",
+        validation: "curl -s -D - {url} -o /dev/null | grep -i '^set-cookie:' | grep -iE '(^|;[[:space:]]*)HttpOnly([[:space:]]*;|[[:space:]]*$)' && echo PASS || echo FAIL — PASS only when every Set-Cookie line for the affected cookie carries the HttpOnly attribute. Browser dev tools (Network → Headers → Set-Cookie) show the same data.",
+      },
+      // Set-Cookie issued without an explicit SameSite attribute.
+      "cookie.missing_samesite": {
+        impact: "Cookie on the affected response is issued without an explicit SameSite attribute. This removes one of the protections that limits cross-site request execution: the browser may attach the cookie to requests originating from other sites depending on the browser's default SameSite policy. Reachable consequence depends on what authority the cookie carries — not asserted here beyond the scanner's evidence.",
+        cause: "The Set-Cookie response header for this cookie is issued without the SameSite attribute on the affected issuance path.",
+        remediation: "Set the SameSite attribute explicitly on the Set-Cookie response header for this cookie (SameSite=Lax, SameSite=Strict, or SameSite=None; Secure — the value depends on the cookie's intended cross-site usage and is not asserted by this finding). No other Set-Cookie attributes are implied by this finding.",
+        validation: "curl -s -D - {url} -o /dev/null | grep -i '^set-cookie:' | grep -iE '(^|;[[:space:]]*)SameSite=' && echo PASS || echo FAIL — PASS only when every Set-Cookie line for the affected cookie carries an explicit SameSite= attribute. Browser dev tools (Network → Headers → Set-Cookie) show the same data.",
+      },
+    },
   },
   session: {
     impact: "Session-handling defect on the affected boundary. Depending on the specific weakness, this enables session fixation (a pre-set session ID survives the privilege transition), session theft (the token is reachable from JavaScript, URL, or Referer), or session replay (no rotation across the privilege boundary).",

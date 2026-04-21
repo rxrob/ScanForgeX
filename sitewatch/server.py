@@ -969,6 +969,16 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._asset_detail(parsed_url.path)
             return
 
+        if parsed_url.path == "/api/scans/list":
+            # Paginated, filterable scan list for the new admin Scans page.
+            # Distinct from /api/scans (which is per-asset and returns a hard
+            # LIMIT 50). Tenant isolation is enforced by list_scans_paginated.
+            user = self._require_permission("scan.view")
+            if not user:
+                return
+            self._scans_list_paginated(user, parse_qs(parsed_url.query))
+            return
+
         if parsed_url.path == "/api/scans":
             user = self._require_permission("scan.view")
             if not user:
@@ -5824,6 +5834,78 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         rows = self.server.state.database.list_tenants_with_stats()
         self._json_response({"ok": True, "tenants": rows})
+
+    def _scans_list_paginated(self, user: dict[str, Any], params: dict[str, list[str]]) -> None:
+        """Handler for GET /api/scans/list — see route comment for context."""
+        def _q(key: str) -> str | None:
+            v = params.get(key)
+            if not v:
+                return None
+            s = str(v[0]).strip()
+            return s or None
+
+        def _int_q(key: str) -> int | None:
+            v = _q(key)
+            if v is None:
+                return None
+            try:
+                return int(v)
+            except ValueError:
+                return None
+
+        page = _int_q("page") or 1
+        page_size = _int_q("page_size") or 50
+        sort = _q("sort") or "newest"
+        owner_email = _q("owner_email")
+
+        db = self.server.state.database
+        owner_user_id: int | None = None
+        if owner_email:
+            # Resolve owner email -> user id once. Unknown email yields an
+            # empty result set (no error) so the filter UI can typeahead.
+            try:
+                with db._lock, db._connect() as conn:
+                    row = conn.execute(
+                        "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
+                        (owner_email,),
+                    ).fetchone()
+                if row:
+                    owner_user_id = int(row["id"])
+                else:
+                    self._json_response({"scans": [], "total": 0, "page": page,
+                                         "page_size": page_size, "has_more": False})
+                    return
+            except Exception:
+                pass
+
+        # Tenants only see their own scans regardless of owner_email filter.
+        if (user.get("role") or "") != "super_admin":
+            owner_user_id = user.get("user_id") or user.get("id")
+
+        # Per-asset access check for non-admins (mirrors /api/scans behavior).
+        asset_id = _int_q("asset_id")
+        if asset_id is not None and (user.get("role") or "") not in ("admin", "super_admin"):
+            if not db.user_can_access_asset(asset_id, user.get("user_id"), user.get("role")):
+                self._json_error("not_found", "Asset not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+                return
+
+        result = db.list_scans_paginated(
+            viewer_user_id=user.get("user_id") or user.get("id"),
+            viewer_role=user.get("role"),
+            asset_id=asset_id,
+            owner_user_id=owner_user_id,
+            status=_q("status"),
+            scanner=_q("scanner"),
+            mode=_q("mode"),
+            date_from=_int_q("date_from"),
+            date_to=_int_q("date_to"),
+            sort=sort,
+            page=page,
+            page_size=page_size,
+        )
+        self._json_response({"ok": True, **result})
 
     def _platform_scans_list(self) -> None:
         """Cross-tenant scan inventory for the super_admin Platform page.

@@ -157,6 +157,60 @@
       </div>
     </div>
 
+    <!--
+      Admin Console shell (Phase 1 — sidebar + topbar + isolated views).
+      Hidden by default; activated by URL hash starting with "#/" or by the
+      "Open Admin Console" button in the legacy top-bar (super_admin only).
+      In shell mode the legacy workspace-nav and section cards are hidden.
+      Only Dashboard + Scans are fully owned by the shell in this phase;
+      every other sidebar link bridges back to the legacy section.
+    -->
+    <div id="admin-shell" hidden>
+      <aside id="admin-sidebar" aria-label="Admin navigation">
+        <div class="admin-sidebar-brand">SiteWatch · Admin</div>
+        <nav class="admin-nav">
+          <div class="admin-nav-group">Core</div>
+          <a class="admin-nav-link" data-admin-route="dashboard" href="#/dashboard">Dashboard</a>
+          <a class="admin-nav-link" data-admin-route="assets" href="#/assets">Assets</a>
+          <a class="admin-nav-link" data-admin-route="scans" href="#/scans">Scans</a>
+          <a class="admin-nav-link" data-admin-route="findings" href="#/findings">Findings</a>
+          <a class="admin-nav-link" data-admin-route="reports" href="#/reports">Reports</a>
+          <a class="admin-nav-link" data-admin-route="tasks" href="#/tasks">Tasks</a>
+          <div class="admin-nav-group">Operations</div>
+          <a class="admin-nav-link" data-admin-route="auth-profiles" href="#/auth-profiles">Auth Profiles</a>
+          <a class="admin-nav-link" data-admin-route="schedules" href="#/schedules">Schedules</a>
+          <a class="admin-nav-link" data-admin-route="alerts" href="#/alerts">Alerts</a>
+          <a class="admin-nav-link" data-admin-route="integrations" href="#/integrations">Integrations</a>
+          <a class="admin-nav-link" data-admin-route="protection" href="#/protection">Protection</a>
+          <a class="admin-nav-link" data-admin-route="trust" href="#/trust">Trust</a>
+          <div class="admin-nav-group">Administration</div>
+          <a class="admin-nav-link" data-admin-route="team" href="#/team">Team</a>
+          <a class="admin-nav-link" data-admin-route="clients" href="#/clients">Clients</a>
+          <a class="admin-nav-link" data-admin-route="platform" href="#/platform">Platform</a>
+          <a class="admin-nav-link" data-admin-route="scan-access" href="#/scan-access">Scan Access</a>
+          <a class="admin-nav-link" data-admin-route="zap-import" href="#/zap-import">ZAP Import</a>
+        </nav>
+      </aside>
+      <header id="admin-topbar">
+        <div class="admin-topbar-title" id="admin-topbar-title">Dashboard</div>
+        <div class="admin-topbar-spacer"></div>
+        <input type="search" class="admin-topbar-search" id="admin-topbar-search" placeholder="Search (coming soon)" disabled />
+        <span class="admin-topbar-user" id="admin-topbar-user">—</span>
+        <button type="button" class="admin-topbar-btn" id="admin-topbar-exit" title="Return to legacy view">Exit</button>
+        <button type="button" class="admin-topbar-btn" id="admin-topbar-logout">Sign out</button>
+      </header>
+      <main id="admin-shell-main">
+        <!-- Owned views render into this slot. Each view has a stable id so
+             the router can mount/unmount only what's needed. -->
+        <section id="admin-view-dashboard" class="admin-view" hidden>
+          <p class="admin-view-loading">Loading dashboard…</p>
+        </section>
+        <section id="admin-view-scans" class="admin-view" hidden>
+          <p class="admin-view-loading">Loading scans…</p>
+        </section>
+      </main>
+    </div>
+
     <!-- Condensed signed-in nav: Dashboard | Sites | Scans | Reports | Clients | More -->
     <nav class="workspace-nav workspace-nav-condensed" id="workspace-nav" style="display:none">
       <button type="button" class="nav-hamburger" id="nav-hamburger" aria-label="Toggle menu" aria-expanded="false">

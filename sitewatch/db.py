@@ -1393,6 +1393,119 @@ class Database:
             rows = connection.execute(query, params).fetchall()
             return [self._normalize_scan_row(dict(row)) for row in rows]
 
+    def list_scans_paginated(
+        self,
+        *,
+        viewer_user_id: int | None = None,
+        viewer_role: str | None = None,
+        asset_id: int | None = None,
+        owner_user_id: int | None = None,
+        status: str | None = None,
+        scanner: str | None = None,
+        mode: str | None = None,
+        date_from: int | None = None,
+        date_to: int | None = None,
+        sort: str = "newest",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        """Paginated, filterable scan list for the admin Scans page.
+        Returns {scans, total, page, page_size, has_more}.
+
+        Why a new method instead of extending list_scans():
+        - list_scans() is used by the per-asset detail loader and returns
+          a hardcoded LIMIT 50; changing its signature risks rippling
+          breakage across the existing scan-detail / asset-history flows.
+        - This variant is purpose-built for the admin Scans table that
+          must scale to hundreds of thousands of rows. It computes the
+          total count via a separate COUNT(*) so the table can render
+          true pagination controls."""
+        page = max(1, int(page or 1))
+        page_size = min(500, max(1, int(page_size or 50)))
+        offset = (page - 1) * page_size
+
+        where = ["1 = 1"]
+        params: list[Any] = []
+        if asset_id is not None:
+            where.append("s.asset_id = ?")
+            params.append(int(asset_id))
+        if owner_user_id is not None:
+            where.append("a.owner_user_id = ?")
+            params.append(int(owner_user_id))
+        if status:
+            where.append("s.status = ?")
+            params.append(str(status))
+        if scanner:
+            where.append("s.scanner = ?")
+            params.append(str(scanner))
+        if mode:
+            where.append("s.mode = ?")
+            params.append(str(mode))
+        if date_from is not None:
+            where.append("COALESCE(s.completed_at, s.requested_at) >= ?")
+            params.append(int(date_from))
+        if date_to is not None:
+            where.append("COALESCE(s.completed_at, s.requested_at) <= ?")
+            params.append(int(date_to))
+        # Tenant isolation — admins/super_admin see everything; everyone
+        # else only sees scans for assets they own (mirrors list_scans).
+        clause, sp = self._tenant_clause(viewer_user_id, viewer_role, alias="a")
+        if clause.strip():
+            # _tenant_clause returns "" for admins or " AND ..." otherwise.
+            where.append(clause.lstrip(" AND ").strip() or "1=1")
+            params.extend(sp)
+
+        order = "s.id DESC" if sort != "oldest" else "s.id ASC"
+        where_sql = " AND ".join(where)
+        base_from = (
+            "FROM scans AS s "
+            "JOIN assets AS a ON a.id = s.asset_id "
+            "LEFT JOIN auth_profiles AS ap ON ap.id = s.auth_profile_id "
+            f"WHERE {where_sql}"
+        )
+
+        with self._connect() as conn:
+            total_row = conn.execute(f"SELECT COUNT(*) AS n {base_from}", params).fetchone()
+            total = int(total_row["n"]) if total_row else 0
+            rows = conn.execute(
+                f"""SELECT s.*,
+                    a.name AS asset_name,
+                    a.base_url AS asset_base_url,
+                    a.root_hostname AS asset_root_hostname,
+                    a.owner_user_id AS asset_owner_user_id,
+                    ap.name AS auth_profile_name,
+                    (SELECT COUNT(*) FROM findings AS f WHERE f.scan_id = s.id) AS finding_count
+                {base_from}
+                ORDER BY {order}
+                LIMIT ? OFFSET ?""",
+                [*params, page_size, offset],
+            ).fetchall()
+            scans = [self._normalize_scan_row(dict(r)) for r in rows]
+
+        # Owner-email enrichment in one extra query (avoids N+1).
+        owner_ids = {int(s["asset_owner_user_id"]) for s in scans if s.get("asset_owner_user_id")}
+        if owner_ids:
+            with self._connect() as conn:
+                placeholders = ",".join(["?"] * len(owner_ids))
+                rows = conn.execute(
+                    f"SELECT id, email FROM users WHERE id IN ({placeholders})",
+                    list(owner_ids),
+                ).fetchall()
+                emails = {int(r["id"]): r["email"] or "" for r in rows}
+            for s in scans:
+                s["owner_email"] = emails.get(int(s.get("asset_owner_user_id") or 0), "")
+        else:
+            for s in scans:
+                s["owner_email"] = ""
+
+        return {
+            "scans": scans,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": (offset + len(scans)) < total,
+        }
+
     def list_asset_scan_history(self, asset_id: int, limit: int = 12) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute(

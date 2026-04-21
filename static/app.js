@@ -14408,3 +14408,402 @@ function showOnboardResult(res) {
   };
   dlg.querySelector("#onb-close").onclick = () => { dlg.close(); dlg.remove(); };
 }
+
+/* ============================================================ */
+/* Admin Console shell (Phase 1)                                 */
+/* Hash router that mounts isolated views into #admin-shell.     */
+/* Owned views: dashboard, scans. Other routes bridge to the     */
+/* legacy section UI via existing navigateTo().                  */
+/* ============================================================ */
+(function () {
+  const SHELL_ROUTES = new Set([
+    "dashboard", "assets", "scans", "findings", "reports", "tasks",
+    "auth-profiles", "schedules", "alerts", "integrations", "protection", "trust",
+    "team", "clients", "platform", "scan-access", "zap-import",
+  ]);
+  // Routes the shell renders itself. Everything else falls back to legacy.
+  const OWNED_ROUTES = new Set(["dashboard", "scans"]);
+  // Bridge map: admin route -> legacy section id (used by navigateTo()).
+  const LEGACY_MAP = {
+    "assets": "section-assets",
+    "findings": "section-findings",
+    "reports": "section-detail",
+    "tasks": "section-tasks",
+    "auth-profiles": "section-auth",
+    "schedules": "section-schedules",
+    "alerts": "section-alerts",
+    "integrations": "section-integrations",
+    "protection": "section-protection",
+    "trust": "section-trust",
+    "team": "section-team",
+    "clients": "section-clients",
+    "platform": "section-platform",
+    "scan-access": "section-scan-access",
+    "zap-import": "section-zap",
+  };
+  const TITLES = {
+    "dashboard": "Dashboard", "assets": "Assets", "scans": "Scans",
+    "findings": "Findings", "reports": "Reports", "tasks": "Tasks",
+    "auth-profiles": "Auth Profiles", "schedules": "Schedules",
+    "alerts": "Alerts", "integrations": "Integrations",
+    "protection": "Protection", "trust": "Trust",
+    "team": "Team", "clients": "Clients", "platform": "Platform",
+    "scan-access": "Scan Access", "zap-import": "ZAP Import",
+  };
+
+  function parseRoute() {
+    const h = window.location.hash || "";
+    if (!h.startsWith("#/")) return null;
+    const route = h.slice(2).split("?")[0].toLowerCase();
+    return SHELL_ROUTES.has(route) ? route : null;
+  }
+
+  function setShellMode(on) {
+    const shell = document.getElementById("admin-shell");
+    if (!shell) return;
+    shell.hidden = !on;
+    // Hide legacy chrome and cards while shell is active so we mount
+    // exactly one main view at a time (perf rule from Phase 1 brief).
+    const nav = document.getElementById("workspace-nav");
+    if (nav) nav.style.display = on ? "none" : "";
+    document.body.classList.toggle("admin-shell-active", on);
+    if (on) {
+      // Hide all legacy sections to avoid double-render under the shell.
+      document.querySelectorAll("section.card").forEach((el) => {
+        el.dataset._adminPrevDisplay = el.dataset._adminPrevDisplay || el.style.display || "";
+        el.style.display = "none";
+      });
+    } else {
+      document.querySelectorAll("section.card").forEach((el) => {
+        if ("_adminPrevDisplay" in el.dataset) {
+          el.style.display = el.dataset._adminPrevDisplay;
+          delete el.dataset._adminPrevDisplay;
+        }
+      });
+    }
+  }
+
+  function highlightActive(route) {
+    document.querySelectorAll(".admin-nav-link").forEach((a) => {
+      a.classList.toggle("is-active", a.dataset.adminRoute === route);
+    });
+    const t = document.getElementById("admin-topbar-title");
+    if (t) t.textContent = TITLES[route] || "Admin";
+  }
+
+  function showOnlyView(viewId) {
+    document.querySelectorAll(".admin-view").forEach((v) => {
+      v.hidden = v.id !== viewId;
+    });
+  }
+
+  async function mountDashboard() {
+    showOnlyView("admin-view-dashboard");
+    const root = document.getElementById("admin-view-dashboard");
+    if (!root) return;
+    root.innerHTML = `<p class="admin-view-loading">Loading dashboard…</p>`;
+    // KPIs are composed from existing endpoints — no new backend.
+    const [scansRes, assetsRes] = await Promise.allSettled([
+      api("/api/scans/list?page=1&page_size=1"),
+      api("/api/assets"),
+    ]);
+    const totalScans = (scansRes.status === "fulfilled" && scansRes.value?.total) || 0;
+    const assets = (assetsRes.status === "fulfilled" && Array.isArray(assetsRes.value?.assets))
+      ? assetsRes.value.assets : [];
+    // Pull queue / running counts cheaply.
+    const [running, failed24, completed24] = await Promise.all([
+      api("/api/scans/list?page=1&page_size=1&status=running").catch(() => ({ total: 0 })),
+      api(`/api/scans/list?page=1&page_size=1&status=failed&date_from=${Math.floor(Date.now()/1000) - 86400}`).catch(() => ({ total: 0 })),
+      api(`/api/scans/list?page=1&page_size=1&status=completed&date_from=${Math.floor(Date.now()/1000) - 86400}`).catch(() => ({ total: 0 })),
+    ]);
+    root.innerHTML = `
+      <div class="admin-kpi-grid">
+        <div class="admin-kpi"><div class="admin-kpi-label">Total scans</div>
+          <div class="admin-kpi-value">${totalScans.toLocaleString()}</div>
+          <div class="admin-kpi-sub">All time, all tenants</div></div>
+        <div class="admin-kpi"><div class="admin-kpi-label">Running now</div>
+          <div class="admin-kpi-value">${(running.total || 0).toLocaleString()}</div>
+          <div class="admin-kpi-sub">In-flight scans</div></div>
+        <div class="admin-kpi"><div class="admin-kpi-label">Completed (24h)</div>
+          <div class="admin-kpi-value">${(completed24.total || 0).toLocaleString()}</div></div>
+        <div class="admin-kpi"><div class="admin-kpi-label">Failed (24h)</div>
+          <div class="admin-kpi-value">${(failed24.total || 0).toLocaleString()}</div></div>
+        <div class="admin-kpi"><div class="admin-kpi-label">Assets</div>
+          <div class="admin-kpi-value">${assets.length.toLocaleString()}</div>
+          <div class="admin-kpi-sub">Registered</div></div>
+      </div>
+      <div class="admin-card">
+        <h3>Quick actions</h3>
+        <p style="font-size:0.85rem;color:#9aa0a6;margin:0 0 0.5rem">Jump to a focused workspace.</p>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+          <a class="admin-topbar-btn" href="#/scans">Open Scans</a>
+          <a class="admin-topbar-btn" href="#/assets">Open Assets</a>
+          <a class="admin-topbar-btn" href="#/findings">Open Findings</a>
+          <a class="admin-topbar-btn" href="#/platform">Open Platform</a>
+        </div>
+      </div>
+      <div class="admin-card">
+        <h3>About this view</h3>
+        <p style="font-size:0.82rem;color:#9aa0a6;margin:0">
+          Phase 1 — Admin Console shell. Dashboard and Scans are running in the new isolated view system.
+          Other sidebar links bridge back to the legacy view for now.
+        </p>
+      </div>`;
+  }
+
+  // ── Scans view (paginated, filterable) ──────────────────────
+  const SCANS_STATE = {
+    page: 1, page_size: 50,
+    filters: { status: "", scanner: "", mode: "", asset_id: "", owner_email: "", date_from: "", date_to: "" },
+    sort: "newest",
+    cache: null,
+    loading: false,
+  };
+
+  function buildScansQuery() {
+    const p = new URLSearchParams();
+    p.set("page", SCANS_STATE.page);
+    p.set("page_size", SCANS_STATE.page_size);
+    p.set("sort", SCANS_STATE.sort);
+    Object.entries(SCANS_STATE.filters).forEach(([k, v]) => {
+      if (v === "" || v == null) return;
+      if ((k === "date_from" || k === "date_to") && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+        const d = new Date(v + (k === "date_to" ? "T23:59:59" : "T00:00:00"));
+        p.set(k, Math.floor(d.getTime() / 1000));
+      } else {
+        p.set(k, v);
+      }
+    });
+    return p.toString();
+  }
+
+  function statusPill(st) {
+    const s = String(st || "").toLowerCase();
+    let cls = "admin-pill";
+    if (s === "completed") cls += " is-ok";
+    else if (s === "failed") cls += " is-bad";
+    else if (["running", "queued", "requested", "cancelling", "partial_complete"].includes(s)) cls += " is-warn";
+    else if (s) cls += " is-info";
+    return `<span class="${cls}">${escapeHtml(st || "—")}</span>`;
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return "—";
+    try { return new Date(ts * 1000).toLocaleString(); } catch (_) { return "—"; }
+  }
+
+  function renderScansToolbar() {
+    const f = SCANS_STATE.filters;
+    return `
+      <div class="admin-scans-toolbar">
+        <select id="scans-f-status">
+          <option value="">All statuses</option>
+          ${["completed","running","queued","requested","failed","cancelled","partial_complete"]
+            .map(s => `<option value="${s}"${f.status===s?" selected":""}>${s}</option>`).join("")}
+        </select>
+        <select id="scans-f-scanner">
+          <option value="">All scanners</option>
+          ${["builtin-passive","nuclei","testssl","js_renderer"]
+            .map(s => `<option value="${s}"${f.scanner===s?" selected":""}>${s}</option>`).join("")}
+        </select>
+        <select id="scans-f-mode">
+          <option value="">All modes</option>
+          ${["passive","quick","full","baseline"]
+            .map(s => `<option value="${s}"${f.mode===s?" selected":""}>${s}</option>`).join("")}
+        </select>
+        <input id="scans-f-owner" type="text" placeholder="Tenant email" value="${escapeHtml(f.owner_email || "")}" style="min-width:180px" />
+        <input id="scans-f-asset" type="number" min="1" placeholder="Asset ID" value="${escapeHtml(f.asset_id || "")}" style="width:110px" />
+        <input id="scans-f-from" type="date" value="${escapeHtml(f.date_from || "")}" title="From" />
+        <input id="scans-f-to" type="date" value="${escapeHtml(f.date_to || "")}" title="To" />
+        <select id="scans-f-sort">
+          <option value="newest"${SCANS_STATE.sort==="newest"?" selected":""}>Newest first</option>
+          <option value="oldest"${SCANS_STATE.sort==="oldest"?" selected":""}>Oldest first</option>
+        </select>
+        <select id="scans-f-pagesize">
+          ${[25,50,100,200].map(n => `<option value="${n}"${SCANS_STATE.page_size===n?" selected":""}>${n}/page</option>`).join("")}
+        </select>
+        <button class="admin-topbar-btn" id="scans-apply">Apply</button>
+        <button class="admin-topbar-btn" id="scans-reset">Reset</button>
+      </div>`;
+  }
+
+  async function loadScans() {
+    if (SCANS_STATE.loading) return;
+    SCANS_STATE.loading = true;
+    const tbody = document.getElementById("scans-tbody");
+    if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="color:#9aa0a6;padding:0.8rem">Loading…</td></tr>`;
+    try {
+      const res = await api(`/api/scans/list?${buildScansQuery()}`);
+      SCANS_STATE.cache = res;
+      renderScansBody(res);
+    } catch (e) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="color:#d68a8a;padding:0.8rem">${escapeHtml(String(e?.message || e))}</td></tr>`;
+    } finally {
+      SCANS_STATE.loading = false;
+    }
+  }
+
+  function renderScansBody(res) {
+    const scans = res.scans || [];
+    const tbody = document.getElementById("scans-tbody");
+    if (!tbody) return;
+    if (!scans.length) {
+      tbody.innerHTML = `<tr><td colspan="9" style="color:#9aa0a6;padding:0.8rem">No scans match these filters.</td></tr>`;
+    } else {
+      tbody.innerHTML = scans.map((s) => `
+        <tr>
+          <td style="color:#9aa0a6">#${s.id}</td>
+          <td>${escapeHtml(s.target || s.asset_base_url || "—")}<div style="font-size:0.72rem;color:#6b7280">${escapeHtml(s.asset_name || "")}</div></td>
+          <td>${escapeHtml(s.owner_email || "—")}</td>
+          <td>${escapeHtml(s.scanner || "—")}</td>
+          <td>${escapeHtml(s.mode || "—")}</td>
+          <td>${statusPill(s.status)}</td>
+          <td style="font-size:0.78rem;color:#9aa0a6">${fmtTime(s.requested_at)}</td>
+          <td style="font-size:0.78rem;color:#9aa0a6">${fmtTime(s.completed_at)}</td>
+          <td style="text-align:right;color:#d8dde3">${s.finding_count ?? 0}</td>
+          <td style="text-align:right">
+            <button class="admin-topbar-btn js-scan-open" data-id="${s.id}" data-asset="${s.asset_id}">Open</button>
+          </td>
+        </tr>`).join("");
+      tbody.querySelectorAll(".js-scan-open").forEach((b) => {
+        b.onclick = () => {
+          try { localStorage.setItem("sw_active_asset", String(b.dataset.asset)); } catch (_) {}
+          window.location.hash = `#section-findings?scan=${encodeURIComponent(b.dataset.id)}`;
+          window.location.reload();
+        };
+      });
+    }
+    const pager = document.getElementById("scans-pager");
+    if (pager) {
+      const start = (res.page - 1) * res.page_size + (scans.length ? 1 : 0);
+      const end = (res.page - 1) * res.page_size + scans.length;
+      const totalPages = Math.max(1, Math.ceil((res.total || 0) / res.page_size));
+      pager.innerHTML = `
+        Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${(res.total || 0).toLocaleString()} ·
+        page ${res.page} / ${totalPages}
+        <button class="admin-topbar-btn" id="scans-prev" ${res.page <= 1 ? "disabled" : ""}>Prev</button>
+        <button class="admin-topbar-btn" id="scans-next" ${!res.has_more ? "disabled" : ""}>Next</button>`;
+      const prev = document.getElementById("scans-prev");
+      const next = document.getElementById("scans-next");
+      if (prev) prev.onclick = () => { SCANS_STATE.page = Math.max(1, SCANS_STATE.page - 1); loadScans(); };
+      if (next) next.onclick = () => { SCANS_STATE.page += 1; loadScans(); };
+    }
+  }
+
+  function mountScans() {
+    showOnlyView("admin-view-scans");
+    const root = document.getElementById("admin-view-scans");
+    if (!root) return;
+    root.innerHTML = `
+      ${renderScansToolbar()}
+      <div style="overflow-x:auto">
+        <table class="admin-scans-table">
+          <thead><tr>
+            <th>ID</th><th>Target / Asset</th><th>Tenant</th><th>Scanner</th><th>Mode</th>
+            <th>Status</th><th>Requested</th><th>Completed</th><th style="text-align:right">Findings</th><th></th>
+          </tr></thead>
+          <tbody id="scans-tbody"></tbody>
+        </table>
+      </div>
+      <div class="admin-scans-pager" id="scans-pager"></div>`;
+    document.getElementById("scans-apply").onclick = () => {
+      SCANS_STATE.filters.status = document.getElementById("scans-f-status").value;
+      SCANS_STATE.filters.scanner = document.getElementById("scans-f-scanner").value;
+      SCANS_STATE.filters.mode = document.getElementById("scans-f-mode").value;
+      SCANS_STATE.filters.owner_email = document.getElementById("scans-f-owner").value.trim();
+      SCANS_STATE.filters.asset_id = document.getElementById("scans-f-asset").value.trim();
+      SCANS_STATE.filters.date_from = document.getElementById("scans-f-from").value;
+      SCANS_STATE.filters.date_to = document.getElementById("scans-f-to").value;
+      SCANS_STATE.sort = document.getElementById("scans-f-sort").value;
+      SCANS_STATE.page_size = parseInt(document.getElementById("scans-f-pagesize").value, 10) || 50;
+      SCANS_STATE.page = 1;
+      loadScans();
+    };
+    document.getElementById("scans-reset").onclick = () => {
+      SCANS_STATE.filters = { status: "", scanner: "", mode: "", asset_id: "", owner_email: "", date_from: "", date_to: "" };
+      SCANS_STATE.sort = "newest"; SCANS_STATE.page = 1; SCANS_STATE.page_size = 50;
+      mountScans();
+    };
+    loadScans();
+  }
+
+  function bridgeToLegacy(route) {
+    // For routes not yet owned by the shell: turn the shell off and let the
+    // existing single-page UI render the corresponding section.
+    const legacyId = LEGACY_MAP[route];
+    setShellMode(false);
+    if (legacyId && typeof navigateTo === "function") {
+      navigateTo(legacyId);
+    }
+  }
+
+  function handleRouteChange() {
+    const route = parseRoute();
+    if (!route) {
+      // Not a shell URL — leave legacy view alone.
+      setShellMode(false);
+      return;
+    }
+    setShellMode(true);
+    highlightActive(route);
+    // Update topbar user info
+    const u = (state && state.currentUser) || {};
+    const userEl = document.getElementById("admin-topbar-user");
+    if (userEl) userEl.textContent = `${u.name || u.email || "—"} · ${u.role || ""}`;
+    if (OWNED_ROUTES.has(route)) {
+      if (route === "dashboard") mountDashboard();
+      else if (route === "scans") mountScans();
+    } else {
+      bridgeToLegacy(route);
+    }
+  }
+
+  function init() {
+    if (window._adminShellInit) return;
+    window._adminShellInit = true;
+    window.addEventListener("hashchange", handleRouteChange);
+    const exitBtn = document.getElementById("admin-topbar-exit");
+    if (exitBtn) exitBtn.onclick = () => {
+      window.location.hash = "#section-welcome";
+      setShellMode(false);
+    };
+    const logoutBtn = document.getElementById("admin-topbar-logout");
+    if (logoutBtn) logoutBtn.onclick = () => {
+      const real = document.getElementById("btn-logout");
+      if (real) real.click();
+    };
+    // Inject "Admin Console" launcher into the legacy nav for super_admin.
+    const tryInject = () => {
+      const u = (state && state.currentUser) || null;
+      if (!u || (u.role || "") !== "super_admin") return false;
+      const host = document.getElementById("user-nav-info");
+      if (!host || document.getElementById("btn-admin-console")) return true;
+      const btn = document.createElement("button");
+      btn.id = "btn-admin-console";
+      btn.className = "btn-logout";
+      btn.type = "button";
+      btn.title = "Open the new Admin Console";
+      btn.style.marginRight = "0.4rem";
+      btn.textContent = "Admin Console";
+      btn.onclick = () => { window.location.hash = "#/dashboard"; };
+      host.insertBefore(btn, host.firstChild);
+      return true;
+    };
+    // Poll briefly because currentUser populates async after login.
+    let tries = 0;
+    const t = setInterval(() => {
+      if (tryInject() || ++tries > 30) clearInterval(t);
+    }, 500);
+    // Honor a deep-link on first load.
+    if (parseRoute()) handleRouteChange();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+
+  // Expose for debugging.
+  window._adminShell = { handleRouteChange, setShellMode, mountDashboard, mountScans };
+})();

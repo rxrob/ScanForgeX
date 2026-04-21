@@ -1243,6 +1243,60 @@ function renderAttentionPanel() {
     });
   }
 
+  // Phase 10 — dashboard prioritization. Extend the attention panel
+  // beyond failed-scans/unverified/findings with two signals the UX
+  // review called out explicitly:
+  //   1. coverage-limited completed scans — the scanner finished but
+  //      some steps didn't, so the client report shows the shared
+  //      "coverage limited" banner. Highlight so the operator can
+  //      decide whether to retry or accept the partial result.
+  //   2. stale verified assets — verified but not scanned in the last
+  //      30 days. Surfaces the "assets we claim to cover but haven't
+  //      actually scanned recently" gap.
+  if (items.length < 5) {
+    const partial = state.scans
+      .filter((s) => s.status === "partial_complete")
+      .slice(0, 2);
+    for (const s of partial) {
+      if (items.length >= 5) break;
+      items.push({
+        verb: "Coverage limited",
+        desc: `scan #${s.id} · ${s.asset_name} — ${s.partial_error_count || 0} step${s.partial_error_count === 1 ? "" : "s"} did not complete`,
+        section: "section-detail",
+        scanId: s.id,
+      });
+    }
+  }
+  if (items.length < 5) {
+    const THIRTY_DAYS_MS = 30 * 24 * 3600 * 1000;
+    const now = Date.now();
+    const verifiedAssets = state.assets.filter((a) => a.verification_status === "verified");
+    const latestByAsset = new Map();
+    for (const s of state.scans) {
+      if (s.status !== "completed" && s.status !== "partial_complete") continue;
+      const t = s.completed_at ? new Date(s.completed_at).getTime() : 0;
+      const prev = latestByAsset.get(s.asset_id) || 0;
+      if (t > prev) latestByAsset.set(s.asset_id, t);
+    }
+    const stale = verifiedAssets
+      .filter((a) => {
+        const last = latestByAsset.get(a.id) || 0;
+        return last === 0 || (now - last) > THIRTY_DAYS_MS;
+      })
+      .slice(0, 2);
+    for (const a of stale) {
+      if (items.length >= 5) break;
+      const last = latestByAsset.get(a.id) || 0;
+      const descTail = last ? `last scan ${Math.floor((now - last) / (24 * 3600 * 1000))}d ago` : "never scanned";
+      items.push({
+        verb: "Stale coverage",
+        desc: `${a.name} — ${descTail}`,
+        section: "section-assets",
+        assetId: a.id,
+      });
+    }
+  }
+
   if (!items.length) {
     el.style.display = "";
     el.innerHTML = `
@@ -12568,7 +12622,22 @@ function renderTeamUsers() {
   });
   container.querySelectorAll(".js-delete-user").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("Delete this user?")) return;
+      // Phase 10 — dangerous-action audit. Plain confirm("Delete this
+      // user?") was too casual for an action that removes a teammate's
+      // access and audit attribution. Show the specific user being
+      // deleted and require typed-email confirmation to match the
+      // pattern used for company/user purge elsewhere in this file.
+      const card = btn.closest(".user-card");
+      const email = card?.querySelector(".user-email")?.textContent?.trim() || "";
+      const name = card?.querySelector(".user-name")?.textContent?.trim() || "this user";
+      const typed = prompt(
+        `Delete ${name} (${email})?\n\nThis removes the user and their sessions; audit log entries are preserved.\n\nType the email exactly to confirm:`
+      );
+      if (typed === null) return;
+      if (typed.trim().toLowerCase() !== email.trim().toLowerCase()) {
+        flash("Email did not match — user not deleted.", true);
+        return;
+      }
       try {
         await api(`/api/users/${btn.dataset.uid}/delete`, { method: "POST" });
         flash("User deleted");

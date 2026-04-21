@@ -286,8 +286,13 @@
           <a class="workspace-more-item" href="#section-team" data-nav-target="section-team" data-lock="admin">Team</a>
           <a class="workspace-more-item" href="#section-platform" data-nav-target="section-platform" data-lock="super_admin" id="nav-platform-link" style="display:none">Platform</a>
           <a class="workspace-more-item" href="#section-scan-access" data-nav-target="section-scan-access">Scan Access</a>
-          <a class="workspace-more-item" href="#section-jobs" data-nav-target="section-jobs" data-lock="admin">Jobs <span id="jobs-badge" class="nav-alert-badge" style="display:none"></span></a>
-          <a class="workspace-more-item" href="#section-zap" data-nav-target="section-zap" data-lock="admin">ZAP Import</a>
+          <!-- Phase 10 — Jobs (internal queue inspector) and ZAP Import
+               (operator-level import tooling) are platform-operator
+               surfaces; raise the lock from "admin" to "super_admin" so
+               a company-tenant admin does not accidentally land on
+               them from the nav overflow. -->
+          <a class="workspace-more-item" href="#section-jobs" data-nav-target="section-jobs" data-lock="super_admin">Jobs <span id="jobs-badge" class="nav-alert-badge" style="display:none"></span></a>
+          <a class="workspace-more-item" href="#section-zap" data-nav-target="section-zap" data-lock="super_admin">ZAP Import</a>
         </div>
       </details>
       <span id="user-nav-info" class="user-nav-info"></span>
@@ -308,6 +313,16 @@
       <section class="hero hero-state-host" id="section-welcome">
         <div id="hero-state" class="hero-state" style="display:none"></div>
       </section>
+
+      <!-- Phase 10 — Dashboard prioritization.
+           The "Action needed" panel is the dashboard's most important
+           block: it answers "what needs attention now?". It was
+           previously positioned below the live queue and activity
+           timeline; hoisting it here so it renders directly under the
+           hero makes it the first thing the user sees on login. The
+           panel hides itself when empty, so an all-clear dashboard
+           still collapses cleanly. -->
+      <div id="attention-panel" style="display:none"></div>
 
       <!-- Compact "Top risks" card on the dashboard, populated by
            renderDashboardTopRisks() from existing Fix-First logic so the
@@ -344,7 +359,6 @@
       </section>
 
       <div id="live-queue" class="live-queue-bar" style="display:none"></div>
-      <div id="attention-panel" style="display:none"></div>
       <div id="activity-timeline" style="display:none"></div>
       <div id="attack-surface-card" style="display:none"></div>
       <div id="protection-tile" class="protection-tile" style="display:none"></div>

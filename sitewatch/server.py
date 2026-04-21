@@ -5856,30 +5856,33 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         page = _int_q("page") or 1
         page_size = _int_q("page_size") or 50
         sort = _q("sort") or "newest"
-        owner_email = _q("owner_email")
 
         db = self.server.state.database
         owner_user_id: int | None = None
-        if owner_email:
-            # Resolve owner email -> user id once. Unknown email yields an
-            # empty result set (no error) so the filter UI can typeahead.
-            try:
-                with db._lock, db._connect() as conn:
-                    row = conn.execute(
-                        "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
-                        (owner_email,),
-                    ).fetchone()
-                if row:
-                    owner_user_id = int(row["id"])
-                else:
-                    self._json_response({"scans": [], "total": 0, "page": page,
-                                         "page_size": page_size, "has_more": False})
-                    return
-            except Exception:
-                pass
-
-        # Tenants only see their own scans regardless of owner_email filter.
-        if (user.get("role") or "") != "super_admin":
+        is_super = (user.get("role") or "") == "super_admin"
+        # Only super_admin may filter by tenant email — and only super_admin
+        # gets to know whether the email exists. Resolving for non-super_admin
+        # would leak account existence (user-enumeration side-channel).
+        if is_super:
+            owner_email = _q("owner_email")
+            if owner_email:
+                try:
+                    with db._lock, db._connect() as conn:
+                        row = conn.execute(
+                            "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
+                            (owner_email,),
+                        ).fetchone()
+                    if row:
+                        owner_user_id = int(row["id"])
+                    else:
+                        self._json_response({"ok": True, "scans": [], "total": 0,
+                                             "page": page, "page_size": page_size,
+                                             "has_more": False})
+                        return
+                except Exception:
+                    pass
+        else:
+            # Non-super_admin: ignore owner_email and force own scans.
             owner_user_id = user.get("user_id") or user.get("id")
 
         # Per-asset access check for non-admins (mirrors /api/scans behavior).
@@ -5896,11 +5899,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             viewer_role=user.get("role"),
             asset_id=asset_id,
             owner_user_id=owner_user_id,
+            client_id=_int_q("client_id"),
             status=_q("status"),
             scanner=_q("scanner"),
             mode=_q("mode"),
-            date_from=_int_q("date_from"),
-            date_to=_int_q("date_to"),
+            date_from=_q("date_from"),
+            date_to=_q("date_to"),
             sort=sort,
             page=page,
             page_size=page_size,

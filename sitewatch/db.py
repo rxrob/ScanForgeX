@@ -1400,11 +1400,12 @@ class Database:
         viewer_role: str | None = None,
         asset_id: int | None = None,
         owner_user_id: int | None = None,
+        client_id: int | None = None,
         status: str | None = None,
         scanner: str | None = None,
         mode: str | None = None,
-        date_from: int | None = None,
-        date_to: int | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
         sort: str = "newest",
         page: int = 1,
         page_size: int = 50,
@@ -1432,6 +1433,9 @@ class Database:
         if owner_user_id is not None:
             where.append("a.owner_user_id = ?")
             params.append(int(owner_user_id))
+        if client_id is not None:
+            where.append("s.client_id = ?")
+            params.append(int(client_id))
         if status:
             where.append("s.status = ?")
             params.append(str(status))
@@ -1441,12 +1445,14 @@ class Database:
         if mode:
             where.append("s.mode = ?")
             params.append(str(mode))
-        if date_from is not None:
+        # requested_at/completed_at are stored as ISO 8601 TEXT, which sorts
+        # lexicographically. Compare as strings to keep the index/range valid.
+        if date_from:
             where.append("COALESCE(s.completed_at, s.requested_at) >= ?")
-            params.append(int(date_from))
-        if date_to is not None:
+            params.append(str(date_from))
+        if date_to:
             where.append("COALESCE(s.completed_at, s.requested_at) <= ?")
-            params.append(int(date_to))
+            params.append(str(date_to))
         # Tenant isolation — admins/super_admin see everything; everyone
         # else only sees scans for assets they own (mirrors list_scans).
         clause, sp = self._tenant_clause(viewer_user_id, viewer_role, alias="a")

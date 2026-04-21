@@ -14510,11 +14510,13 @@ function showOnboardResult(res) {
     const totalScans = (scansRes.status === "fulfilled" && scansRes.value?.total) || 0;
     const assets = (assetsRes.status === "fulfilled" && Array.isArray(assetsRes.value?.assets))
       ? assetsRes.value.assets : [];
-    // Pull queue / running counts cheaply.
+    // Pull queue / running counts cheaply. Date filter uses ISO 8601 to
+    // match the backend's TEXT timestamp comparison.
+    const since24h = new Date(Date.now() - 86400 * 1000).toISOString();
     const [running, failed24, completed24] = await Promise.all([
       api("/api/scans/list?page=1&page_size=1&status=running").catch(() => ({ total: 0 })),
-      api(`/api/scans/list?page=1&page_size=1&status=failed&date_from=${Math.floor(Date.now()/1000) - 86400}`).catch(() => ({ total: 0 })),
-      api(`/api/scans/list?page=1&page_size=1&status=completed&date_from=${Math.floor(Date.now()/1000) - 86400}`).catch(() => ({ total: 0 })),
+      api(`/api/scans/list?page=1&page_size=1&status=failed&date_from=${encodeURIComponent(since24h)}`).catch(() => ({ total: 0 })),
+      api(`/api/scans/list?page=1&page_size=1&status=completed&date_from=${encodeURIComponent(since24h)}`).catch(() => ({ total: 0 })),
     ]);
     root.innerHTML = `
       <div class="admin-kpi-grid">
@@ -14554,7 +14556,7 @@ function showOnboardResult(res) {
   // ── Scans view (paginated, filterable) ──────────────────────
   const SCANS_STATE = {
     page: 1, page_size: 50,
-    filters: { status: "", scanner: "", mode: "", asset_id: "", owner_email: "", date_from: "", date_to: "" },
+    filters: { status: "", scanner: "", mode: "", asset_id: "", client_id: "", owner_email: "", date_from: "", date_to: "" },
     sort: "newest",
     cache: null,
     loading: false,
@@ -14567,9 +14569,10 @@ function showOnboardResult(res) {
     p.set("sort", SCANS_STATE.sort);
     Object.entries(SCANS_STATE.filters).forEach(([k, v]) => {
       if (v === "" || v == null) return;
+      // Backend stores requested_at/completed_at as ISO 8601 TEXT — send
+      // ISO strings so SQLite's lexicographic comparison matches correctly.
       if ((k === "date_from" || k === "date_to") && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
-        const d = new Date(v + (k === "date_to" ? "T23:59:59" : "T00:00:00"));
-        p.set(k, Math.floor(d.getTime() / 1000));
+        p.set(k, v + (k === "date_to" ? "T23:59:59" : "T00:00:00"));
       } else {
         p.set(k, v);
       }
@@ -14588,8 +14591,13 @@ function showOnboardResult(res) {
   }
 
   function fmtTime(ts) {
+    // /api/scans/list returns ISO 8601 strings (requested_at / completed_at).
     if (!ts) return "—";
-    try { return new Date(ts * 1000).toLocaleString(); } catch (_) { return "—"; }
+    try {
+      const d = new Date(ts);
+      if (isNaN(d.getTime())) return "—";
+      return d.toLocaleString();
+    } catch (_) { return "—"; }
   }
 
   function renderScansToolbar() {
@@ -14613,6 +14621,7 @@ function showOnboardResult(res) {
         </select>
         <input id="scans-f-owner" type="text" placeholder="Tenant email" value="${escapeHtml(f.owner_email || "")}" style="min-width:180px" />
         <input id="scans-f-asset" type="number" min="1" placeholder="Asset ID" value="${escapeHtml(f.asset_id || "")}" style="width:110px" />
+        <input id="scans-f-client" type="number" min="1" placeholder="Client ID" value="${escapeHtml(f.client_id || "")}" style="width:110px" />
         <input id="scans-f-from" type="date" value="${escapeHtml(f.date_from || "")}" title="From" />
         <input id="scans-f-to" type="date" value="${escapeHtml(f.date_to || "")}" title="To" />
         <select id="scans-f-sort">
@@ -14712,6 +14721,7 @@ function showOnboardResult(res) {
       SCANS_STATE.filters.mode = document.getElementById("scans-f-mode").value;
       SCANS_STATE.filters.owner_email = document.getElementById("scans-f-owner").value.trim();
       SCANS_STATE.filters.asset_id = document.getElementById("scans-f-asset").value.trim();
+      SCANS_STATE.filters.client_id = document.getElementById("scans-f-client").value.trim();
       SCANS_STATE.filters.date_from = document.getElementById("scans-f-from").value;
       SCANS_STATE.filters.date_to = document.getElementById("scans-f-to").value;
       SCANS_STATE.sort = document.getElementById("scans-f-sort").value;
@@ -14720,7 +14730,7 @@ function showOnboardResult(res) {
       loadScans();
     };
     document.getElementById("scans-reset").onclick = () => {
-      SCANS_STATE.filters = { status: "", scanner: "", mode: "", asset_id: "", owner_email: "", date_from: "", date_to: "" };
+      SCANS_STATE.filters = { status: "", scanner: "", mode: "", asset_id: "", client_id: "", owner_email: "", date_from: "", date_to: "" };
       SCANS_STATE.sort = "newest"; SCANS_STATE.page = 1; SCANS_STATE.page_size = 50;
       mountScans();
     };
@@ -14741,6 +14751,14 @@ function showOnboardResult(res) {
     const route = parseRoute();
     if (!route) {
       // Not a shell URL — leave legacy view alone.
+      setShellMode(false);
+      return;
+    }
+    // Phase 1 gate: shell is super_admin-only. Anyone else hitting a
+    // #/route URL is bounced back to the legacy view (no soft denial UI
+    // here yet — handled by route guards on each backend endpoint).
+    const role = ((state && state.currentUser && state.currentUser.role) || "").toString();
+    if (role !== "super_admin") {
       setShellMode(false);
       return;
     }

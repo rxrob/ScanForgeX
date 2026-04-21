@@ -61,6 +61,7 @@ def send_email(
     html: str,
     text: str | None = None,
     reply_to: str | None = None,
+    headers: dict[str, str] | None = None,
     timeout_seconds: float = 10.0,
 ) -> bool:
     """Send a single transactional email via Resend.
@@ -89,6 +90,17 @@ def send_email(
     reply = (reply_to or os.environ.get("EMAIL_REPLY_TO") or "").strip()
     if reply:
         payload["reply_to"] = [reply]
+    # Custom headers — used by transactional callers to set
+    # Auto-Submitted, X-Entity-Ref-ID, etc. so receivers (Gmail in
+    # particular) classify the message as system mail and bundle
+    # repeated sends correctly. Only string values are forwarded.
+    if headers:
+        clean_headers = {
+            str(k): str(v) for k, v in headers.items()
+            if k and v is not None
+        }
+        if clean_headers:
+            payload["headers"] = clean_headers
 
     req = urllib.request.Request(
         RESEND_API_URL,

@@ -6007,8 +6007,28 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             )
             sent = False
             if email_enabled():
+                # Transactional headers improve deliverability for
+                # password-reset mail. ``Auto-Submitted: auto-generated``
+                # tells receiving MTAs this is system-originated 1:1
+                # mail (RFC 3834), which dampens spam-classifier weight
+                # on the "no prior conversation" signal. A unique
+                # ``X-Entity-Ref-ID`` lets Gmail group repeated reset
+                # mails to the same recipient instead of marking dup
+                # subjects as bulk. ``X-Auto-Response-Suppress`` stops
+                # corporate auto-responders from bouncing back into our
+                # send queue.
+                import secrets as _secrets
+                entity_ref = (
+                    f"sitewatch-pwreset-{int(user['id'])}-"
+                    f"{_secrets.token_hex(8)}"
+                )
                 sent = send_email(
                     to=user["email"], subject=subject, html=html, text=text,
+                    headers={
+                        "Auto-Submitted": "auto-generated",
+                        "X-Entity-Ref-ID": entity_ref,
+                        "X-Auto-Response-Suppress": "All",
+                    },
                 )
             else:
                 _logger = logging.getLogger("sitewatch.server")

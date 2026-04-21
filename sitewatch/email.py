@@ -97,6 +97,13 @@ def send_email(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
+            # Resend sits behind Cloudflare; the default
+            # "Python-urllib/3.x" User-Agent trips bot management
+            # and returns 403 / Cloudflare error 1010. Send a normal
+            # client UA so the request is recognised as a legit API
+            # call rather than a scraper.
+            "User-Agent": "SiteWatch/1.0 (+https://scanforgex.com)",
+            "Accept": "application/json",
         },
     )
     try:

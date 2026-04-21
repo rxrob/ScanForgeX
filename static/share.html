@@ -286,6 +286,19 @@
       </dl>
     </section>
 
+    <!-- 1a-bis. Phase 6 — Assessment Coverage Note. Surfaced only when
+         the server-side payload reports coverage_limited=true. The
+         wording is product-safe and never references "blocking" or
+         "bypassing" controls. Hidden by default; populated by the
+         updateReport() script below. -->
+    <section class="panel" id="assessment-coverage-card" hidden style="border:1px solid #b35b0055;background:#b35b0011;border-radius:8px;padding:0.85rem 1rem;color:#7a3d00;margin-bottom:1rem">
+      <div style="font-weight:700;font-size:0.9rem;margin-bottom:0.25rem">Assessment Coverage Note</div>
+      <div style="font-size:0.85rem;line-height:1.5" id="assessment-coverage-note-body">
+        Some automated checks may be incomplete because assessment
+        traffic appears restricted by protective controls.
+      </div>
+    </section>
+
     <!-- 1b. Decision Summary — readable in under 10 seconds -->
     <section class="panel decision-panel" id="decision-panel" hidden>
       <div class="decision-panel__head">
@@ -950,6 +963,23 @@
     $("prepared-by").textContent = meta.company_name || "SiteWatch";
     $("pdf-link").href = data.__nested_pdf || PDF_URL;
     $("pdf-link").style.display = "";
+
+    // Phase 6 — Assessment Coverage Note. Hidden unless the server
+    // payload reports coverage_limited=true. Wording is product-safe
+    // and never echoes operator-side status codes.
+    try {
+      var aa = data.assessment_access || {};
+      var card = $("assessment-coverage-card");
+      if (card) {
+        if (aa.coverage_limited) {
+          var body = $("assessment-coverage-note-body");
+          if (body && aa.note) body.textContent = aa.note;
+          card.hidden = false;
+        } else {
+          card.hidden = true;
+        }
+      }
+    } catch (_e) { /* non-fatal */ }
 
     if (data.__back && window.__lastIndex) {
       var existing = document.getElementById("share-back-btn");

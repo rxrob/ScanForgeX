@@ -763,6 +763,43 @@ function updateScannerNote() {
 
   noteEl.innerHTML = lines.join("");
   submitButton.disabled = !eligibility.allowed;
+
+  // Phase 6 — Assessment Access advisory warning. Rendered above the
+  // form (in the existing #tool-readiness slot) and refreshed
+  // asynchronously when the asset selection changes. Never blocks the
+  // submit button — passive scans don't need this signal at all, and
+  // Quick / Full are warn-only by product policy.
+  _renderAssessmentLaunchWarningFor(asset, mode);
+}
+
+function _renderAssessmentLaunchWarningFor(asset, mode) {
+  const slot = document.getElementById("assessment-launch-warning")
+            || (() => {
+                 const host = document.getElementById("tool-readiness");
+                 if (!host) return null;
+                 const el = document.createElement("div");
+                 el.id = "assessment-launch-warning";
+                 host.appendChild(el);
+                 return el;
+               })();
+  if (!slot) return;
+  if (!asset || mode === "passive") { slot.innerHTML = ""; return; }
+  // Render cached state immediately, then refresh async if missing.
+  const cached = _assessmentTrustCache.get(asset.id);
+  if (cached) {
+    slot.innerHTML = renderScanLaunchAssessmentWarning(asset, cached, mode);
+    return;
+  }
+  slot.innerHTML = "";
+  _loadAssessmentTrustForAsset(asset.id).then((trust) => {
+    if (!trust) return;
+    // Re-check the active selection — the operator may have switched
+    // assets while we were fetching.
+    const current = getSelectedAssetForScanForm();
+    if (!current || current.id !== asset.id) return;
+    const liveMode = document.getElementById("scan-mode")?.value || "quick";
+    slot.innerHTML = renderScanLaunchAssessmentWarning(asset, trust, liveMode);
+  });
 }
 
 function renderScannerCatalog() {
@@ -9215,6 +9252,7 @@ function renderScanDetail() {
         </div>
         ${partialBanner}
         ${groupCoveragePlaceholder}
+        ${renderAssessmentCoverageNote(assessmentTrustState(scan.assessment_access), {mode: "client"})}
 
         ${comparisonSummaryHtml}
         ${renderPriorityBlock(findings, summary, comparisonStatus)}
@@ -9231,7 +9269,10 @@ function renderScanDetail() {
           <div class="report-meta-cell"><span class="report-meta-label">Duration</span><span>${escapeHtml(duration)}</span></div>
           <div class="report-meta-cell"><span class="report-meta-label">Ownership verified</span><span>${escapeHtml(verificationStatusLabel(verificationStatus))}${verifiedAt ? ` · ${formatDate(verifiedAt)}` : ""}</span></div>
           <div class="report-meta-cell"><span class="report-meta-label">Operator</span><span>${escapeHtml(operator)}</span></div>
+          <div class="report-meta-cell"><span class="report-meta-label">Assessment Access</span><span>${renderAssessmentAccessBadge(assessmentTrustState(scan.assessment_access)) || "—"}</span></div>
         </div>
+
+        ${renderAssessmentCoverageNote(assessmentTrustState(scan.assessment_access), {mode: "technical"})}
 
         ${note ? `<p class="report-assessment-note"><strong>Assessment note:</strong> ${escapeHtml(note)}</p>` : ""}
       `}
@@ -13948,6 +13989,129 @@ function coverageLimitedCallout(reason) {
   // to show.
   const msg = escapeHtml(reason || "Some checks may be incomplete because scanner traffic appears to be restricted.");
   return `<div class="coverage-limited" style="border:1px solid #b35b0055;background:#b35b0011;border-radius:6px;padding:0.6rem 0.75rem;margin:0.5rem 0;font-size:0.82rem;color:#7a3d00"><strong>Coverage Limited.</strong> ${msg} <a href="#scan-access" data-route-link="scan-access" style="color:#7a3d00;text-decoration:underline">Open Assessment Access Setup</a> to authorize scanner traffic for fuller results.</div>`;
+}
+
+// ── Phase 6: Assessment Access trust signals ────────────────────────
+// Pure helpers (no DOM side-effects). These are used in three places:
+//   1. The scan launch form, to warn before queueing.
+//   2. The scan detail view, as a Coverage Limited callout.
+//   3. The share viewer, via static/share.html.
+// Trust state is derived from the server-side summary embedded in the
+// scan detail / share payloads (see _assessment_access_summary_for_asset
+// in sitewatch/server.py). The state vocabulary is intentionally small
+// and never uses offensive wording.
+const ASSESSMENT_TRUST_TONES = {
+  verified:   { label: "Assessment Access: Verified",  tone: "ok" },
+  warning:    { label: "Assessment Access: Warning",   tone: "warn" },
+  restricted: { label: "Assessment Access: Restricted",tone: "warn" },
+  not_tested: { label: "Assessment Access: Not tested",tone: "neutral" },
+  unknown:    { label: "Assessment Access: Not tested",tone: "neutral" },
+};
+
+function assessmentTrustState(summary) {
+  // Normalize a server-side assessment_access summary (or null) into a
+  // shape the UI can render directly. Tolerates missing fields.
+  const raw = summary || {};
+  const state = String(raw.state || "unknown");
+  const meta = ASSESSMENT_TRUST_TONES[state] || ASSESSMENT_TRUST_TONES.unknown;
+  return {
+    state,
+    label: String(raw.label || meta.label),
+    tone: meta.tone,
+    coverageLimited: !!raw.coverage_limited,
+    provider: String(raw.provider || ""),
+    protected: !!raw.protected,
+    lastPassedAt: raw.last_passed_at || null,
+    lastFailedAt: raw.last_failed_at || null,
+    latestStatus: raw.latest_status || null,
+  };
+}
+
+function renderAssessmentAccessBadge(trust) {
+  if (!trust) return "";
+  const colorMap = { ok: "#1f8b4c", warn: "#b35b00", neutral: "#446" };
+  const color = colorMap[trust.tone] || colorMap.neutral;
+  const tip = trust.provider ? ` (${escapeHtml(trust.provider)})` : "";
+  return `<span class="assessment-access-badge" style="display:inline-block;padding:0.15rem 0.5rem;border-radius:999px;font-size:0.72rem;font-weight:600;background:${color}22;color:${color};border:1px solid ${color}55">${escapeHtml(trust.label)}${tip}</span>`;
+}
+
+function renderScanLaunchAssessmentWarning(asset, trust, mode) {
+  // The scan launch warning is *advisory only* — it never blocks a
+  // queued scan. Passive-only modes are not warned about because they
+  // do not authenticate against allowlists. Quick/Full warn-only.
+  if (!asset || !trust) return "";
+  if (mode === "passive") return "";
+  if (trust.state === "verified") return "";
+  if (trust.state === "not_tested") {
+    return `<div class="scan-launch-warn" style="border:1px solid #b35b0055;background:#b35b0011;border-radius:6px;padding:0.55rem 0.7rem;margin-bottom:0.6rem;font-size:0.8rem;color:#7a3d00"><strong>Assessment Coverage Note.</strong> Authorized scanner access for <em>${escapeHtml(asset.name || "this asset")}</em> hasn't been tested yet. The scan will run, but coverage may be limited if protective controls reject scanner traffic. <a href="#scan-access" data-route-link="scan-access" style="color:#7a3d00;text-decoration:underline">Run Authorized Access Test</a> · <a href="#scan-access" data-route-link="scan-access" style="color:#7a3d00;text-decoration:underline">Open Setup</a></div>`;
+  }
+  // restricted or warning
+  const provider = trust.provider ? ` Detected: <strong>${escapeHtml(trust.provider)}</strong>.` : "";
+  const lastFail = trust.lastFailedAt ? ` Last failed test: ${escapeHtml(String(trust.lastFailedAt))}.` : "";
+  return `<div class="scan-launch-warn" style="border:1px solid #b35b0055;background:#b35b0011;border-radius:6px;padding:0.55rem 0.7rem;margin-bottom:0.6rem;font-size:0.8rem;color:#7a3d00"><strong>Coverage Limited.</strong> Authorized scanner access for <em>${escapeHtml(asset.name || "this asset")}</em> is currently <strong>${escapeHtml(trust.label)}</strong>.${provider}${lastFail} Quick / Full scans will still run, but some checks may be incomplete. <a href="#scan-access" data-route-link="scan-access" style="color:#7a3d00;text-decoration:underline">Run Authorized Access Test</a> · <a href="#scan-access" data-route-link="scan-access" style="color:#7a3d00;text-decoration:underline">Open Setup</a></div>`;
+}
+
+function renderAssessmentCoverageNote(trust, opts) {
+  // The Coverage Limited block surfaced inside scan detail / reports.
+  // Always rendered as its own section, never mingled with findings.
+  if (!trust || !trust.coverageLimited) return "";
+  const reportMode = (opts && opts.mode) || "technical";
+  const provider = trust.provider ? ` Detected: <strong>${escapeHtml(trust.provider)}</strong>.` : "";
+  const last = trust.lastPassedAt
+    ? ` Last successful authorized-access test: ${escapeHtml(String(trust.lastPassedAt))}.`
+    : "";
+  const lead = reportMode === "client"
+    ? "Some automated checks may be incomplete because assessment traffic appears restricted by protective controls."
+    : "Scanner traffic appears to be filtered by protective controls. Some checks may be incomplete; run a fresh Authorized Access Test before relying on a clean report.";
+  return `<section class="coverage-limited-section" style="border:1px solid #b35b0055;background:#b35b0011;border-radius:6px;padding:0.7rem 0.85rem;margin:0.75rem 0;color:#7a3d00"><div style="font-weight:700;font-size:0.85rem;margin-bottom:0.2rem">Assessment Coverage Note</div><div style="font-size:0.82rem;line-height:1.45">${lead}${provider}${last}</div></section>`;
+}
+
+// In-memory cache for the latest GET /api/assessment-access response,
+// keyed by asset id. Refreshed when the user changes the selected
+// asset on the scan launch form. Failures are silent — the launch UI
+// degrades gracefully to a "Not tested" warning.
+const _assessmentTrustCache = new Map();
+let _assessmentTrustInflight = null;
+async function _loadAssessmentTrustForAsset(assetId) {
+  if (!assetId) return null;
+  if (_assessmentTrustCache.has(assetId)) return _assessmentTrustCache.get(assetId);
+  if (_assessmentTrustInflight && _assessmentTrustInflight.id === assetId) {
+    return _assessmentTrustInflight.promise;
+  }
+  const promise = (async () => {
+    try {
+      const res = await fetch(`/api/assessment-access?asset_id=${encodeURIComponent(assetId)}`, {
+        credentials: "same-origin",
+      });
+      if (!res.ok) return null;
+      const body = await res.json().catch(() => null);
+      if (!body || !body.ok) return null;
+      // The endpoint returns {ok, latest, history, protection}; massage
+      // it into the same shape the scan-detail payload uses so the same
+      // helpers can render it.
+      const summary = {
+        state: body.summary_state || (body.latest && body.latest.status === "passed" ? "verified"
+              : (body.protection && body.protection.protected ? "warning" : "not_tested")),
+        label: "",
+        coverage_limited: !!(body.protection && body.protection.protected) ||
+                          (body.latest && ["likely_blocked_by_waf","challenge_detected","likely_rate_limited"].includes(body.latest.status)),
+        provider: (body.protection && body.protection.provider) || "",
+        protected: !!(body.protection && body.protection.protected),
+        last_passed_at: (body.history || []).find((r) => r.status === "passed")?.checked_at || null,
+        last_failed_at: (body.history || []).find((r) => ["likely_blocked_by_waf","challenge_detected","likely_rate_limited"].includes(r.status))?.checked_at || null,
+        latest_status: body.latest && body.latest.status,
+      };
+      const trust = assessmentTrustState(summary);
+      _assessmentTrustCache.set(assetId, trust);
+      return trust;
+    } catch (_e) {
+      return null;
+    } finally {
+      _assessmentTrustInflight = null;
+    }
+  })();
+  _assessmentTrustInflight = { id: assetId, promise };
+  return promise;
 }
 
 function _injectAssessmentAccessPanel() {

@@ -4837,6 +4837,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         what_this_means = _risk_summary_text(risk_rating, sev_counts)
         next_steps = _next_steps_for(risk_rating, sev_counts)
 
+        # Phase 6 — client-safe Assessment Coverage Note. The detail
+        # payload already carries the operator-grade summary; we
+        # redact it here so customers never see internal status codes
+        # or operator messages, only the coverage signal.
+        assessment_access_client = self._client_safe_assessment_access(
+            detail.get("assessment_access") or {}
+        )
+
         return {
             "meta": meta,
             "share": share_meta,
@@ -4850,6 +4858,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             "recommended_next_steps": next_steps,
             "change_summary": change_summary,
             "findings": client_findings,
+            "assessment_access": assessment_access_client,
         }
 
     def _save_integration(self) -> None:
@@ -5389,7 +5398,113 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         payload["branding"] = self.server.state.database.resolve_branding_for_scan(
             int(payload["id"])
         )
+        # Phase 6 — embed an Assessment Access summary so the scan
+        # detail / report views can surface a Coverage Limited
+        # callout *separately from findings*. Failure here must never
+        # break scan detail rendering.
+        try:
+            payload["assessment_access"] = self._assessment_access_summary_for_asset(
+                int(payload["asset_id"])
+            )
+        except Exception:  # noqa: BLE001
+            payload["assessment_access"] = {
+                "state": "unknown",
+                "label": "Assessment Access: Not tested",
+                "coverage_limited": False,
+                "provider": "",
+                "last_passed_at": None,
+                "last_failed_at": None,
+                "latest_status": None,
+                "latest_message": "",
+            }
         return payload
+
+    # ── Phase 6: Assessment Access summary block ─────────────────────────
+    # The scan-detail payload, the client-view payload, and the share
+    # data payload all surface a small structured block describing
+    # whether scanner traffic was authorized for this asset. This is
+    # *not* a finding and *not* a risk score — it is a status indicator.
+    _ASSESSMENT_TRUST_STATES = {
+        "verified":   "Assessment Access: Verified",
+        "warning":    "Assessment Access: Warning",
+        "restricted": "Assessment Access: Restricted",
+        "not_tested": "Assessment Access: Not tested",
+        "unknown":    "Assessment Access: Not tested",
+    }
+
+    def _assessment_access_summary_for_asset(self, asset_id: int) -> dict[str, Any]:
+        db = self.server.state.database
+        latest = db.get_latest_assessment_access_test(int(asset_id))
+        protection = db.detect_protection_signals(int(asset_id))
+        # Walk back through recent tests to find the most-recent pass
+        # and the most-recent fail. We only need a small window — the
+        # operator surfaces only show timestamps, not a full timeline.
+        history = db.list_assessment_access_tests(int(asset_id), limit=20) or []
+        last_passed_at = None
+        last_failed_at = None
+        for row in history:
+            st = str(row.get("status") or "")
+            ts = row.get("checked_at")
+            if st == "passed" and last_passed_at is None:
+                last_passed_at = ts
+            elif st in ("likely_blocked_by_waf", "likely_rate_limited",
+                        "challenge_detected") and last_failed_at is None:
+                last_failed_at = ts
+            if last_passed_at and last_failed_at:
+                break
+        latest_status = str((latest or {}).get("status") or "") or None
+        protected = bool((protection or {}).get("protected"))
+        # Map to a single trust state. Ordered by *worst-case wins*.
+        if latest_status in ("likely_blocked_by_waf", "likely_rate_limited",
+                             "challenge_detected"):
+            state = "restricted"
+            coverage_limited = True
+        elif latest_status == "passed":
+            state = "verified"
+            coverage_limited = False
+        elif latest_status in ("timed_out", "unknown_response",
+                               "access_not_configured"):
+            state = "warning"
+            coverage_limited = protected
+        elif protected:
+            # No test on record but the asset clearly sits behind
+            # something — operator should be warned.
+            state = "warning"
+            coverage_limited = True
+        else:
+            state = "not_tested"
+            coverage_limited = False
+        return {
+            "state": state,
+            "label": self._ASSESSMENT_TRUST_STATES.get(state, "Assessment Access: Not tested"),
+            "coverage_limited": coverage_limited,
+            "provider": str((protection or {}).get("provider") or ""),
+            "protected": protected,
+            "last_passed_at": last_passed_at,
+            "last_failed_at": last_failed_at,
+            "latest_status": latest_status,
+            "latest_message": str((latest or {}).get("message") or ""),
+        }
+
+    def _client_safe_assessment_access(self, summary: dict[str, Any]) -> dict[str, Any]:
+        """Return a redacted version of the Assessment Access block
+        suitable for client-facing share payloads. Strips operator
+        messages and only exposes whether coverage may be limited."""
+        if not summary:
+            return {"coverage_limited": False, "state": "unknown", "label": ""}
+        state = str(summary.get("state") or "unknown")
+        return {
+            "coverage_limited": bool(summary.get("coverage_limited")),
+            "state": state,
+            "label": str(summary.get("label") or ""),
+            # The customer-facing wording is intentionally generic and
+            # avoids any offensive language ("blocked", "bypass", etc).
+            "note": (
+                "Assessment traffic appears restricted by protective "
+                "controls. Some automated checks may have been incomplete. "
+                "Results should be interpreted with that limitation in mind."
+            ) if summary.get("coverage_limited") else "",
+        }
 
     def _scan_report_export(self, scan: dict[str, Any]) -> dict[str, Any]:
         report = dict(scan["report"])

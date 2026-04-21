@@ -1,0 +1,189 @@
+Phase 6
+
+Phase 5 is accepted.
+Do NOT redo role cleanup or Assessment Access backend work.
+
+What exists already:
+- role labels cleaned up
+- Platform Owner vs Company Admin separation
+- /api/users/list and /api/clients/list locked down
+- assessment_access_tests table
+- GET /api/assessment-access
+- GET /api/assessment-access/list
+- POST /api/assessment-access/test
+- protection signal detection
+- expanded vendor guidance
+- asset-scoped Assessment Access panel on scan-access page
+- coverageLimitedCallout() helper exists but is not yet wired into the main operator workflow
+
+Now focus on the next missing product layer:
+
+Goal:
+Make protected-site / restricted-scanner behavior visible in the actual scanning workflow and reports, so operators and clients can trust what the system is telling them.
+
+Do not broaden scope.
+Do not add new scanners.
+Do not redesign the shell again.
+
+==================================================
+PART 1 — Wire Assessment Access into scan setup
+==================================================
+
+Before Quick or Full scans, the operator should see clear guidance if coverage may be limited.
+
+Build:
+
+1. Asset detail / scan launch warning
+If the selected asset:
+- has likely protection signals
+- OR has no successful assessment access test
+- OR has a recent failed assessment access test
+
+show a structured warning above scan controls.
+
+Example copy:
+“This asset appears protected by WAF/CDN or anti-bot controls. Run Assessment Access Setup for more complete results.”
+
+If there is a failed test:
+“Authorized scanner traffic may still be restricted. Results may be incomplete.”
+
+2. Scan mode behavior
+- Passive scans: never blocked
+- Quick / Full scans: warning only, not hard-blocked
+- If future policy supports hard requirement, keep architecture ready, but do not enforce it now unless already present
+
+3. Action links
+Warning block should include:
+- Run Assessment Access Test
+- Open Assessment Access Setup
+
+==================================================
+PART 2 — Wire coverage-limited state into scan detail
+==================================================
+
+Use the existing coverageLimitedCallout() helper and actual structured signals.
+
+In scan detail, clearly separate:
+- findings
+- informational observations
+- tool errors
+- coverage / access limitations
+
+Add a dedicated operational callout when scans may be incomplete.
+
+Examples:
+- Coverage Limited
+- Protection challenge encountered
+- Scanner traffic likely restricted
+- Some checks may be incomplete
+
+This must not be presented as a vulnerability.
+
+Use evidence such as:
+- prior failed assessment access test
+- detected protection signals
+- sparse scanner output with block/challenge pattern
+- structured tool errors indicating challenge/rate limit/blocking if already available
+
+If confidence is low, say “may be incomplete” rather than overclaiming.
+
+==================================================
+PART 3 — Wire coverage-limited state into reports
+==================================================
+
+Reports should be honest when coverage was restricted.
+
+Add a report-safe section or callout in:
+- operator scan report view
+- client/share report view if appropriate and safe
+
+Goal:
+Clients should understand:
+“This assessment may be incomplete because protective controls restricted authorized scanner traffic.”
+
+Keep this clearly separate from findings.
+
+Recommended phrasing:
+- Assessment Coverage Note
+- Assessment traffic appears restricted by protective controls
+- Some automated checks may have been incomplete
+- Results should be interpreted with that limitation in mind
+
+Do not use:
+- bypass failed
+- blocked attack
+- exploit prevented
+- offensive wording
+
+==================================================
+PART 4 — Improve scan-result trust signals
+==================================================
+
+Add a clear per-asset / per-scan trust state around assessment access.
+
+Examples:
+- Assessment Access: Verified
+- Assessment Access: Not tested
+- Assessment Access: Warning
+- Assessment Access: Restricted
+
+Use this in:
+- asset detail header if practical
+- scan launch area
+- scan detail header
+- maybe reports metadata if useful
+
+Do not overbuild a new scoring system.
+This is a status indicator, not a new risk score.
+
+==================================================
+PART 5 — Operator workflow polish
+==================================================
+
+The operator should be able to answer these questions fast:
+
+1. Is this site protected by WAF/CDN/anti-bot?
+2. Have we tested authorized scanner access?
+3. Did the test pass?
+4. If the scan looks sparse, is that because the site blocked us?
+5. What should I ask the client to configure next?
+
+Improve the UI to make those answers obvious.
+
+Add:
+- last successful access test timestamp
+- last failed access test timestamp
+- likely provider badge if detected
+- one-click jump from scan setup to Assessment Access Setup
+
+==================================================
+PART 6 — Validation and safety
+==================================================
+
+Add focused tests for:
+- warning appears only for relevant assets/modes
+- passive scans are not blocked
+- quick/full scans show warning when appropriate
+- coverage callout is not mixed into findings
+- client/share report wording stays product-safe
+- role boundaries still hold
+
+==================================================
+OUTPUT EXPECTATIONS
+==================================================
+
+Return:
+1. which views now surface Assessment Access state
+2. what warnings appear before scans
+3. what callouts appear in scan detail
+4. what coverage wording appears in reports
+5. how trust/access state is represented
+6. validation/test results
+
+Keep this phase narrow.
+
+The goal is:
+- trustworthy scan workflow
+- honest reporting when scanners are restricted
+- better operator decision-making
+- cleaner client communication when protection systems limit coverage

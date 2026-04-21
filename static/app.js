@@ -13745,3 +13745,31 @@ function wireScanAccessButtons() {
     });
   }
 }
+
+// ─── Mobile nav hamburger toggle ─────────────────────────────────────────
+(function () {
+  function bindHamburger() {
+    const btn = document.getElementById("nav-hamburger");
+    if (!btn || btn.dataset.bound) return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      const open = document.body.classList.toggle("nav-open");
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    // Close drawer when a nav item is clicked (mobile UX)
+    document.querySelectorAll("#workspace-nav [data-nav-target]").forEach((a) => {
+      a.addEventListener("click", () => {
+        if (window.matchMedia("(max-width: 760px)").matches) {
+          document.body.classList.remove("nav-open");
+          btn.setAttribute("aria-expanded", "false");
+        }
+      });
+    });
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bindHamburger);
+  } else {
+    bindHamburger();
+  }
+})();

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -43,7 +44,7 @@ SW_BUILD_LABEL = _compute_build_label()
 from typing import Any
 import urllib.error
 import urllib.request
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
 
@@ -268,6 +269,9 @@ def role_label(role: str | None) -> str:
 
 PUBLIC_PATHS = {
     "/api/auth/login", "/api/auth/register", "/api/auth/me",
+    # Password-reset endpoints are intentionally public — the whole
+    # point is that the caller has lost their credentials.
+    "/api/auth/forgot-password", "/api/auth/reset-password",
 }
 
 PUBLIC_PREFIXES: list[str] = ["/share/", "/api/client/auth/", "/client/auth/"]
@@ -629,6 +633,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/auth/password":
             self._auth_change_password()
+            return
+        if parsed.path == "/api/auth/forgot-password":
+            self._auth_forgot_password()
+            return
+        if parsed.path == "/api/auth/reset-password":
+            self._auth_reset_password()
             return
         if parsed.path == "/api/scan-access/regenerate":
             self._scan_access_regenerate()
@@ -4010,6 +4020,25 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     # Public share surface (no login required)
     # =====================================================================
 
+    def _throttle_ip(self, bucket: str, max_hits: int, window_seconds: float) -> bool:
+        """Pure-IP rate limit for unauthenticated public endpoints
+        (login, forgot-password, reset-password). Returns True when the
+        request should proceed; emits a 429 and returns False when
+        throttled. Keyed strictly on the socket peer because the caller
+        has no session yet — see _client_ip for the X-Forwarded-For
+        rationale.
+        """
+        ip = self._client_ip()
+        if not _rate_limit_check(bucket, f"ip:{ip}", max_hits=max_hits, window_seconds=window_seconds):
+            self._json_error(
+                "rate_limited",
+                f"Too many {bucket} requests; slow down and retry shortly.",
+                category="rate_limit", phase="request",
+                status=HTTPStatus.TOO_MANY_REQUESTS,
+            )
+            return False
+        return True
+
     def _throttle_authed(self, bucket: str, max_hits: int, window_seconds: float) -> bool:
         """Per-user (falls back to IP) rate limit for authenticated write
         endpoints. Returns True when the request should proceed; emits a
@@ -5870,6 +5899,205 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             "ok": True,
             "step": int((updated or {}).get("onboarding_step") or 6),
             "complete": True,
+        })
+
+    def _auth_forgot_password(self) -> None:
+        """Issue a one-time reset link and email it via Resend.
+
+        Hardening choices:
+          * Always returns 200 with the same payload regardless of
+            whether the email exists, so this endpoint can't be used
+            as an account-enumeration oracle.
+          * IP-throttled (5 requests / minute / IP) so an attacker
+            can't burn through every email in a leaked list.
+          * Token TTL is 30 minutes; only the SHA-256 hash is stored.
+          * Logs every request to the audit log with the originating
+            IP so we can investigate brute-force attempts.
+          * The reset link always points at the production domain
+            (https://scanforgex.com) per operator preference, even
+            when the request hits the .replit.app preview — emails
+            should never lead users back to a non-canonical host.
+        """
+        if not self._throttle_ip("auth.forgot", max_hits=5, window_seconds=60):
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc),
+                             category="validation", phase="request")
+            return
+        email = str(body.get("email", "")).strip().lower()
+        # Generic success payload — never branches on existence.
+        generic_ok = {
+            "ok": True,
+            "message": ("If an account exists for that email, "
+                        "a reset link has been sent."),
+        }
+        if not email or not _is_valid_email(email):
+            self._json_response(generic_ok)
+            return
+        db = self.server.state.database
+        try:
+            user = db.get_user_by_email(email)
+        except Exception:
+            user = None
+        if not user:
+            # Still return success — no enumeration.
+            try:
+                db.log_audit(
+                    "user.password_reset_requested", "user", "0",
+                    actor_user_id=None, actor_name=email,
+                    metadata={"result": "no_match", "ip": self._client_ip()},
+                )
+            except Exception:
+                pass
+            self._json_response(generic_ok)
+            return
+        # Skip suspended accounts silently — same generic response so
+        # an attacker can't tell whether an email is "active" vs
+        # "suspended" vs "missing".
+        if not int(user.get("is_active", 1) or 0):
+            self._json_response(generic_ok)
+            return
+        try:
+            from sitewatch.email import send_email, email_enabled
+            token = db.create_password_reset_token(
+                int(user["id"]), request_ip=self._client_ip(),
+            )
+            reset_url = (
+                "https://scanforgex.com/?reset_token="
+                + quote(token, safe="")
+            )
+            display_name = (user.get("name") or "there").strip() or "there"
+            subject = "Reset your SiteWatch password"
+            text = (
+                f"Hi {display_name},\n\n"
+                f"We received a request to reset your SiteWatch password.\n"
+                f"Click the link below within the next 30 minutes to choose "
+                f"a new one:\n\n"
+                f"{reset_url}\n\n"
+                f"If you didn't request this, you can ignore this email — "
+                f"your password will stay the same.\n\n"
+                f"— SiteWatch"
+            )
+            html = (
+                f"<div style=\"font-family:-apple-system,Segoe UI,Helvetica,"
+                f"Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;"
+                f"color:#1a1a1a;line-height:1.55\">"
+                f"<h2 style=\"margin:0 0 12px;color:#0b3d91\">"
+                f"Reset your SiteWatch password</h2>"
+                f"<p>Hi {display_name},</p>"
+                f"<p>We received a request to reset your SiteWatch password. "
+                f"Click the button below within the next <strong>30 minutes"
+                f"</strong> to choose a new one.</p>"
+                f"<p style=\"margin:24px 0\">"
+                f"<a href=\"{reset_url}\" style=\"display:inline-block;"
+                f"background:#0b3d91;color:#fff;text-decoration:none;"
+                f"padding:10px 20px;border-radius:6px;font-weight:600\">"
+                f"Reset password</a></p>"
+                f"<p style=\"font-size:13px;color:#555\">"
+                f"Or paste this link into your browser:<br>"
+                f"<span style=\"word-break:break-all\">{reset_url}</span></p>"
+                f"<hr style=\"border:none;border-top:1px solid #e5e7eb;"
+                f"margin:24px 0\">"
+                f"<p style=\"font-size:12px;color:#777\">"
+                f"If you didn't request this, you can safely ignore this "
+                f"email — your password will stay the same.</p>"
+                f"</div>"
+            )
+            sent = False
+            if email_enabled():
+                sent = send_email(
+                    to=user["email"], subject=subject, html=html, text=text,
+                )
+            else:
+                _logger = logging.getLogger("sitewatch.server")
+                _logger.warning(
+                    "[PASSWORD_RESET] RESEND_API_KEY not set — link "
+                    "for %s would have been: %s",
+                    user["email"], reset_url,
+                )
+            try:
+                db.log_audit(
+                    "user.password_reset_requested", "user", str(user["id"]),
+                    actor_user_id=int(user["id"]), actor_name=user.get("name", ""),
+                    metadata={
+                        "result": "email_sent" if sent else "email_skipped",
+                        "ip": self._client_ip(),
+                    },
+                )
+            except Exception:
+                pass
+        except Exception as exc:
+            # Don't leak internal errors to the client; still return
+            # the generic success so behavior is uniform.
+            logging.getLogger("sitewatch.server").exception(
+                "password_reset_request failed for %s: %s", email, exc,
+            )
+        self._json_response(generic_ok)
+
+    def _auth_reset_password(self) -> None:
+        """Burn a reset token and set a new password.
+
+        Token is consumed atomically inside the DB layer so two
+        concurrent submissions can't both succeed. On success we also
+        invalidate every existing session for this user — if the
+        password was reset because the account was compromised, any
+        attacker-held session cookie is dead the moment the legitimate
+        owner finishes the flow.
+        """
+        if not self._throttle_ip("auth.reset", max_hits=10, window_seconds=60):
+            return
+        try:
+            body = self._read_json_body() or {}
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc),
+                             category="validation", phase="request")
+            return
+        token = str(body.get("token", "")).strip()
+        new_pw = str(body.get("new_password", "")).strip()
+        if not token or not new_pw:
+            self._json_error("missing_fields",
+                             "token and new_password are required",
+                             category="validation", phase="request")
+            return
+        if len(new_pw) < 8:
+            self._json_error("weak_password",
+                             "New password must be at least 8 characters.",
+                             category="validation", phase="request")
+            return
+        db = self.server.state.database
+        user = db.consume_password_reset_token(token)
+        if not user:
+            self._json_error("token_invalid",
+                             "This reset link is invalid or has expired. "
+                             "Request a new one and try again.",
+                             category="auth", phase="request",
+                             status=HTTPStatus.UNAUTHORIZED)
+            return
+        if not db.set_user_password(int(user["id"]), new_pw):
+            self._json_error("reset_failed",
+                             "Could not update password. Please try again.",
+                             category="server", phase="execution",
+                             status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        # Kill every existing session for this user — defense in depth
+        # against the compromised-account scenario.
+        try:
+            db.delete_sessions_for_user(int(user["id"]))
+        except Exception:
+            pass
+        try:
+            db.log_audit(
+                "user.password_reset_completed", "user", str(user["id"]),
+                actor_user_id=int(user["id"]), actor_name=user.get("name", ""),
+                metadata={"ip": self._client_ip()},
+            )
+        except Exception:
+            pass
+        self._json_response({
+            "ok": True,
+            "message": "Password updated. You can now sign in with your new password.",
         })
 
     def _auth_logout(self) -> None:

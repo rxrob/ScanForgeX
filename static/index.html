@@ -149,8 +149,38 @@
           <input type="email" id="auth-email" placeholder="Email" required autocomplete="email" />
           <input type="password" id="auth-password" placeholder="Password" required autocomplete="current-password" />
           <button type="submit" class="btn-primary auth-btn">Sign in</button>
+          <p class="auth-toggle" style="margin-top:0.5rem;text-align:right">
+            <a href="#" id="auth-show-forgot">Forgot password?</a>
+          </p>
         </form>
-        <p class="auth-toggle">No account? <a href="#" id="auth-show-register">Create one</a></p>
+        <p class="auth-toggle" id="auth-show-register-wrap">No account? <a href="#" id="auth-show-register">Create one</a></p>
+
+        <!-- Forgot-password request form: collects email, posts to
+             /api/auth/forgot-password, and shows the same generic
+             confirmation regardless of whether the email exists. -->
+        <form id="forgot-form" class="auth-form" style="display:none">
+          <p class="auth-subtitle" style="margin-bottom:0.75rem">
+            Enter your email and we'll send you a link to choose a new password.
+          </p>
+          <input type="email" id="forgot-email" placeholder="Email" required autocomplete="email" />
+          <button type="submit" class="btn-primary auth-btn">Send reset link</button>
+        </form>
+        <p class="auth-toggle" id="forgot-back-wrap" style="display:none">
+          <a href="#" id="forgot-back">&larr; Back to sign in</a>
+        </p>
+
+        <!-- Reset-password form: shown automatically when the page is
+             loaded with ?reset_token=… in the URL. The hidden token
+             field is populated by app.js from URLSearchParams. -->
+        <form id="reset-form" class="auth-form" style="display:none">
+          <p class="auth-subtitle" style="margin-bottom:0.75rem">
+            Choose a new password for your account.
+          </p>
+          <input type="hidden" id="reset-token" />
+          <input type="password" id="reset-new-password" placeholder="New password (8+ characters)" required minlength="8" autocomplete="new-password" />
+          <input type="password" id="reset-confirm-password" placeholder="Confirm new password" required minlength="8" autocomplete="new-password" />
+          <button type="submit" class="btn-primary auth-btn">Set new password</button>
+        </form>
         <form id="register-form" class="auth-form" style="display:none">
           <input type="text" id="reg-name" placeholder="Full name" required autocomplete="name" />
           <input type="email" id="reg-email" placeholder="Email" required autocomplete="email" />

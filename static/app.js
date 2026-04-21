@@ -12421,6 +12421,160 @@ function setupAuthForms() {
     const t = document.getElementById("auth-modal-title"); if (t) t.textContent = "Create your account";
   });
 
+  // Forgot-password flow ────────────────────────────────────────────
+  // Three sub-views inside the same modal: login (default), forgot
+  // (request a reset link), reset (consume a token from the URL).
+  // We swap visibility instead of building a new modal so the existing
+  // open/close machinery and styles keep working unchanged.
+  const forgotForm = document.getElementById("forgot-form");
+  const resetForm = document.getElementById("reset-form");
+  const showForgotLink = document.getElementById("auth-show-forgot");
+  const forgotBackLink = document.getElementById("forgot-back");
+  const forgotBackWrap = document.getElementById("forgot-back-wrap");
+  const showRegisterWrap = document.getElementById("auth-show-register-wrap");
+
+  function _hideAllAuthForms() {
+    if (loginForm) loginForm.style.display = "none";
+    if (registerForm) registerForm.style.display = "none";
+    if (forgotForm) forgotForm.style.display = "none";
+    if (resetForm) resetForm.style.display = "none";
+    if (showRegisterWrap) showRegisterWrap.style.display = "none";
+    if (showLoginWrap) showLoginWrap.style.display = "none";
+    if (forgotBackWrap) forgotBackWrap.style.display = "none";
+    if (authError) authError.style.display = "none";
+  }
+  function _showLoginView() {
+    _hideAllAuthForms();
+    if (loginForm) loginForm.style.display = "";
+    if (showRegisterWrap) showRegisterWrap.style.display = "";
+    const t = document.getElementById("auth-modal-title");
+    if (t) t.textContent = "Sign in";
+  }
+  function _showForgotView() {
+    _hideAllAuthForms();
+    if (forgotForm) forgotForm.style.display = "";
+    if (forgotBackWrap) forgotBackWrap.style.display = "";
+    const t = document.getElementById("auth-modal-title");
+    if (t) t.textContent = "Reset your password";
+  }
+  function _showResetView(token) {
+    _hideAllAuthForms();
+    if (resetForm) resetForm.style.display = "";
+    const tokenField = document.getElementById("reset-token");
+    if (tokenField) tokenField.value = token || "";
+    const t = document.getElementById("auth-modal-title");
+    if (t) t.textContent = "Choose a new password";
+  }
+
+  showForgotLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    _showForgotView();
+  });
+  forgotBackLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    _showLoginView();
+  });
+
+  forgotForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (authError) authError.style.display = "none";
+    const emailField = document.getElementById("forgot-email");
+    const email = (emailField?.value || "").trim();
+    const submitBtn = forgotForm.querySelector("[type=submit]");
+    const originalLabel = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Sending…"; }
+    try {
+      const res = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ email }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      // Always show the generic confirmation — the API never reveals
+      // whether the email matched, and neither do we.
+      if (authError) {
+        authError.style.color = "var(--ok, #16a34a)";
+        authError.textContent = payload.message || "If an account exists for that email, a reset link has been sent.";
+        authError.style.display = "";
+      }
+      if (emailField) emailField.value = "";
+    } catch (err) {
+      if (authError) {
+        authError.style.color = "";
+        authError.textContent = "Could not contact the server. Please try again.";
+        authError.style.display = "";
+      }
+    } finally {
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = originalLabel; }
+    }
+  });
+
+  resetForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (authError) { authError.style.color = ""; authError.style.display = "none"; }
+    const token = (document.getElementById("reset-token")?.value || "").trim();
+    const pw1 = (document.getElementById("reset-new-password")?.value || "");
+    const pw2 = (document.getElementById("reset-confirm-password")?.value || "");
+    if (pw1.length < 8) {
+      if (authError) { authError.textContent = "Password must be at least 8 characters."; authError.style.display = ""; }
+      return;
+    }
+    if (pw1 !== pw2) {
+      if (authError) { authError.textContent = "Passwords don't match."; authError.style.display = ""; }
+      return;
+    }
+    const submitBtn = resetForm.querySelector("[type=submit]");
+    const originalLabel = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Updating…"; }
+    try {
+      const res = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ token, new_password: pw1 }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload.ok) {
+        const msg = (payload.error && payload.error.message)
+          || payload.message
+          || "Could not reset password. The link may have expired.";
+        if (authError) { authError.textContent = msg; authError.style.display = ""; }
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = originalLabel; }
+        return;
+      }
+      // Success: scrub ?reset_token= from the URL so a refresh
+      // doesn't try to reset again, then drop into the login view
+      // with a friendly success message.
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("reset_token");
+        window.history.replaceState({}, "", url.toString());
+      } catch (_) {}
+      _showLoginView();
+      if (authError) {
+        authError.style.color = "var(--ok, #16a34a)";
+        authError.textContent = payload.message || "Password updated. Sign in with your new password.";
+        authError.style.display = "";
+      }
+    } catch (err) {
+      if (authError) { authError.textContent = "Could not contact the server. Please try again."; authError.style.display = ""; }
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = originalLabel; }
+    }
+  });
+
+  // If the page was opened via a reset link (?reset_token=…), open
+  // the auth modal directly into the reset view. Done last so the
+  // listeners above are wired before the modal is shown.
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const resetToken = params.get("reset_token");
+    if (resetToken) {
+      openAuthModal("login");
+      _showResetView(resetToken);
+    }
+  } catch (_) {}
+
   showLoginLink?.addEventListener("click", (e) => {
     e.preventDefault();
     registerForm.style.display = "none";

@@ -328,6 +328,19 @@ CREATE TABLE IF NOT EXISTS sessions (
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT,
+    request_ip TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_pwreset_user ON password_reset_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_pwreset_exp ON password_reset_tokens(expires_at);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     actor_user_id INTEGER,
@@ -6257,6 +6270,113 @@ class Database:
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    # ── Password-reset tokens ────────────────────────────────────────
+    # The plaintext token only ever lives in the email link. We store
+    # SHA-256(token) so a leaked DB doesn't grant takeover. Tokens are
+    # single-use (consumed_at) and short-lived (TTL ~30 min). On every
+    # issue we also purge expired/used rows for the same user so a
+    # spammed mailbox can't fill the table indefinitely.
+    PASSWORD_RESET_TTL_SECONDS = 30 * 60
+
+    @staticmethod
+    def _hash_reset_token(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create_password_reset_token(
+        self, user_id: int, *, request_ip: str = ""
+    ) -> str:
+        """Issue a fresh password-reset token for ``user_id``.
+
+        Returns the plaintext token (caller emails it to the user);
+        only the hash is persisted. Also invalidates any prior unused
+        tokens for the same user so the most recent request always
+        wins — clicking the old link returns ``token_invalid``.
+        """
+        token = secrets.token_urlsafe(32)
+        token_hash = self._hash_reset_token(token)
+        now = utc_now()
+        expires_at = (
+            datetime.fromisoformat(now)
+            + timedelta(seconds=self.PASSWORD_RESET_TTL_SECONDS)
+        ).isoformat()
+        with self._lock, self._connect() as conn:
+            # Invalidate prior unused tokens for this user.
+            conn.execute(
+                "UPDATE password_reset_tokens SET consumed_at = ? "
+                "WHERE user_id = ? AND consumed_at IS NULL",
+                (now, int(user_id)),
+            )
+            # Garbage-collect rows older than 7 days globally — keeps
+            # the table bounded without needing a cron.
+            cutoff = (
+                datetime.fromisoformat(now) - timedelta(days=7)
+            ).isoformat()
+            conn.execute(
+                "DELETE FROM password_reset_tokens WHERE created_at < ?",
+                (cutoff,),
+            )
+            conn.execute(
+                "INSERT INTO password_reset_tokens "
+                "(user_id, token_hash, created_at, expires_at, request_ip) "
+                "VALUES (?,?,?,?,?)",
+                (int(user_id), token_hash, now, expires_at, request_ip or ""),
+            )
+            conn.commit()
+        return token
+
+    def consume_password_reset_token(self, token: str) -> dict[str, Any] | None:
+        """Validate + burn a reset token in a single critical section.
+
+        Returns the matching user dict (sans password_hash) on success,
+        or ``None`` if the token is unknown, already consumed, or
+        expired. The token is marked consumed atomically so two
+        concurrent reset attempts can't both succeed.
+        """
+        if not token:
+            return None
+        token_hash = self._hash_reset_token(token)
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, user_id, expires_at, consumed_at "
+                "FROM password_reset_tokens WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if not row:
+                return None
+            if row["consumed_at"]:
+                return None
+            if row["expires_at"] < now:
+                return None
+            conn.execute(
+                "UPDATE password_reset_tokens SET consumed_at = ? WHERE id = ?",
+                (now, int(row["id"])),
+            )
+            user_row = conn.execute(
+                "SELECT * FROM users WHERE id = ?", (int(row["user_id"]),)
+            ).fetchone()
+            conn.commit()
+            return self._safe_user(user_row) if user_row else None
+
+    def set_user_password(self, user_id: int, new_password: str) -> bool:
+        """Direct password set (used by the reset flow, no current-pw check).
+
+        Distinct from ``update_user(password=...)`` so the reset path
+        can't accidentally piggy-back on update_user's other side
+        effects (role changes, etc). Returns True on success.
+        """
+        if not new_password:
+            return False
+        new_hash = self._hash_password(new_password)
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                (new_hash, now, int(user_id)),
+            )
             conn.commit()
             return cur.rowcount > 0
 

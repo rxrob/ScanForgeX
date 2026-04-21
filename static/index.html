@@ -187,7 +187,14 @@
           <a class="admin-nav-link" data-admin-route="team" href="#/team">Team</a>
           <a class="admin-nav-link" data-admin-route="clients" href="#/clients">Clients</a>
           <a class="admin-nav-link" data-admin-route="platform" href="#/platform">Platform</a>
-          <a class="admin-nav-link" data-admin-route="scan-access" href="#/scan-access">Scan Access</a>
+          <!-- Phase 11 — terminology unification. The setup panel, the
+               header button, the badges, and the coverage-limited
+               warnings all call this "Assessment Access". The admin
+               sidebar was the last holdout using "Scan Access", which
+               made it look like a second, duplicate concept. Rename
+               the visible label only; the route key stays the same
+               so links and deep-routes do not break. -->
+          <a class="admin-nav-link" data-admin-route="scan-access" href="#/scan-access">Assessment Access</a>
           <a class="admin-nav-link" data-admin-route="zap-import" href="#/zap-import">ZAP Import</a>
         </nav>
       </aside>
@@ -285,7 +292,7 @@
           <a class="workspace-more-item" href="#section-trust" data-nav-target="section-trust" data-lock="needs-scan">Trust</a>
           <a class="workspace-more-item" href="#section-team" data-nav-target="section-team" data-lock="admin">Team</a>
           <a class="workspace-more-item" href="#section-platform" data-nav-target="section-platform" data-lock="super_admin" id="nav-platform-link" style="display:none">Platform</a>
-          <a class="workspace-more-item" href="#section-scan-access" data-nav-target="section-scan-access">Scan Access</a>
+          <a class="workspace-more-item" href="#section-scan-access" data-nav-target="section-scan-access">Assessment Access</a>
           <!-- Phase 10 — Jobs (internal queue inspector) and ZAP Import
                (operator-level import tooling) are platform-operator
                surfaces; raise the lock from "admin" to "super_admin" so

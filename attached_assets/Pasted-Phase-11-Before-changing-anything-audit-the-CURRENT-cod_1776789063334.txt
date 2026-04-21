@@ -1,0 +1,127 @@
+Phase 11
+
+Before changing anything:
+audit the CURRENT code against the latest live-review feedback and distinguish:
+- already fixed
+- partially fixed but still weak
+- still present
+
+Do NOT redo completed work.
+Do NOT broaden scope.
+
+This phase is only about the highest-value remaining UX/product gaps.
+
+Focus on these 5 things only:
+
+1. Scans page final usability
+2. Company Admin simplification
+3. terminology consistency
+4. scan/findings visual separation
+5. dashboard priority clarity
+
+==================================================
+PART 1 — Scans page final pass
+==================================================
+
+We need the Scans page to feel unmistakably like a scan-job operations page.
+
+Requirements:
+- make scan rows clearly job-first
+- ensure row metadata is easy to scan:
+  - scan id
+  - asset
+  - client
+  - scanner
+  - mode
+  - status
+  - requested
+  - completed
+  - duration if available
+  - findings count
+  - error/partial error count
+- make search clearly visible
+- make pagination clearly visible and easy to use
+- improve sort/filter discoverability
+- keep findings/remediation text out of the main scans list
+
+If findings are still visually competing with scan history in the same screen, reduce that competition further:
+- stronger headings
+- clearer layout division
+- less dense finding text in scan context
+- scan list should visually dominate the page
+
+==================================================
+PART 2 — Company Admin simplification
+==================================================
+
+Audit the current Company Admin experience and remove anything still too operator-heavy.
+
+Requirements:
+- hide any remaining internal/operator metrics not useful to company admins
+- hide queue/baseline/artifact/internal workflow metrics if still visible
+- remove or hide destructive scan-management actions from company admin
+- simplify labels where appropriate:
+  - Security Reports
+  - Vulnerabilities
+  - Assets
+  - Account / Team
+- keep company admin mostly read-only except intentional safe actions
+
+If “admin” is still the server-side role name, that is fine.
+Do NOT rewrite the auth model.
+But improve visible labels where possible so the workspace feels like a company admin workspace rather than a platform console.
+
+==================================================
+PART 3 — Terminology consistency
+==================================================
+
+Audit visible labels across the UI and standardize them.
+
+Examples:
+- Passive / Quick / Full should only be used consistently for scan modes
+- Assessment Access / Scan Access should not feel like duplicate concepts
+- Validation / Verification / Assessment should be clearly distinguished
+- status and remediation labels should be consistent across pages
+
+Remove any cryptic or abbreviated filter names if any still exist.
+Prefer plain, explicit visible labels.
+
+==================================================
+PART 4 — Dashboard priority clarity
+==================================================
+
+Refine the Dashboard so it clearly answers:
+“What needs attention right now?”
+
+Requirements:
+- top priorities section must be clearly visible
+- reduce competing CTA noise if still present
+- make critical/high/regression/coverage-limited/stale issues easy to identify
+- use stronger hierarchy and calmer layout
+- do not dump too many equal-weight metric cards above the actionable area
+
+==================================================
+PART 5 — Validation
+==================================================
+
+Add focused tests for:
+- scans page remains scan-job-first
+- company admin cannot see platform/operator-heavy metrics or controls
+- terminology remains consistent
+- dashboard priority section is present and ordered correctly
+- no role/tenant regressions
+
+==================================================
+OUTPUT EXPECTATIONS
+==================================================
+
+Return:
+1. what was already fixed and left alone
+2. what was still weak and improved now
+3. what changed on the Scans page
+4. what changed for Company Admin
+5. what terminology was standardized
+6. what changed on the Dashboard
+7. test/validation results
+
+Keep this phase practical and surgical.

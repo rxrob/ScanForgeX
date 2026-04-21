@@ -2369,6 +2369,32 @@ function renderSingleScanCard(scan) {
           <span>${escapeHtml(verificationStatusLabel(scan.asset_verification_status))}</span>
           ${scan.finding_count ? `<span>${scan.finding_count} findings</span>` : ""}
           ${scan.artifact_count ? `<span>${scan.artifact_count} artifacts</span>` : ""}
+          ${(() => {
+            // Phase 11 — scans page final pass. The row subtitle already
+            // shows "requested {timeAgo}"; add completion time + duration
+            // + partial-error count here so an operator can audit a scan
+            // job without opening its detail page. All fields guard on
+            // presence so queued/running scans render cleanly.
+            const parts = [];
+            if (scan.completed_at) {
+              const completedRef = timeAgo(scan.completed_at) || formatDate(scan.completed_at);
+              parts.push(`<span title="${escapeHtml(formatDate(scan.completed_at))}">completed ${escapeHtml(completedRef)}</span>`);
+            }
+            if (scan.started_at && scan.completed_at) {
+              const ms = new Date(scan.completed_at).getTime() - new Date(scan.started_at).getTime();
+              if (Number.isFinite(ms) && ms > 0) {
+                const secs = Math.round(ms / 1000);
+                const durLabel = secs < 60
+                  ? `${secs}s`
+                  : `${Math.floor(secs / 60)}m ${secs % 60}s`;
+                parts.push(`<span>duration ${escapeHtml(durLabel)}</span>`);
+              }
+            }
+            if (scan.partial_error_count && scan.partial_error_count > 0) {
+              parts.push(`<span class="scan-partial-errors">${scan.partial_error_count} step${scan.partial_error_count === 1 ? "" : "s"} did not complete</span>`);
+            }
+            return parts.join("");
+          })()}
           <span>cap ${scan.max_runtime_seconds || "?"}s</span>
         </div>
         ${storyLine ? `<p class="scan-item-story ${storyClass}">${escapeHtml(storyLine)}</p>` : ""}

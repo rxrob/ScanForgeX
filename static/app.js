@@ -4241,6 +4241,25 @@ let _reportCleanMode = false;
 // Management Overview block — shown above the cover hero in management
 // audience mode. Same data sources as engineering/executive views; just
 // regrouped to emphasize remediation progress, ownership and trend.
+// Phase 8 — shared coverage-limited callout used in all 3 audience modes.
+// Engineering needs the technical cue; Management needs the trust framing;
+// Executive needs the plain-language note so they do not over-trust the
+// score. Same backend signal (scan.assessment_access.coverage_limited),
+// same wording, slightly different intro per audience.
+function renderAudienceCoverageNote(scan, audience) {
+  try {
+    const aa = scan && scan.assessment_access;
+    if (!aa || !aa.coverage_limited) return "";
+    const intros = {
+      engineering: "Some automated checks were restricted by protective controls (WAF / rate limiting / bot management). Verify findings manually where signal is incomplete.",
+      management:  "Some automated checks were restricted by protective controls. Interpret coverage and remediation status with that limitation in mind.",
+      executive:   "Some automated checks were restricted by the site's protective controls, so this assessment reflects observable signal only and may understate exposure.",
+    };
+    const msg = intros[audience] || intros.management;
+    return `<aside class="audience-coverage-note no-print" role="note" style="margin:0.5rem 0 0.75rem;padding:0.6rem 0.8rem;border:1px solid var(--border-strong, #d4b58a);background:var(--accent-soft, #fff7e6);border-radius:8px;font-size:0.85rem;line-height:1.45;color:var(--text-soft, #5b3d10)"><strong>Coverage Limited.</strong> ${escapeHtml(msg)} <a href="#scan-access" data-route-link="scan-access" style="color:inherit;text-decoration:underline">Open Assessment Access Setup</a> to expand coverage.</aside>`;
+  } catch (_) { return ""; }
+}
+
 function renderManagementOverviewBlock(scan, findings, summary, comparison) {
   try {
     const total = (findings || []).length;
@@ -4271,9 +4290,9 @@ function renderManagementOverviewBlock(scan, findings, summary, comparison) {
         return `${newF} new &middot; ${resF} resolved since last assessment`;
       } catch (_) { return ""; }
     })();
-    const coverageNote = (scan && scan.assessment_access && scan.assessment_access.coverage_limited)
-      ? `<p class="muted" style="margin:0.5rem 0 0;font-size:0.82rem"><strong>Coverage Limited:</strong> some automated checks were restricted by protective controls. Interpret remediation status with that limitation in mind.</p>`
-      : "";
+    // Phase 8 — coverage note now rendered once by renderAudienceCoverageNote
+    // above the audience header so all 3 modes get it; do not duplicate here.
+    const coverageNote = "";
     return `
       <article class="artifact" style="margin:0.75rem 0;padding:1rem 1.1rem">
         <header style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.5rem">
@@ -9271,6 +9290,7 @@ function renderScanDetail() {
         <span class="report-mode-label muted" style="font-size:0.78rem">Engineering Guidance &mdash; full technical detail</span>
       `}
     </div>
+    ${renderAudienceCoverageNote(scan, _reportAudience)}
     ${_isManagementAudience() ? renderManagementOverviewBlock(scan, findings, summary, comparison) : ""}
 
     <article class="artifact report-header-card${_reportCleanMode ? " report-header-card-clean" : ""}">

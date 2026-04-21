@@ -10340,3 +10340,97 @@ body.report-mode .trend-progress__note { color: #6b7280; }
   .admin-nav-link { padding: 0.4rem 0.5rem; }
   .admin-topbar-search { min-width: 120px; }
 }
+
+/* ========================================================================
+   Phase 8 — Calm theme global polish (admin shell only).
+   Activated by `body.theme-calm` (set on <body> in index.html). The share
+   page intentionally keeps the warm "paper" palette so customer
+   deliverables stay visually distinct, and @media print rules below
+   restore high-contrast paper for printable reports.
+   ======================================================================== */
+body.theme-calm a { color: #9bc2e6; }
+body.theme-calm a:hover { color: #c5dcef; }
+body.theme-calm .muted { color: var(--muted); }
+body.theme-calm .eyebrow { color: var(--muted); }
+
+body.theme-calm .card,
+body.theme-calm .hero-panel,
+body.theme-calm .artifact {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  backdrop-filter: none;
+}
+body.theme-calm .hero-panel { background: var(--surface-soft); }
+body.theme-calm .hero-panel ul,
+body.theme-calm .hero-panel-title { color: var(--muted); }
+
+body.theme-calm input:not([type=checkbox]):not([type=radio]):not([type=file]),
+body.theme-calm select,
+body.theme-calm textarea {
+  background: var(--surface-soft);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+}
+body.theme-calm input::placeholder,
+body.theme-calm textarea::placeholder { color: var(--muted); }
+
+body.theme-calm table { color: var(--text); }
+body.theme-calm th { color: var(--muted); border-bottom-color: var(--border); }
+body.theme-calm td { border-color: var(--border); }
+body.theme-calm tbody tr:hover { background: rgba(74, 130, 189, 0.08); }
+
+body.theme-calm .empty-state {
+  background: var(--surface-soft);
+  border-color: var(--border-strong);
+  color: var(--text-soft);
+}
+
+/* Buttons keep their existing shape but pick up calm primary/border. */
+body.theme-calm button { background: var(--brand); color: #fff; }
+body.theme-calm button:hover:not(:disabled) { background: var(--brand-deep); }
+body.theme-calm .btn-ghost,
+body.theme-calm button.secondary,
+body.theme-calm button.ghost {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+}
+body.theme-calm .btn-ghost:hover,
+body.theme-calm button.secondary:hover,
+body.theme-calm button.ghost:hover { background: rgba(74, 130, 189, 0.12); }
+
+/* Audience switcher already declared above — make sure the calm theme
+   gives it readable contrast on dark backgrounds. */
+body.theme-calm .audience-switcher {
+  background: var(--surface-strong);
+  border-color: var(--border-strong);
+}
+body.theme-calm .audience-switcher button { color: var(--text-soft); }
+body.theme-calm .audience-switcher button.is-active {
+  background: var(--brand);
+  color: #fff;
+}
+
+/* Coverage-limited audience note — recolor for the dark surface so it
+   stays readable but doesn't shout. */
+body.theme-calm .audience-coverage-note {
+  background: rgba(214, 164, 85, 0.10) !important;
+  border-color: rgba(214, 164, 85, 0.35) !important;
+  color: #ead7a6 !important;
+}
+body.theme-calm .audience-coverage-note a { color: #ead7a6 !important; }
+
+/* Restore warm paper for any printable report surface so PDFs stay
+   high-contrast and readable on paper, regardless of the calm shell. */
+@media print {
+  body.theme-calm,
+  body.theme-calm .card,
+  body.theme-calm .artifact {
+    background: #ffffff !important;
+    color: #1a1f2e !important;
+    box-shadow: none !important;
+  }
+  body.theme-calm a { color: #1f4a7a !important; }
+}

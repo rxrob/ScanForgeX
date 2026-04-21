@@ -557,6 +557,14 @@ class Database:
             connection.execute("CREATE INDEX IF NOT EXISTS idx_findings_asset_remstatus ON findings(asset_id, remediation_status)")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity)")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_findings_fingerprint ON findings(fingerprint) WHERE fingerprint != ''")
+            # Phase 8 — launch readiness perf indexes. The findings list is
+            # almost always loaded by scan, scan history pages page through
+            # scans by asset ordered by requested_at, and the platform
+            # monitoring view joins assessment_access_tests by asset. These
+            # three indexes were the remaining hot paths without coverage.
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id)")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_scans_asset_requested ON scans(asset_id, requested_at DESC)")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_aat_asset_checked ON assessment_access_tests(asset_id, checked_at DESC)")
             self._ensure_column(connection, "assets", "client_id", "INTEGER")
             # Step 9 — Active Defense per-asset metadata. These flags are
             # advisory: SiteWatch does not sit in front of the asset's

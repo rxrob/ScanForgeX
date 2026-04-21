@@ -149,6 +149,12 @@ class PassiveScanner(Scanner):
     def __init__(self, config: AppConfig) -> None:
         self.config = config
         self.ssl_context = ssl.create_default_context()
+        # Per-call header overrides (e.g. X-SiteWatch-Auth bypass token).
+        # Stored on a threading.local so concurrent scans for different
+        # tenants don't bleed each other's secrets — the registry shares
+        # a single PassiveScanner instance across the worker pool.
+        import threading as _threading
+        self._call_state = _threading.local()
 
     def is_available(self) -> bool:
         return True
@@ -167,9 +173,11 @@ class PassiveScanner(Scanner):
     def max_runtime_seconds(self, mode: str = "quick") -> int:
         return self.config.scan.passive_max_runtime_seconds
 
-    def run(self, asset: dict[str, Any], mode: str = "quick") -> ScanResult:
+    def run(self, asset: dict[str, Any], mode: str = "quick",
+            extra_headers: dict[str, str] | None = None) -> ScanResult:
         try:
-            return self.scan(str(asset["base_url"]), mode=mode)
+            return self.scan(str(asset["base_url"]), mode=mode,
+                             extra_headers=extra_headers)
         except RuntimeError as exc:
             raise ScannerExecutionError(
                 str(exc),
@@ -194,7 +202,33 @@ class PassiveScanner(Scanner):
                 phase="execution",
             ) from exc
 
-    def scan(self, base_url: str, mode: str = "quick") -> ScanResult:
+    def scan(self, base_url: str, mode: str = "quick",
+             extra_headers: dict[str, str] | None = None) -> ScanResult:
+        # Stash per-call extra headers on the thread-local so the
+        # internal _fetch / _build_headers helpers below can read them
+        # without needing the caller to plumb the dict through every
+        # method. Cleared in `finally` so a later scan on the same
+        # thread doesn't accidentally inherit a stale token.
+        self._call_state.extra_headers = dict(extra_headers or {})
+        try:
+            return self._scan_impl(base_url, mode=mode)
+        finally:
+            self._call_state.extra_headers = {}
+
+    def _build_headers(self) -> dict[str, str]:
+        """Outbound HTTP headers for every request the scanner makes.
+
+        Always includes the configured User-Agent; merges in any
+        per-call extras (currently the X-SiteWatch-Auth bypass token).
+        """
+        headers = {"User-Agent": self.config.scan.user_agent}
+        extra = getattr(self._call_state, "extra_headers", None) or {}
+        for k, v in extra.items():
+            if k and v:
+                headers[str(k)] = str(v)
+        return headers
+
+    def _scan_impl(self, base_url: str, mode: str = "quick") -> ScanResult:
         normalized_base = self._normalize_url(base_url)
         base_parts = urlparse(normalized_base)
         origin = (base_parts.scheme, base_parts.netloc)
@@ -327,6 +361,7 @@ class PassiveScanner(Scanner):
                     user_agent=self.config.scan.user_agent,
                     timeout_ms=min(self.config.scan.timeout_seconds * 1000, 15000),
                     allowed_origin=base_parts.hostname or "",
+                    extra_headers=getattr(self._call_state, "extra_headers", None) or {},
                 )
                 elapsed_js = int((time.monotonic() - t0) * 1000)
 
@@ -567,7 +602,7 @@ class PassiveScanner(Scanner):
         try:
             req = Request(
                 http_url,
-                headers={"User-Agent": self.config.scan.user_agent},
+                headers=self._build_headers(),
             )
             with safe_urlopen(req, timeout=6) as resp:
                 final_url = resp.geturl()
@@ -1661,7 +1696,7 @@ class PassiveScanner(Scanner):
     # ── Fetch helper ──────────────────────────────────────────────────────
 
     def _fetch(self, url: str) -> dict[str, Any]:
-        request = Request(url, headers={"User-Agent": self.config.scan.user_agent})
+        request = Request(url, headers=self._build_headers())
         try:
             with safe_urlopen(
                 request,

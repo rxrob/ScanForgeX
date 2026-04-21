@@ -176,6 +176,7 @@
           <a class="workspace-more-item" href="#section-protection" data-nav-target="section-protection" data-lock="admin">Protection <span id="protection-badge" class="nav-alert-badge" style="display:none"></span></a>
           <a class="workspace-more-item" href="#section-trust" data-nav-target="section-trust" data-lock="needs-scan">Trust</a>
           <a class="workspace-more-item" href="#section-team" data-nav-target="section-team" data-lock="admin">Team</a>
+          <a class="workspace-more-item" href="#section-scan-access" data-nav-target="section-scan-access">Scan Access</a>
           <a class="workspace-more-item" href="#section-jobs" data-nav-target="section-jobs" data-lock="admin">Jobs <span id="jobs-badge" class="nav-alert-badge" style="display:none"></span></a>
           <a class="workspace-more-item" href="#section-zap" data-nav-target="section-zap" data-lock="admin">ZAP Import</a>
         </div>
@@ -792,6 +793,40 @@
           <button class="btn-sm" id="add-channel-btn">+ Add channel</button>
         </header>
         <div id="notification-channels-list" class="stack"></div>
+      </section>
+
+      <section class="card" id="section-scan-access" style="display:none">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Scan Access</p>
+            <h2>Allow SiteWatch through your security tools</h2>
+          </div>
+          <button class="btn-sm" id="scan-access-regen-btn" type="button">Regenerate secret</button>
+        </header>
+        <p class="muted" style="font-size:0.85rem;margin:0.25rem 0 0.75rem">
+          Customer security tools (Cloudflare, AWS WAF, Akamai, Nginx, etc.) often block automated scanners by default. Add <strong>one</strong> rule on each site you scan that says &ldquo;skip security checks for requests carrying this header&rdquo;, and your scans will pass through cleanly &mdash; no IP allowlisting, no per-scan exceptions.
+        </p>
+        <div id="scan-access-secret-row" style="margin:0.5rem 0 1rem;padding:0.75rem;border:1px solid var(--border);border-radius:6px;background:var(--bg-soft)">
+          <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:0.25rem">Header to allow</div>
+          <code id="scan-access-header-name" style="font-size:0.85rem;font-weight:600">X-SiteWatch-Auth</code>
+          <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.04em;margin:0.6rem 0 0.25rem">Your secret value</div>
+          <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
+            <input id="scan-access-secret" readonly type="password" style="flex:1;min-width:240px;padding:0.4rem;font-family:monospace;font-size:0.85rem;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--fg)">
+            <button class="btn-sm" id="scan-access-toggle-btn" type="button">Show</button>
+            <button class="btn-sm" id="scan-access-copy-btn" type="button">Copy</button>
+          </div>
+          <div id="scan-access-msg" style="font-size:0.75rem;margin-top:0.4rem;min-height:1em"></div>
+        </div>
+        <div class="scan-access-tabs" id="scan-access-tabs" style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.5rem"></div>
+        <div id="scan-access-snippet" class="scan-access-snippet"></div>
+        <details style="margin-top:1rem">
+          <summary style="cursor:pointer;font-size:0.85rem;font-weight:600">How does this work?</summary>
+          <div style="font-size:0.82rem;color:var(--muted);margin-top:0.5rem;line-height:1.5">
+            <p>Every scan SiteWatch runs against one of your sites attaches the header <code>X-SiteWatch-Auth: &lt;your secret&gt;</code> to every outbound request. When you add the matching rule above on your CDN/WAF, that one rule lets our scanner past your bot blocker, rate limit, and managed-rule set &mdash; while everything else stays locked down for the rest of the internet.</p>
+            <p><strong>Why this is better than IP allowlisting:</strong> our scanner&rsquo;s outbound IP isn&rsquo;t guaranteed stable, so an IP allowlist will silently break the next time we move hosts. A header secret is portable.</p>
+            <p><strong>Rotation:</strong> click <em>Regenerate secret</em> if you suspect the value has leaked. You&rsquo;ll need to update the rule on every site that uses it.</p>
+          </div>
+        </details>
       </section>
 
       <section class="card" id="section-team" style="display:none">

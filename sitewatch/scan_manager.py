@@ -932,9 +932,33 @@ class ScanManager:
         result_holder: dict[str, ScanResult] = {}
         error_holder: dict[str, BaseException] = {}
 
+        # Look up the asset owner's per-tenant scan-bypass secret and
+        # forward it as an HTTP header on every outbound scan request.
+        # Customers paste the same secret into a single Cloudflare/WAF
+        # rule on their side that says "skip security checks for
+        # requests carrying this header" — the universal fix for
+        # WAF/bot-rule false positives blocking legitimate scans.
+        extra_headers: dict[str, str] = {}
+        try:
+            owner_id = asset.get("owner_user_id") if isinstance(asset, dict) else None
+            secret = self.database.get_scan_bypass_secret(owner_id) if owner_id else None
+            if secret:
+                extra_headers["X-SiteWatch-Auth"] = secret
+        except Exception:
+            extra_headers = {}
+
         def _run() -> None:
             try:
-                result_holder["result"] = scanner.run(asset, mode=mode)
+                # Pass through extra_headers when the scanner accepts them
+                # (the built-in passive scanner does); fall back to the
+                # legacy two-arg signature for older third-party scanners
+                # that haven't been updated.
+                try:
+                    result_holder["result"] = scanner.run(
+                        asset, mode=mode, extra_headers=extra_headers,
+                    )
+                except TypeError:
+                    result_holder["result"] = scanner.run(asset, mode=mode)
             except BaseException as exc:  # pragma: no cover - defensive worker capture
                 error_holder["error"] = exc
 

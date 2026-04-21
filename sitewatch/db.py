@@ -303,7 +303,8 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'viewer',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    scan_bypass_secret TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -668,7 +669,20 @@ class Database:
                 "ON report_shares(scope_type, scope_id)"
             )
             self._migrate_super_admin_and_owner_backfill(connection)
+            self._migrate_scan_bypass_column(connection)
             connection.commit()
+
+    def _migrate_scan_bypass_column(self, connection: sqlite3.Connection) -> None:
+        """Add the per-tenant scan_bypass_secret column if missing.
+
+        Stored on the users table because the secret is owned by the
+        SiteWatch tenant (the customer's own account), not by an
+        individual asset — one secret per tenant is what they paste into
+        their CDN/WAF rule, regardless of how many sites they monitor.
+        """
+        cols = {row["name"] for row in connection.execute("PRAGMA table_info(users)")}
+        if "scan_bypass_secret" not in cols:
+            connection.execute("ALTER TABLE users ADD COLUMN scan_bypass_secret TEXT")
 
     def _migrate_super_admin_and_owner_backfill(self, connection: sqlite3.Connection) -> None:
         """Tenant-isolation migration.
@@ -5570,6 +5584,76 @@ class Database:
             conn.commit()
             return cur.rowcount > 0
 
+    # ---- Per-tenant scan-bypass secret -------------------------------
+    # The secret is sent as the "X-SiteWatch-Auth" header on every
+    # outbound scanner request initiated on behalf of this user. The
+    # tenant pastes the same secret into a single Cloudflare / WAF
+    # rule on their side that says "skip security checks for requests
+    # carrying this header". Stored per-user (per-tenant) — one secret
+    # covers every asset that user owns. Lazily generated on first
+    # read so existing accounts get a value without a data backfill.
+
+    @staticmethod
+    def _new_bypass_secret() -> str:
+        # 32 bytes ~= 43 url-safe chars: comfortably brute-force-resistant
+        # while still short enough to paste into a CDN/WAF rule UI.
+        return secrets.token_urlsafe(32)
+
+    def get_or_create_scan_bypass_secret(self, user_id: int) -> str | None:
+        """Return the user's secret, generating one if not yet set.
+
+        Returns None if the user does not exist.
+        """
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT scan_bypass_secret FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if not row:
+                return None
+            existing = row["scan_bypass_secret"]
+            if existing:
+                return str(existing)
+            new_secret = self._new_bypass_secret()
+            conn.execute(
+                "UPDATE users SET scan_bypass_secret = ?, updated_at = ? WHERE id = ?",
+                (new_secret, utc_now(), int(user_id)),
+            )
+            conn.commit()
+            return new_secret
+
+    def regenerate_scan_bypass_secret(self, user_id: int) -> str | None:
+        """Rotate the user's secret. Returns the new value, or None if
+        the user does not exist."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            if not row:
+                return None
+            new_secret = self._new_bypass_secret()
+            conn.execute(
+                "UPDATE users SET scan_bypass_secret = ?, updated_at = ? WHERE id = ?",
+                (new_secret, utc_now(), int(user_id)),
+            )
+            conn.commit()
+            return new_secret
+
+    def get_scan_bypass_secret(self, user_id: int | None) -> str | None:
+        """Read-only accessor used by the scanner. Returns None if the
+        user does not exist or has not yet generated a secret."""
+        if not user_id:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT scan_bypass_secret FROM users WHERE id = ?",
+                (int(user_id),),
+            ).fetchone()
+            if not row:
+                return None
+            value = row["scan_bypass_secret"]
+            return str(value) if value else None
+
     def seed_admin_user(self) -> dict[str, Any] | None:
         existing = self.get_user_by_email("admin@sitewatch.local")
         if existing:
@@ -5643,6 +5727,10 @@ class Database:
     def _safe_user(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
         d.pop("password_hash", None)
+        # The scan-bypass secret is only returned via its dedicated
+        # endpoint, never through generic user listings — it grants
+        # WAF-skip privileges if leaked.
+        d.pop("scan_bypass_secret", None)
         # Coerce onboarding flags to friendlier types for the API.
         if "onboarding_complete" in d:
             d["onboarding_complete"] = bool(d.get("onboarding_complete") or 0)

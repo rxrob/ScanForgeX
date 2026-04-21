@@ -21,7 +21,7 @@ const state = {
 const PAGE_SECTIONS = [
   "section-register", "section-zap", "section-assets", "section-auth",
   "section-findings", "section-tasks", "section-detail", "section-schedules", "section-alerts",
-  "section-integrations", "section-team", "section-clients", "section-jobs", "section-protection",
+  "section-integrations", "section-team", "section-scan-access", "section-clients", "section-jobs", "section-protection",
   "section-trust",
 ];
 const DASHBOARD_NODES = [
@@ -56,6 +56,9 @@ function navigateTo(sectionId) {
   }
   if (sectionId === "section-trust") {
     loadTrustSection();
+  }
+  if (sectionId === "section-scan-access") {
+    loadScanAccessSection();
   }
   const target = document.getElementById(sectionId);
   if (target && !isDashboard) {
@@ -13620,3 +13623,125 @@ async function captureTrustSnapshot() {
     try { renderQuickStart(); } catch (_) {}
   });
 })();
+
+// ─── Scan Access (per-tenant WAF bypass) ─────────────────────────────────
+let _scanAccessState = { loaded: false, data: null, activeTab: "cloudflare" };
+
+async function loadScanAccessSection(force) {
+  const msg = document.getElementById("scan-access-msg");
+  if (!_scanAccessState.loaded || force) {
+    try {
+      const resp = await fetch("/api/scan-access", { credentials: "same-origin" });
+      if (!resp.ok) {
+        if (msg) msg.textContent = "Could not load scan-access secret (HTTP " + resp.status + ").";
+        return;
+      }
+      _scanAccessState.data = await resp.json();
+      _scanAccessState.loaded = true;
+    } catch (err) {
+      if (msg) msg.textContent = "Could not load scan-access secret: " + (err && err.message || err);
+      return;
+    }
+  }
+  renderScanAccess();
+  wireScanAccessButtons();
+}
+
+function renderScanAccess() {
+  const data = _scanAccessState.data || {};
+  const secretEl = document.getElementById("scan-access-secret");
+  const headerEl = document.getElementById("scan-access-header-name");
+  if (secretEl) secretEl.value = data.secret || "";
+  if (headerEl) headerEl.textContent = data.header_name || "X-SiteWatch-Auth";
+  const tabs = document.getElementById("scan-access-tabs");
+  const body = document.getElementById("scan-access-snippet");
+  const snippets = data.snippets || {};
+  const keys = Object.keys(snippets);
+  if (!keys.length) {
+    if (tabs) tabs.innerHTML = "";
+    if (body) body.innerHTML = "";
+    return;
+  }
+  if (!keys.includes(_scanAccessState.activeTab)) _scanAccessState.activeTab = keys[0];
+  if (tabs) {
+    tabs.innerHTML = keys.map((k) => {
+      const cls = (k === _scanAccessState.activeTab) ? "btn-sm is-active" : "btn-sm";
+      const label = (snippets[k] && snippets[k].title) || k;
+      return '<button type="button" class="' + cls + '" data-scan-access-tab="' + k + '">' + escapeHtml(label) + '</button>';
+    }).join("");
+    tabs.querySelectorAll("[data-scan-access-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        _scanAccessState.activeTab = btn.dataset.scanAccessTab;
+        renderScanAccess();
+      });
+    });
+  }
+  const snip = snippets[_scanAccessState.activeTab] || {};
+  if (body) {
+    body.innerHTML =
+      '<div style="font-size:0.78rem;color:var(--muted);margin-bottom:0.4rem">' + escapeHtml(snip.where || "") + '</div>' +
+      '<pre style="background:var(--bg-soft);border:1px solid var(--border);border-radius:6px;padding:0.6rem;overflow:auto;font-size:0.8rem;white-space:pre-wrap;word-break:break-all"><code id="scan-access-snippet-code">' + escapeHtml(snip.expression || "") + '</code></pre>' +
+      '<div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;margin-top:0.4rem">' +
+        '<button class="btn-sm" type="button" id="scan-access-snippet-copy">Copy snippet</button>' +
+        '<span style="font-size:0.75rem;color:var(--muted)">Action: ' + escapeHtml(snip.action || "") + '</span>' +
+      '</div>';
+    const copyBtn = document.getElementById("scan-access-snippet-copy");
+    if (copyBtn) copyBtn.addEventListener("click", () => {
+      const txt = snip.expression || "";
+      navigator.clipboard.writeText(txt).then(() => {
+        copyBtn.textContent = "Copied!";
+        setTimeout(() => { copyBtn.textContent = "Copy snippet"; }, 1500);
+      }).catch(() => { copyBtn.textContent = "Copy failed"; });
+    });
+  }
+}
+
+function wireScanAccessButtons() {
+  const toggle = document.getElementById("scan-access-toggle-btn");
+  const copy = document.getElementById("scan-access-copy-btn");
+  const regen = document.getElementById("scan-access-regen-btn");
+  const secretEl = document.getElementById("scan-access-secret");
+  const msg = document.getElementById("scan-access-msg");
+  if (toggle && !toggle.dataset.bound) {
+    toggle.dataset.bound = "1";
+    toggle.addEventListener("click", () => {
+      if (!secretEl) return;
+      const showing = secretEl.type === "text";
+      secretEl.type = showing ? "password" : "text";
+      toggle.textContent = showing ? "Show" : "Hide";
+    });
+  }
+  if (copy && !copy.dataset.bound) {
+    copy.dataset.bound = "1";
+    copy.addEventListener("click", () => {
+      if (!secretEl || !secretEl.value) return;
+      navigator.clipboard.writeText(secretEl.value).then(() => {
+        if (msg) { msg.textContent = "Secret copied to clipboard."; setTimeout(() => { msg.textContent = ""; }, 2000); }
+      }).catch(() => { if (msg) msg.textContent = "Copy failed."; });
+    });
+  }
+  if (regen && !regen.dataset.bound) {
+    regen.dataset.bound = "1";
+    regen.addEventListener("click", async () => {
+      if (!confirm("Regenerate the scan-access secret? You'll need to update the rule on every site that uses it.")) return;
+      regen.disabled = true;
+      try {
+        const resp = await fetch("/api/scan-access/regenerate", {
+          method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json" }, body: "{}",
+        });
+        if (!resp.ok) {
+          if (msg) msg.textContent = "Regenerate failed (HTTP " + resp.status + ").";
+          return;
+        }
+        _scanAccessState.data = await resp.json();
+        renderScanAccess();
+        if (msg) { msg.textContent = "New secret generated. Update your WAF rule."; setTimeout(() => { msg.textContent = ""; }, 3500); }
+      } catch (err) {
+        if (msg) msg.textContent = "Regenerate failed: " + (err && err.message || err);
+      } finally {
+        regen.disabled = false;
+      }
+    });
+  }
+}

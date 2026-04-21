@@ -550,6 +550,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/auth/password":
             self._auth_change_password()
             return
+        if parsed.path == "/api/scan-access/regenerate":
+            self._scan_access_regenerate()
+            return
         if parsed.path == "/api/onboarding/advance":
             self._onboarding_advance()
             return
@@ -714,6 +717,10 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                     "test_target_url": config.test_target_url,
                 }
             )
+            return
+
+        if parsed_url.path == "/api/scan-access":
+            self._scan_access_get()
             return
 
         if parsed_url.path == "/api/auth/me":
@@ -5476,6 +5483,113 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             pass
         self._audit("user.password_change", "user", str(full["id"]), {})
         self._json_response({"ok": True})
+
+    # ── Per-tenant scan-access bypass secret ─────────────────────────────
+    # The tenant pastes this secret into a single Cloudflare/AWS WAF/
+    # Nginx rule on their side. Their rule matches the
+    # `X-SiteWatch-Auth` request header and skips bot/managed/rate-limit
+    # checks for requests carrying it. SiteWatch then attaches the
+    # secret to every outbound scan request for that tenant's assets.
+    # The endpoints here let the signed-in user fetch and rotate their
+    # own secret, plus deliver ready-to-paste rules per WAF vendor.
+
+    _SCAN_ACCESS_HEADER = "X-SiteWatch-Auth"
+
+    def _scan_access_snippets(self, secret: str) -> dict[str, dict[str, str]]:
+        """Render copy-paste WAF/CDN snippets pre-filled with the secret.
+
+        One block per common edge product. Each entry is a small dict
+        with a human title, where the rule lives in the vendor UI, and
+        the literal text to paste. Kept server-side so we can update
+        the wording without redeploying the SPA bundle.
+        """
+        h = self._SCAN_ACCESS_HEADER
+        h_lower = h.lower()
+        return {
+            "cloudflare": {
+                "title": "Cloudflare WAF (custom rule)",
+                "where": "Cloudflare dashboard → Security → WAF → Custom rules → Create rule (place ABOVE existing block rules)",
+                "expression": f'(http.request.headers["{h_lower}"][0] eq "{secret}")',
+                "action": "Skip → All remaining custom rules + Rate limiting rules + Managed rules + Super Bot Fight Mode",
+            },
+            "aws_waf": {
+                "title": "AWS WAF (Web ACL rule)",
+                "where": "AWS Console → WAF & Shield → Web ACLs → your ACL → Rules → Add rules → Add my own rules",
+                "expression": (
+                    "Inspect: Single header  |  Header field name: "
+                    f"{h}  |  Match type: Exactly matches string  |  String: {secret}\n"
+                    "Action: Allow (place above any Block / managed-rule entries)"
+                ),
+                "action": "Allow (priority lower number than blocking rules)",
+            },
+            "azure_fd": {
+                "title": "Azure Front Door / Application Gateway WAF",
+                "where": "Azure portal → Front Door / App Gateway WAF policy → Custom rules → Add custom rule",
+                "expression": (
+                    f"Match condition: Request header  |  Header name: {h}  |  "
+                    f"Operator: Equal  |  Match value: {secret}"
+                ),
+                "action": "Allow (priority lower number than blocking rules)",
+            },
+            "nginx": {
+                "title": "Nginx (skip bot blocker for scanner)",
+                "where": "Inside your server { } block, before any deny / limit_req directives",
+                "expression": (
+                    f'if ($http_{h_lower.replace("-", "_")} = "{secret}") {{\n'
+                    "    set $sitewatch_bypass 1;\n"
+                    "}\n"
+                    "# then guard your block rules with: if ($sitewatch_bypass) { return 200; }\n"
+                    "# or simply skip them when $sitewatch_bypass is set"
+                ),
+                "action": "Bypass deny / rate-limit when variable is set",
+            },
+            "haproxy": {
+                "title": "HAProxy (frontend ACL)",
+                "where": "Inside the relevant frontend { } block",
+                "expression": (
+                    f'acl sitewatch_bypass req.hdr({h}) -m str {secret}\n'
+                    "http-request allow if sitewatch_bypass"
+                ),
+                "action": "Allow (place above any deny rules)",
+            },
+        }
+
+    def _scan_access_get(self) -> None:
+        user = self._require_auth()
+        if not user:
+            return
+        uid = int(user.get("user_id") or 0)
+        secret = self.server.state.database.get_or_create_scan_bypass_secret(uid)
+        if not secret:
+            self._json_error("not_found", "User not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        self._json_response({
+            "ok": True,
+            "header_name": self._SCAN_ACCESS_HEADER,
+            "secret": secret,
+            "snippets": self._scan_access_snippets(secret),
+        })
+
+    def _scan_access_regenerate(self) -> None:
+        user = self._require_auth()
+        if not user:
+            return
+        uid = int(user.get("user_id") or 0)
+        secret = self.server.state.database.regenerate_scan_bypass_secret(uid)
+        if not secret:
+            self._json_error("not_found", "User not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        self._audit("scan_access.rotate", "user", str(uid), {})
+        self._json_response({
+            "ok": True,
+            "header_name": self._SCAN_ACCESS_HEADER,
+            "secret": secret,
+            "snippets": self._scan_access_snippets(secret),
+        })
 
     def _update_user(self, path: str) -> None:
         if not self._require_permission("user.manage"):

@@ -111,6 +111,7 @@ def render_pages(
     timeout_ms: int = 15000,
     wait_until: str = "networkidle",
     allowed_origin: str = "",
+    extra_headers: dict[str, str] | None = None,
 ) -> JSRenderResult:
     if not is_available():
         return JSRenderResult(browser_available=False, error="Playwright or Chromium not available")
@@ -132,6 +133,7 @@ def render_pages(
                 user_agent=user_agent or None,
                 ignore_https_errors=False,
                 service_workers="block",
+                extra_http_headers={k: v for k, v in (extra_headers or {}).items() if k and v} or None,
             )
 
             # Install the SSRF guard at the BROWSING-CONTEXT scope so it

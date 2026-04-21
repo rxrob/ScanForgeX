@@ -11306,9 +11306,13 @@ function updateUserNav() {
   document.getElementById("btn-change-password")?.addEventListener("click", openChangePasswordDialog);
   document.getElementById("btn-scan-access")?.addEventListener("click", () => navigateTo("section-scan-access"));
   document.getElementById("btn-platform")?.addEventListener("click", () => navigateTo("section-platform"));
-  // Reveal the Platform link inside the More menu only for super_admin.
+  // Reveal both Platform entry points (top-level tab + More menu link)
+  // only for super_admin. We expose two so the link is impossible to
+  // miss on desktop AND inside the mobile hamburger drawer.
   const navLink = document.getElementById("nav-platform-link");
   if (navLink) navLink.style.display = isSuper ? "" : "none";
+  const navTab = document.getElementById("nav-platform-tab");
+  if (navTab) navTab.style.display = isSuper ? "" : "none";
 }
 
 async function checkAuth() {

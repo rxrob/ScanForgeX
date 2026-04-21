@@ -5444,13 +5444,25 @@ class Database:
         h = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000)
         return secrets.compare_digest(h.hex(), expected)
 
+    # Hard-coded platform operator emails — these accounts are always
+    # super_admin no matter how they signed up. Mirrors the boot-time
+    # migration in _migrate_super_admin_and_owner_backfill so that
+    # registering on the deployed app instantly grants the right role
+    # (no server restart required).
+    OPERATOR_EMAILS = ("rob@scanforgex.com",)
+
     def create_user(self, name: str, email: str, password: str, role: str = "viewer") -> dict[str, Any] | None:
         if role not in self.VALID_ROLES:
             role = "viewer"
         now = utc_now()
         pw_hash = self._hash_password(password)
+        normalized_email = email.strip().lower()
         with self._lock, self._connect() as conn:
             try:
+                # Hard-coded operator override — applied first so it wins
+                # over the no-super-admin safety net below for clarity.
+                if normalized_email in self.OPERATOR_EMAILS:
+                    role = "super_admin"
                 # Safety net: if there are no super-admins in the system,
                 # the new user becomes super_admin regardless of the
                 # requested role. Prevents the platform from getting stuck

@@ -700,6 +700,20 @@ class Database:
                     (utc_now(), int(promote["id"])),
                 )
 
+        # 1b) Designated platform-operator accounts. These emails always
+        # carry the super_admin role on every boot — idempotent (skipped
+        # if the account is already super_admin or doesn't exist yet).
+        # This is the supported way to mint additional operators because
+        # the production SQLite file isn't reachable from outside the
+        # container, so we promote at startup instead.
+        operator_emails = ("rob@scanforgex.com",)
+        for op_email in operator_emails:
+            connection.execute(
+                "UPDATE users SET role='super_admin', updated_at=? "
+                "WHERE lower(email)=? AND role != 'super_admin'",
+                (utc_now(), op_email.lower()),
+            )
+
         # 2) Backfill NULL-owner assets via host-domain → email-domain match.
         null_assets = connection.execute(
             "SELECT id, host, root_hostname FROM assets WHERE owner_user_id IS NULL"

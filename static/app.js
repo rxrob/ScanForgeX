@@ -11291,8 +11291,9 @@ function closeAuthModal() {
 function updateUserNav() {
   const el = document.getElementById("user-nav-info");
   if (!el || !state.currentUser) return;
-  el.innerHTML = `<span>${escapeHtml(state.currentUser.name)}</span><span class="user-role-badge">${escapeHtml(state.currentUser.role)}</span><button class="btn-logout" id="btn-logout">Sign out</button>`;
+  el.innerHTML = `<span>${escapeHtml(state.currentUser.name)}</span><span class="user-role-badge">${escapeHtml(state.currentUser.role)}</span><button class="btn-logout" id="btn-change-password" type="button" style="margin-right:0.4rem">Change password</button><button class="btn-logout" id="btn-logout">Sign out</button>`;
   document.getElementById("btn-logout")?.addEventListener("click", doLogout);
+  document.getElementById("btn-change-password")?.addEventListener("click", openChangePasswordDialog);
 }
 
 async function checkAuth() {
@@ -11322,6 +11323,59 @@ async function doRegister(name, email, password) {
   });
   state.currentUser = res.user;
   return res;
+}
+
+function openChangePasswordDialog() {
+  // Lightweight dialog using the native <dialog> element, no extra CSS
+  // dependency. Cleaned up after submit/cancel so multiple clicks don't
+  // pile up duplicate DOM nodes.
+  document.getElementById("change-password-dialog")?.remove();
+  const dlg = document.createElement("dialog");
+  dlg.id = "change-password-dialog";
+  dlg.style.cssText = "border:1px solid #444;border-radius:8px;padding:1.25rem;background:#1c1c1f;color:#eaeaea;max-width:360px;width:90%";
+  dlg.innerHTML = `
+    <form method="dialog" id="change-password-form" class="stack" style="gap:0.75rem">
+      <h3 style="margin:0 0 0.25rem 0;font-size:1rem">Change your password</h3>
+      <label style="font-size:0.78rem">Current password
+        <input type="password" name="current_password" required autocomplete="current-password"
+               style="width:100%;padding:0.4rem;margin-top:0.2rem;background:#111;color:#eee;border:1px solid #333;border-radius:4px">
+      </label>
+      <label style="font-size:0.78rem">New password (min 8 chars)
+        <input type="password" name="new_password" required minlength="8" autocomplete="new-password"
+               style="width:100%;padding:0.4rem;margin-top:0.2rem;background:#111;color:#eee;border:1px solid #333;border-radius:4px">
+      </label>
+      <div id="change-password-msg" style="font-size:0.75rem;color:#f88;min-height:1em"></div>
+      <div style="display:flex;justify-content:flex-end;gap:0.5rem">
+        <button type="button" id="change-password-cancel" class="btn-sm">Cancel</button>
+        <button type="submit" class="btn-sm" style="background:#2a6;color:#fff">Update</button>
+      </div>
+    </form>`;
+  document.body.appendChild(dlg);
+  const cleanup = () => dlg.remove();
+  dlg.addEventListener("close", cleanup);
+  dlg.querySelector("#change-password-cancel").addEventListener("click", () => dlg.close());
+  dlg.querySelector("#change-password-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const msg = dlg.querySelector("#change-password-msg");
+    msg.style.color = "#f88";
+    msg.textContent = "";
+    try {
+      await api("/api/auth/password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: fd.get("current_password"),
+          new_password: fd.get("new_password"),
+        }),
+      });
+      msg.style.color = "#7d7";
+      msg.textContent = "Password updated.";
+      setTimeout(() => dlg.close(), 700);
+    } catch (e) {
+      msg.textContent = (e && e.message) ? e.message : "Could not update password.";
+    }
+  });
+  if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
 }
 
 async function doLogout() {
@@ -12139,7 +12193,7 @@ function renderTeamUsers() {
     container.innerHTML = '<p style="color:var(--muted);font-size:0.8rem">No users.</p>';
     return;
   }
-  container.innerHTML = state.teamUsers.map((u) => `<div class="user-card"><div><div class="user-name">${escapeHtml(u.name)}</div><div class="user-email">${escapeHtml(u.email)}</div></div><span class="user-role-badge">${escapeHtml(u.role)}</span><div class="user-actions"><select class="scan-select" data-uid="${u.id}" style="font-size:0.72rem;padding:0.1rem 0.3rem">${["admin","analyst","developer","viewer"].map((r) => `<option value="${r}"${r === u.role ? " selected" : ""}>${r}</option>`).join("")}</select><button class="btn-sm js-delete-user" data-uid="${u.id}" style="font-size:0.68rem">Delete</button></div></div>`).join("");
+  container.innerHTML = state.teamUsers.map((u) => `<div class="user-card"><div><div class="user-name">${escapeHtml(u.name)}</div><div class="user-email">${escapeHtml(u.email)}</div></div><span class="user-role-badge">${escapeHtml(u.role)}</span><div class="user-actions"><select class="scan-select" data-uid="${u.id}" style="font-size:0.72rem;padding:0.1rem 0.3rem">${["super_admin","admin","analyst","developer","viewer"].map((r) => `<option value="${r}"${r === u.role ? " selected" : ""}>${r}</option>`).join("")}</select><button class="btn-sm js-delete-user" data-uid="${u.id}" style="font-size:0.68rem">Delete</button></div></div>`).join("");
   container.querySelectorAll("select[data-uid]").forEach((sel) => {
     sel.addEventListener("change", async () => {
       try {

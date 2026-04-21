@@ -5544,6 +5544,25 @@ class Database:
             conn.commit()
             return self.get_user(user_id)
 
+    def delete_sessions_for_user(self, user_id: int, except_token: str | None = None) -> int:
+        """Invalidate all sessions for a user, optionally preserving one token.
+
+        Used after a password change so other browsers/devices are signed
+        out while the caller stays logged in.
+        """
+        with self._lock, self._connect() as conn:
+            if except_token:
+                cur = conn.execute(
+                    "DELETE FROM sessions WHERE user_id = ? AND id != ?",
+                    (user_id, except_token),
+                )
+            else:
+                cur = conn.execute(
+                    "DELETE FROM sessions WHERE user_id = ?", (user_id,)
+                )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
     def delete_user(self, user_id: int) -> bool:
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))

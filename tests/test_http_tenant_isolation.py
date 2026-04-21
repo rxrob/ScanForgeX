@@ -154,6 +154,63 @@ class HttpTenantIsolationTests(unittest.TestCase):
         self.assertEqual(status, 403,
                          "demo seed must reject per-tenant admins")
 
+    # ---- privilege-escalation guards on /api/users -------------------
+
+    def test_tenant_admin_cannot_self_promote_to_super_admin(self) -> None:
+        """A per-tenant admin must not be able to promote themselves
+        (or anyone else) to super_admin via /api/users/<id>/update."""
+        a = self._session("alice@acme.com")
+        status, _ = self._post(
+            a, f"/api/users/{int(self.alice['id'])}/update",
+            {"role": "super_admin"})
+        self.assertEqual(status, 403)
+
+    def test_tenant_admin_cannot_modify_super_admin(self) -> None:
+        a = self._session("alice@acme.com")
+        status, _ = self._post(
+            a, f"/api/users/{int(self.platform['id'])}/update",
+            {"name": "hijacked"})
+        self.assertEqual(status, 403)
+
+    def test_super_admin_can_change_role(self) -> None:
+        op = self._session("ops@example.com")
+        # Promote then demote a throwaway user to confirm super_admin path.
+        # alice already exists; toggle her role to viewer and back.
+        s1, _ = self._post(
+            op, f"/api/users/{int(self.alice['id'])}/update",
+            {"role": "viewer"})
+        s2, _ = self._post(
+            op, f"/api/users/{int(self.alice['id'])}/update",
+            {"role": "admin"})
+        self.assertEqual(s1, 200)
+        self.assertEqual(s2, 200)
+
+    # ---- self-service password change --------------------------------
+
+    def test_password_change_requires_correct_current(self) -> None:
+        b = self._session("bob@globex.com")
+        status, _ = self._post(b, "/api/auth/password",
+                               {"current_password": "wrong",
+                                "new_password": "newsecret123"})
+        self.assertEqual(status, 401)
+
+    def test_password_change_round_trip(self) -> None:
+        b = self._session("bob@globex.com")
+        status, _ = self._post(b, "/api/auth/password",
+                               {"current_password": "secret123",
+                                "new_password": "newsecret123"})
+        self.assertEqual(status, 200)
+        # Old password no longer works; new one does.
+        with self.assertRaises(urllib.error.HTTPError):
+            self._session("bob@globex.com", password="secret123")
+        b2 = self._session("bob@globex.com", password="newsecret123")
+        s, view = self._get(b2, "/api/assets")
+        self.assertEqual(s, 200)
+        # Restore for any downstream tests in this class.
+        self._post(b2, "/api/auth/password",
+                   {"current_password": "newsecret123",
+                    "new_password": "secret123"})
+
 
 if __name__ == "__main__":
     unittest.main()

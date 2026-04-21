@@ -547,6 +547,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/auth/logout":
             self._auth_logout()
             return
+        if parsed.path == "/api/auth/password":
+            self._auth_change_password()
+            return
         if parsed.path == "/api/onboarding/advance":
             self._onboarding_advance()
             return
@@ -5397,12 +5400,82 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if role not in self.server.state.database.VALID_ROLES:
             self._json_error("invalid_role", f"Role must be one of: {', '.join(self.server.state.database.VALID_ROLES)}", category="validation", phase="request")
             return
+        # Same privilege guard as _update_user: only super_admin may
+        # mint another super_admin.
+        caller_role = (self._current_user or {}).get("role")
+        if role == "super_admin" and caller_role != "super_admin":
+            self._log_auth_denied("users.create",
+                                  reason="super_admin_required",
+                                  user=self._current_user)
+            self._json_error("forbidden",
+                             "Only a super_admin can create a super_admin account.",
+                             category="auth", phase="request",
+                             status=HTTPStatus.FORBIDDEN)
+            return
         user = self.server.state.database.create_user(name, email, password, role=role)
         if not user:
             self._json_error("email_taken", "An account with this email already exists", category="validation", phase="request", status=HTTPStatus.CONFLICT)
             return
         self._audit("user.create", "user", str(user["id"]), {"name": name, "email": email, "role": role})
         self._json_response({"ok": True, "user": user}, HTTPStatus.CREATED)
+
+    def _auth_change_password(self) -> None:
+        """Self-service password change for the currently signed-in user.
+
+        Requires authentication only — NOT user.manage — so every account
+        can rotate its own password without operator help. The caller
+        must supply the current password to prove possession of the
+        session, defending against trivial cookie-theft escalation.
+        """
+        user = self._require_auth()
+        if not user:
+            return
+        body = self._read_json_body()
+        current = (body.get("current_password") or "").strip()
+        new_pw = (body.get("new_password") or "").strip()
+        if not current or not new_pw:
+            self._json_error("missing_fields",
+                             "current_password and new_password are required",
+                             category="validation", phase="request",
+                             status=HTTPStatus.BAD_REQUEST)
+            return
+        if len(new_pw) < 8:
+            self._json_error("weak_password",
+                             "New password must be at least 8 characters.",
+                             category="validation", phase="request",
+                             status=HTTPStatus.BAD_REQUEST)
+            return
+        db = self.server.state.database
+        full = db.get_user_by_id(user.get("user_id"))
+        if not full:
+            self._json_error("not_found", "User not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        if not db.authenticate_user(full["email"], current):
+            self._log_auth_denied("password.change", reason="bad_current", user=user)
+            self._json_error("bad_credentials",
+                             "Current password is incorrect.",
+                             category="auth", phase="request",
+                             status=HTTPStatus.UNAUTHORIZED)
+            return
+        db.update_user(int(full["id"]), password=new_pw)
+        # Invalidate all other sessions for this user so a stolen cookie
+        # can't outlive a password rotation. Preserve the caller's own
+        # session token to avoid an immediate forced re-login.
+        current_token = ""
+        cookie_header = self.headers.get("Cookie", "")
+        for part in cookie_header.split(";"):
+            part = part.strip()
+            if part.startswith(f"{SESSION_COOKIE_NAME}="):
+                current_token = part[len(SESSION_COOKIE_NAME) + 1:]
+                break
+        try:
+            db.delete_sessions_for_user(int(full["id"]), except_token=current_token or None)
+        except Exception:
+            pass
+        self._audit("user.password_change", "user", str(full["id"]), {})
+        self._json_response({"ok": True})
 
     def _update_user(self, path: str) -> None:
         if not self._require_permission("user.manage"):
@@ -5419,6 +5492,24 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if role and role not in self.server.state.database.VALID_ROLES:
             self._json_error("invalid_role", f"Role must be one of: {', '.join(self.server.state.database.VALID_ROLES)}", category="validation", phase="request")
             return
+        # Privilege-escalation guard: only an existing super_admin may
+        # grant the super_admin role, or modify a user who is already
+        # super_admin. A per-tenant `admin` (who has user.manage) must
+        # not be able to promote themselves or demote a platform
+        # operator. See tenant-isolation hotfix notes.
+        caller_role = (self._current_user or {}).get("role")
+        target = self.server.state.database.get_user_by_id(user_id)
+        target_role = (target or {}).get("role")
+        if caller_role != "super_admin":
+            if role == "super_admin" or target_role == "super_admin":
+                self._log_auth_denied(f"users/{user_id}/update",
+                                      reason="super_admin_required",
+                                      user=self._current_user)
+                self._json_error("forbidden",
+                                 "Only a super_admin can manage super_admin accounts.",
+                                 category="auth", phase="request",
+                                 status=HTTPStatus.FORBIDDEN)
+                return
         result = self.server.state.database.update_user(user_id, name=name, role=role, password=password)
         if not result:
             self._json_error("not_found", "User not found", status=HTTPStatus.NOT_FOUND)
@@ -5436,6 +5527,18 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         if self._current_user and self._current_user["user_id"] == user_id:
             self._json_error("cannot_delete_self", "Cannot delete your own account", category="validation", phase="request")
+            return
+        # Block deleting a super_admin unless caller is also super_admin.
+        caller_role = (self._current_user or {}).get("role")
+        target = self.server.state.database.get_user_by_id(user_id)
+        if (target or {}).get("role") == "super_admin" and caller_role != "super_admin":
+            self._log_auth_denied(f"users/{user_id}/delete",
+                                  reason="super_admin_required",
+                                  user=self._current_user)
+            self._json_error("forbidden",
+                             "Only a super_admin can delete a super_admin account.",
+                             category="auth", phase="request",
+                             status=HTTPStatus.FORBIDDEN)
             return
         if self.server.state.database.delete_user(user_id):
             self._audit("user.delete", "user", str(user_id))

@@ -1,0 +1,98 @@
+Good. Phase 1 is accepted.
+
+Do NOT expand into a giant migration yet.
+
+Next step:
+Phase 2 = make the new admin shell production-usable by migrating the next three highest-value views:
+- Assets
+- Findings
+- Reports
+
+Keep the same approach:
+- new shell stays the primary structure
+- migrate one view at a time
+- legacy sections can remain as temporary fallback until each new page is complete
+- no scanner/scoring/report-engine rewrites
+
+Priority order:
+1. Assets page
+2. Findings page
+3. Reports page
+
+Requirements for Assets page:
+- dedicated route/view in the new shell
+- server-side list, not giant in-memory rendering
+- columns:
+  - asset name
+  - hostname/base URL
+  - client
+  - verification status
+  - last scan
+  - allowed scan modes
+  - latest risk state if available
+- filters:
+  - search
+  - verification status
+  - client
+  - environment if already available
+- click row → open existing asset detail fallback if full new detail page is not migrated yet
+
+Requirements for Findings page:
+- dedicated route/view in the new shell
+- triage-first layout
+- server-side or lightweight filtered listing
+- columns:
+  - title
+  - asset
+  - client
+  - severity
+  - remediation status
+  - assignee
+  - ticket state
+  - first seen
+  - last seen
+  - source scanner
+- filters:
+  - severity
+  - remediation status
+  - client
+  - asset
+  - assignee
+  - search
+- do not render giant finding cards by default
+- row click can open existing legacy finding detail if needed
+
+Requirements for Reports page:
+- separate from scans
+- client-delivery mental model, not operator execution mental model
+- columns:
+  - asset
+  - client
+  - report/share state
+  - pdf availability
+  - generated/completed date
+  - branding state if available
+- actions:
+  - open report
+  - open PDF
+  - share
+- keep product-safe wording:
+  - Security Assessment
+  - Client Report
+  - Shared Report
+  - PDF Export
+
+Rules:
+- preserve tenant isolation and role gating
+- keep server payloads lightweight
+- only add backend endpoints if needed for true list pages
+- if existing endpoints are too heavy, add small list endpoints rather than reusing full detail payloads
+- do not regress the new scans page
+- do not touch Scan Access work
+- do not touch the report engine logic
+
+Expected output:
+- routes migrated in Phase 2
+- any backend list endpoints added
+- what still remains legacy fallback
+- validation/test results

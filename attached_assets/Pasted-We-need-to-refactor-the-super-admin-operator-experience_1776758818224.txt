@@ -1,0 +1,360 @@
+We need to refactor the super admin/operator experience from a one-page SPA into a true multi-page admin application.
+
+Current problem:
+The authenticated super admin UI is still effectively one giant page with many sections hidden/shown by anchor targets and JS:
+- Dashboard
+- Assets
+- Scans
+- Tasks
+- Reports
+- Auth Profiles
+- Schedules
+- Alerts
+- Integrations
+- Protection
+- Trust
+- Team
+- Platform
+- Scan Access
+- ZAP Import
+
+This does not scale.
+We need separated pages/views with a persistent admin shell so a super admin can manage hundreds of thousands of scans without scrolling through one giant page.
+
+Important constraints:
+- Do NOT rewrite scanner logic
+- Do NOT rewrite scoring logic
+- Do NOT rewrite report logic
+- Do NOT redesign backend contracts unless required
+- Keep current data loaders where possible
+- Focus on navigation, layout structure, view separation, performance, and usability
+- Keep role gating intact
+- Super admin should feel like they are using a serious operations console, not a long marketing/dashboard page
+
+Goal:
+Split the super admin workspace into real application views with a fixed shell:
+- persistent sidebar
+- persistent top bar
+- individual pages/routes/views
+- each page loads only the data it needs
+
+Build this in phases.
+
+1. Create a true admin shell
+
+Add a fixed authenticated shell with:
+- left sidebar navigation
+- top header bar
+- main content area
+
+Sidebar sections:
+
+Core
+- Dashboard
+- Assets
+- Scans
+- Findings
+- Reports
+- Tasks
+
+Operations
+- Auth Profiles
+- Schedules
+- Alerts
+- Integrations
+- Protection
+- Trust
+
+Administration
+- Team
+- Clients
+- Platform
+- Scan Access
+- ZAP Import
+
+Top bar should include:
+- current page title
+- current user / role
+- global search entry point placeholder
+- sign out
+- quick actions button
+
+Do NOT use anchor scrolling as the primary navigation anymore.
+
+2. Replace section-jump architecture with page/view architecture
+
+Refactor current section-based rendering into discrete views/pages.
+
+At minimum create these views:
+
+/app/dashboard
+/app/assets
+/app/scans
+/app/findings
+/app/reports
+/app/tasks
+/app/auth-profiles
+/app/schedules
+/app/alerts
+/app/integrations
+/app/protection
+/app/trust
+/app/team
+/app/clients
+/app/platform
+/app/scan-access
+/app/zap-import
+
+If the app currently uses hash routing, you may first implement:
+#/dashboard
+#/assets
+#/scans
+etc.
+
+But structure it so each view is isolated and no longer depends on one giant page render.
+
+3. Dashboard should become a command center only
+
+Dashboard should NOT contain the full system.
+
+Dashboard should show only:
+- high-level KPIs
+- remediation summary
+- queue health
+- scan volume
+- alerts requiring attention
+- top risks / next best actions
+- maybe a recent activity stream
+
+Dashboard should not render:
+- full scan list
+- full findings list
+- full asset registry
+- full team management
+- full platform controls
+
+Those belong on their own pages.
+
+4. Scans page must be built for high scale
+
+This is the most important page.
+
+Create a dedicated Scans page optimized for very large volume.
+
+Requirements:
+- server-side pagination or incremental loading
+- filters at top
+- sticky filter bar
+- clear table/list optimized for dense operations
+- row actions in a controlled menu, not a giant card wall
+
+Filters should include:
+- asset
+- client
+- status
+- mode
+- scanner
+- date range
+- severity presence
+- comparison state if available
+
+Columns should include:
+- scan id
+- target / asset
+- client
+- scanner
+- mode
+- status
+- requested at
+- completed at
+- findings count
+- errors count
+
+Actions:
+- open detail
+- export JSON
+- export report
+- share
+- retry if appropriate
+
+Use virtualization or pagination.
+Do NOT render hundreds/thousands of scan cards at once.
+
+5. Assets page should become a registry page
+
+Dedicated assets registry page.
+
+Show:
+- asset name
+- hostname
+- client
+- verification status
+- scope
+- last scan
+- allowed modes
+- recent risk state
+
+Support:
+- search
+- filter by verification
+- filter by client
+- sort
+- click into asset detail page
+
+6. Findings page should be triage-first
+
+Dedicated Findings page for remediation operations.
+
+Show:
+- title
+- asset
+- client
+- severity
+- status
+- assignee
+- ticket state
+- first seen / last seen
+- source scanner
+- observation state
+
+Support:
+- severity filters
+- status filters
+- assignee filters
+- client filters
+- asset filters
+- search
+- bulk triage later, but do not overbuild yet
+
+7. Reports page should be separate from scans
+
+Reports are not the same mental model as raw scans.
+
+Dedicated Reports page:
+- recent client reports
+- share status
+- PDF availability
+- branding state
+- last generated
+- quick open to report mode/share mode
+
+Use product-safe labels:
+- Security Assessment
+- Client Report
+- Shared Report
+- PDF Export
+
+8. Platform page must be isolated
+
+Platform controls should not sit inside the same scroll surface as operational work.
+
+Dedicated Platform page should contain:
+- tenants/clients summary
+- scanner readiness / binaries
+- queue/runtime health
+- tenant isolation / platform audit summaries
+- scan access / WAF helper entry point
+- dangerous/admin-only controls clearly boxed off
+
+Make this page feel like infrastructure admin, separate from customer operations.
+
+9. Scan Access should be its own real page
+
+Dedicated Scan Access page:
+- scanner header name
+- reveal/copy secret
+- regenerate token
+- Cloudflare instructions
+- AWS / Azure / Nginx / HAProxy instructions
+- optional test access button if already supported
+
+This should not be buried in a “more” dropdown.
+
+10. Improve navigation hierarchy
+
+Sidebar behavior:
+- fixed
+- collapsible
+- active page clearly highlighted
+- section grouping headers
+- badges for alerts/jobs if available
+
+On smaller screens:
+- sidebar collapses into drawer
+- top bar remains fixed
+
+11. Performance rules
+
+Critical:
+Do not keep all current page sections in the DOM hidden at once.
+
+Instead:
+- mount only the current page view
+- fetch only what that page needs
+- lazy-load heavier views if useful
+- keep shared shell lightweight
+
+We are optimizing for scale and operator clarity.
+
+12. Information architecture
+
+Use these mental models:
+
+Dashboard = what needs attention now
+Assets = what we manage
+Scans = what ran
+Findings = what is wrong
+Reports = what we deliver
+Tasks = what should happen next
+Platform = how the system itself is doing
+
+Make sure the UI reflects those distinct jobs.
+
+13. Preserve existing backend contracts where possible
+
+Reuse existing APIs where available.
+Do not create unnecessary backend churn.
+
+Only add backend work if absolutely needed for:
+- pagination
+- better filtered listing
+- route-specific lighter payloads
+
+If backend changes are needed, keep them minimal and explicit.
+
+14. Migration strategy
+
+Do this incrementally, not in one reckless rewrite.
+
+Recommended order:
+1. Create shared shell layout
+2. Move Dashboard to its own route/view
+3. Move Scans to its own route/view
+4. Move Assets to its own route/view
+5. Move Findings to its own route/view
+6. Move Reports to its own route/view
+7. Move admin/ops pages afterward
+
+Keep old section rendering only as a temporary fallback during migration, then remove it.
+
+15. Validation
+
+After implementation:
+- confirm navigation no longer depends on scrolling to giant sections
+- confirm only one main page view renders at a time
+- confirm Dashboard, Assets, and Scans load independently
+- confirm top nav/sidebar stay fixed
+- confirm large scan lists are paginated or virtualized
+- confirm role gating still works
+- confirm no scanner/report logic changed
+
+Expected output:
+- summary of new route/view structure
+- files changed
+- any backend endpoints added/updated
+- what old section-based code remains temporarily
+- test/validation results
+
+Important:
+This is a super admin decluttering and scale-readiness pass.
+Prioritize separation, clarity, performance, and operational usability over visual flourish.

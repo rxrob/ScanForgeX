@@ -1,0 +1,125 @@
+Good. Phase 2 is accepted.
+
+Next step:
+Phase 3 = finish the admin shell so the super admin no longer has to fall back into the legacy one-page UI for core operations.
+
+Priority for this phase:
+1. Platform
+2. Clients
+3. Team
+4. Alerts
+5. Integrations
+
+Goal:
+These views should become proper pages inside the new admin shell, just like Scans / Assets / Findings / Reports now are.
+
+Important constraints:
+- do not rewrite scanner logic
+- do not rewrite scoring logic
+- do not rewrite report generation
+- do not rebuild Scan Access
+- do not expand scope into cosmetic-only work
+- stay focused on shell migration, operational clarity, and scale-readiness
+
+Phase 3 requirements
+
+1. Platform page
+Create a proper dedicated Platform page in the new shell.
+
+Show:
+- queue/runtime health
+- scanner readiness / binary availability
+- job/worker summary if available
+- high-level platform metrics
+- tenant/platform operational summary
+- safe admin tools / entry points
+
+This page should feel like infrastructure/operations, not customer workflow.
+
+2. Clients page
+Create a dedicated Clients page.
+
+Show:
+- client name
+- member count
+- asset count
+- branding status
+- last activity / last scan if available
+
+Actions:
+- open client detail
+- open branding
+- open members
+- open assigned assets
+
+Keep list lightweight.
+Do not render full client detail inline in the table.
+
+3. Team page
+Create a dedicated Team page.
+
+Show:
+- user name
+- email
+- role
+- active/inactive
+- last login or recent activity if available
+
+Actions:
+- open user detail
+- role / status actions if already supported
+- do not redesign auth system
+
+4. Alerts page
+Create a dedicated Alerts page.
+
+Show:
+- channel / type
+- enabled status
+- severity threshold
+- delivery state
+- quick open to logs/history if available
+
+This should not dump all alert controls into one giant surface.
+
+5. Integrations page
+Create a dedicated Integrations page.
+
+Show:
+- provider
+- configured / not configured
+- enabled state
+- last sync / last test if available
+
+Actions:
+- configure
+- edit
+- test
+- disable/delete if already supported
+
+6. Navigation cleanup
+Once these views are migrated:
+- move them out of legacy fallback for the shell
+- keep the old detailed internals only where needed temporarily
+- make the shell feel consistent
+
+7. Legacy reduction
+After Platform / Clients / Team / Alerts / Integrations are in the shell:
+- identify what still remains legacy fallback
+- list exactly which routes are still bridged
+- do not remove fallback yet unless the replacement is complete
+
+8. Performance
+All new pages should:
+- use lightweight list payloads
+- avoid rendering giant cards by default
+- support pagination where the data can grow large
+- fetch only needed data
+
+9. Expected output
+Return:
+- routes migrated in Phase 3
+- backend endpoints added/updated
+- what still remains legacy fallback after this phase
+- any scale/performance notes
+- validation/test results

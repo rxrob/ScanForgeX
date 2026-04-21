@@ -22,6 +22,185 @@
   --font-body: "Avenir Next", "Segoe UI", sans-serif;
 }
 
+/* ========================================================================
+   Phase 7 — Calm Cybersecurity Theme (additive token layer)
+   ------------------------------------------------------------------------
+   Activated via `body.theme-calm`. Designed for the operator/admin shell
+   so long sessions feel calm and focused — deep navy base, muted blue
+   primary, restrained teal/cyan accents, and subdued severity colors.
+   The share/client report intentionally keeps the warm "paper" palette
+   so customer deliverables remain visually distinct. Severity tokens
+   are unified across both themes (same names, calmer hues here).
+   ======================================================================== */
+body.theme-calm {
+  --bg: #0e1626;
+  --bg-accent:
+    radial-gradient(circle at top left, rgba(56, 122, 168, 0.18), transparent 38%),
+    radial-gradient(circle at bottom right, rgba(48, 156, 158, 0.12), transparent 34%),
+    linear-gradient(180deg, #0c1422 0%, #111c2e 100%);
+  --surface: rgba(22, 32, 48, 0.92);
+  --surface-strong: #1a2438;
+  --surface-soft: #141d2d;
+  --border: rgba(150, 175, 210, 0.14);
+  --border-strong: rgba(160, 190, 220, 0.22);
+  --text: #e6ecf3;
+  --text-soft: #c2cdde;
+  --muted: #8c9bb3;
+  --brand: #4a82bd;          /* muted blue primary */
+  --brand-deep: #2c5b8c;
+  --accent: #3aa6a4;         /* teal accent — used sparingly */
+  --accent-soft: rgba(58, 166, 164, 0.12);
+  --success: #4f9b7d;
+  --critical: #c9534b;       /* restrained red */
+  --high: #d97852;
+  --medium: #d6a455;
+  --low: #6f9fb5;
+  --info: #7d92a8;
+  --shadow: 0 18px 48px rgba(4, 10, 22, 0.55);
+
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* Severity / status pill alignment under the calm theme. We don't replace
+   the existing badge classes — we let CSS variables flow into them. The
+   classes below provide a single-source mapping when we want to render
+   a fresh component without inheriting the warm-paper styling. */
+body.theme-calm .badge-critical,
+body.theme-calm .badge-high,
+body.theme-calm .badge-medium,
+body.theme-calm .badge-low,
+body.theme-calm .badge-info { color: #fff; border-color: transparent; }
+body.theme-calm .badge-critical { background: var(--critical); }
+body.theme-calm .badge-high     { background: var(--high); }
+body.theme-calm .badge-medium   { background: var(--medium); color: #1a1208; }
+body.theme-calm .badge-low      { background: var(--low); }
+body.theme-calm .badge-info     { background: var(--info); }
+
+/* Phase 7 — calm-theme building blocks for new monitoring & audience UI.
+   Reused by the Platform Monitoring page and the audience switcher so
+   we get a consistent look without touching legacy components. */
+.calm-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1rem 1.1rem;
+  box-shadow: 0 4px 14px rgba(4, 10, 22, 0.18);
+}
+.calm-card + .calm-card { margin-top: 0.75rem; }
+.calm-card-title {
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 0.4rem;
+}
+.calm-metric {
+  font-size: 1.6rem;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.1;
+}
+.calm-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.75rem;
+  margin: 0 0 1rem;
+}
+.calm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--border-strong, rgba(0,0,0,0.08));
+  background: rgba(255,255,255,0.04);
+  color: var(--text-soft, var(--text));
+  white-space: nowrap;
+}
+.calm-pill--critical { background: rgba(201, 83, 75, 0.18);  color: #f0b8b3; border-color: rgba(201, 83, 75, 0.4); }
+.calm-pill--high     { background: rgba(217, 120, 82, 0.18); color: #f3c4ad; border-color: rgba(217, 120, 82, 0.4); }
+.calm-pill--medium   { background: rgba(214, 164, 85, 0.18); color: #ead7a6; border-color: rgba(214, 164, 85, 0.38); }
+.calm-pill--low      { background: rgba(111, 159, 181, 0.18); color: #c8dde7; border-color: rgba(111, 159, 181, 0.4); }
+.calm-pill--none     { background: rgba(79, 155, 125, 0.18); color: #b8dccb; border-color: rgba(79, 155, 125, 0.4); }
+.calm-pill--verified { background: rgba(79, 155, 125, 0.18); color: #b8dccb; border-color: rgba(79, 155, 125, 0.4); }
+.calm-pill--warning  { background: rgba(214, 164, 85, 0.18); color: #ead7a6; border-color: rgba(214, 164, 85, 0.38); }
+.calm-pill--restricted { background: rgba(201, 83, 75, 0.18); color: #f0b8b3; border-color: rgba(201, 83, 75, 0.4); }
+.calm-pill--not_tested,
+.calm-pill--stale    { background: rgba(140, 155, 179, 0.18); color: var(--muted); border-color: rgba(140, 155, 179, 0.3); }
+
+/* Audience switcher — used by both operator scan detail and the share
+   page so the visual language stays consistent across surfaces. */
+.audience-switcher {
+  display: inline-flex;
+  gap: 0;
+  padding: 3px;
+  border: 1px solid var(--border, rgba(0,0,0,0.1));
+  background: var(--surface-strong, rgba(255,255,255,0.6));
+  border-radius: 999px;
+  align-items: center;
+}
+.audience-switcher button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0.35rem 0.85rem;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  border-radius: 999px;
+  cursor: pointer;
+  letter-spacing: 0.02em;
+}
+.audience-switcher button.is-active {
+  background: var(--brand, #4a82bd);
+  color: #fff;
+}
+.audience-switcher button:focus-visible {
+  outline: 2px solid var(--accent, #3aa6a4);
+  outline-offset: 2px;
+}
+
+/* Platform Monitoring table — shows up only inside section-platform when
+   the monitoring sub-tab is selected. Compact, dense, calm. */
+.pm-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.pm-table th, .pm-table td {
+  text-align: left;
+  padding: 0.55rem 0.7rem;
+  border-bottom: 1px solid var(--border, rgba(0,0,0,0.08));
+  vertical-align: middle;
+}
+.pm-table th {
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 600;
+  background: var(--surface-soft, transparent);
+}
+.pm-table tr:hover td { background: rgba(74, 130, 189, 0.06); }
+.pm-row-attention td:first-child { box-shadow: inset 3px 0 0 var(--high, #d97852); }
+.pm-filters {
+  display: flex; flex-wrap: wrap; gap: 0.5rem;
+  margin: 0.5rem 0 0.75rem;
+  align-items: center;
+}
+.pm-filters select, .pm-filters input[type="search"] {
+  padding: 0.3rem 0.5rem; font-size: 0.8rem;
+  border: 1px solid var(--border, rgba(0,0,0,0.12));
+  background: var(--surface-strong, #fff);
+  color: var(--text); border-radius: 6px;
+}
+.pm-empty {
+  padding: 1.2rem; text-align: center; color: var(--muted);
+  border: 1px dashed var(--border, rgba(0,0,0,0.12)); border-radius: 10px;
+}
+
+
 * {
   box-sizing: border-box;
 }

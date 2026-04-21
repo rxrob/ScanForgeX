@@ -822,6 +822,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._platform_health()
             return
 
+        if parsed_url.path == "/api/platform/monitoring":
+            # Phase 7 — Platform Monitoring surface for the platform owner.
+            # super_admin only; never weakens per-tenant isolation because
+            # company admins are routed through the standard tenant-scoped
+            # endpoints and this handler short-circuits with a 403.
+            self._platform_monitoring()
+            return
+
         if parsed_url.path == "/api/auth/me":
             user = self._current_user
             if user:
@@ -6576,6 +6584,202 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             "scanners": scanners,
             "jobs": jobs_by_status,
         })
+
+    # ---- Phase 7: Platform Monitoring -----------------------------------
+    #
+    # Cross-tenant security-posture overview for the platform operator.
+    # Backed entirely by existing per-asset / per-scan helpers — no new
+    # scoring logic, no new scanner code. Purely an aggregation surface
+    # that surfaces:
+    #   • risk per asset (computed from the most recent scan's findings)
+    #   • Assessment Access state per asset (the Phase 6 wiring)
+    #   • freshness (last scan time)
+    #   • derived buckets: needs_attention / coverage_limited / stale
+    # super_admin only — company admins are explicitly rejected by
+    # _require_super_admin so this surface never weakens tenant isolation.
+    _MONITORING_STALE_DAYS = 14
+
+    def _platform_monitoring(self) -> None:
+        if not self._require_super_admin():
+            return
+        db = self.server.state.database
+        try:
+            assets = db.list_assets(viewer_role="super_admin") or []
+        except Exception:
+            assets = []
+        asset_ids = [int(a.get("id")) for a in assets if a.get("id") is not None]
+        try:
+            access_by_asset = db.latest_assessment_access_for_assets(asset_ids)
+        except Exception:
+            access_by_asset = {}
+
+        # Latest scan id per asset is already on the asset row, but the
+        # current list_assets query doesn't return it. We pull the most
+        # recent scan id per asset via list_asset_scan_history(limit=1)
+        # but only ONCE to gather scan ids — the severity counts then
+        # come from the new batch helper, so total queries are O(N+1)
+        # not O(2N).
+        latest_scan_id_by_asset: dict[int, int] = {}
+        for aid in asset_ids:
+            try:
+                hist = db.list_asset_scan_history(aid, limit=1) or []
+                if hist and hist[0].get("id") is not None:
+                    latest_scan_id_by_asset[aid] = int(hist[0]["id"])
+            except Exception:
+                continue
+        try:
+            sev_by_scan = db.severity_counts_for_scans(
+                list(latest_scan_id_by_asset.values()))
+        except Exception:
+            sev_by_scan = {}
+
+        rows: list[dict[str, Any]] = []
+        coverage_limited: list[int] = []
+        stale: list[int] = []
+        needs_attention: list[int] = []
+        risk_buckets = {"critical": 0, "high": 0, "medium": 0, "low": 0, "none": 0}
+        coverage_buckets = {"verified": 0, "warning": 0, "restricted": 0, "not_tested": 0}
+
+        now_ts = int(time.time())
+        stale_cutoff = now_ts - (self._MONITORING_STALE_DAYS * 86400)
+
+        for a in assets:
+            try:
+                aid = int(a.get("id"))
+            except (TypeError, ValueError):
+                continue
+            # Latest scan severity counts — pulled from the batch helper
+            # we built above. Missing assets / no findings simply zero out.
+            latest_scan_id = latest_scan_id_by_asset.get(aid)
+            sev_full = sev_by_scan.get(latest_scan_id or -1, {})
+            sev_counts = {
+                "critical": int(sev_full.get("critical") or 0),
+                "high": int(sev_full.get("high") or 0),
+                "medium": int(sev_full.get("medium") or 0),
+                "low": int(sev_full.get("low") or 0),
+            }
+            risk = self._monitoring_risk_label(sev_counts)
+            risk_buckets[risk] = risk_buckets.get(risk, 0) + 1
+
+            access_row = access_by_asset.get(aid)
+            access_state, access_label, coverage_flag = self._monitoring_access_state(
+                access_row, a)
+            coverage_buckets[access_state] = coverage_buckets.get(access_state, 0) + 1
+
+            requested_at = a.get("latest_scan_requested_at")
+            requested_ts = self._monitoring_ts(requested_at)
+            is_stale = (requested_ts is None) or (requested_ts < stale_cutoff)
+
+            attention_reasons: list[str] = []
+            if risk in ("critical", "high"):
+                attention_reasons.append("elevated_risk")
+            if coverage_flag:
+                attention_reasons.append("coverage_limited")
+            if is_stale:
+                attention_reasons.append("no_recent_scan")
+
+            row = {
+                "asset_id": aid,
+                "asset_name": str(a.get("name") or ""),
+                "base_url": str(a.get("base_url") or ""),
+                "owner_user_id": a.get("owner_user_id"),
+                "client_id": a.get("client_id"),
+                "verification_status": str(a.get("verification_status") or ""),
+                "latest_scan_id": latest_scan_id,
+                "latest_scan_status": str(a.get("latest_scan_status") or ""),
+                "latest_scan_requested_at": requested_at,
+                "severity_counts": sev_counts,
+                "risk": risk,
+                "assessment_access": {
+                    "state": access_state,
+                    "label": access_label,
+                    "coverage_limited": coverage_flag,
+                },
+                "stale": is_stale,
+                "attention_reasons": attention_reasons,
+            }
+            rows.append(row)
+            if coverage_flag:
+                coverage_limited.append(aid)
+            if is_stale:
+                stale.append(aid)
+            if attention_reasons:
+                needs_attention.append(aid)
+
+        # Sort: needs-attention first, then by risk weight, then by name
+        risk_weight = {"critical": 4, "high": 3, "medium": 2, "low": 1, "none": 0}
+        rows.sort(key=lambda r: (
+            0 if r["attention_reasons"] else 1,
+            -risk_weight.get(r["risk"], 0),
+            r["asset_name"].lower(),
+        ))
+
+        self._json_response({
+            "ok": True,
+            "generated_at": now_ts,
+            "summary": {
+                "assets_total": len(rows),
+                "needs_attention": len(needs_attention),
+                "coverage_limited": len(coverage_limited),
+                "stale": len(stale),
+                "stale_threshold_days": self._MONITORING_STALE_DAYS,
+                "risk_breakdown": risk_buckets,
+                "coverage_breakdown": coverage_buckets,
+            },
+            "assets": rows,
+            "buckets": {
+                "needs_attention": needs_attention,
+                "coverage_limited": coverage_limited,
+                "stale": stale,
+            },
+        })
+
+    def _monitoring_risk_label(self, sev: dict[str, int]) -> str:
+        if (sev.get("critical") or 0) > 0:
+            return "critical"
+        if (sev.get("high") or 0) > 0:
+            return "high"
+        if (sev.get("medium") or 0) > 0:
+            return "medium"
+        if (sev.get("low") or 0) > 0:
+            return "low"
+        return "none"
+
+    def _monitoring_access_state(self, access_row: dict[str, Any] | None,
+                                 asset: dict[str, Any]) -> tuple[str, str, bool]:
+        """Compress the Phase 6 latest assessment-access row into the
+        three states we surface in monitoring: verified / warning /
+        restricted / not_tested. Mirrors _assessment_access_summary_for_asset
+        but without an extra DB round-trip per asset."""
+        latest_status = str((access_row or {}).get("status") or "")
+        if latest_status in ("likely_blocked_by_waf", "likely_rate_limited",
+                             "challenge_detected"):
+            return ("restricted", self._ASSESSMENT_TRUST_STATES.get(
+                "restricted", "Coverage Limited"), True)
+        if latest_status == "passed":
+            return ("verified", self._ASSESSMENT_TRUST_STATES.get(
+                "verified", "Authorized Assessment Verified"), False)
+        if latest_status in ("timed_out", "unknown_response",
+                             "access_not_configured"):
+            return ("warning", self._ASSESSMENT_TRUST_STATES.get(
+                "warning", "Assessment Access: Warning"), False)
+        return ("not_tested", self._ASSESSMENT_TRUST_STATES.get(
+            "not_tested", "Assessment Access: Not tested"), False)
+
+    def _monitoring_ts(self, value: Any) -> int | None:
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            pass
+        # ISO-ish strings — best-effort parse without dragging in dateutil.
+        try:
+            from datetime import datetime
+            s = str(value).replace("Z", "+00:00")
+            return int(datetime.fromisoformat(s).timestamp())
+        except Exception:
+            return None
 
     def _clients_list_paginated(self, params: dict[str, list[str]]) -> None:
         """Handler for GET /api/clients/list."""

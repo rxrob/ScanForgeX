@@ -913,6 +913,7 @@
           <div class="platform-subnav" role="tablist" style="display:flex;gap:0.25rem;border:1px solid #2a2a2a;border-radius:6px;padding:2px;background:#161616">
             <button type="button" class="platform-tab is-active" data-platform-tab="companies" role="tab" aria-selected="true" style="padding:0.35rem 0.85rem;font-size:0.82rem;border:0;border-radius:4px;background:#2a2a2a;color:#eee;cursor:pointer">Companies</button>
             <button type="button" class="platform-tab" data-platform-tab="scans" role="tab" aria-selected="false" style="padding:0.35rem 0.85rem;font-size:0.82rem;border:0;border-radius:4px;background:transparent;color:#bbb;cursor:pointer">Scans</button>
+            <button type="button" class="platform-tab" data-platform-tab="monitoring" role="tab" aria-selected="false" style="padding:0.35rem 0.85rem;font-size:0.82rem;border:0;border-radius:4px;background:transparent;color:#bbb;cursor:pointer">Monitoring</button>
           </div>
         </header>
 
@@ -947,6 +948,51 @@
           </div>
           <div id="platform-scans-msg" style="font-size:0.8rem;margin:0.25rem 0;min-height:1em;color:#bbb"></div>
           <div id="platform-scans-table" class="stack"></div>
+        </div>
+
+        <!-- ===== Phase 7: Platform Monitoring sub-page (super_admin) ===== -->
+        <div id="platform-pane-monitoring" class="platform-pane" style="display:none">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;margin:0.5rem 0 0.5rem">
+            <p class="muted" style="font-size:0.82rem;margin:0;flex:1 1 320px">
+              Cross-tenant security-posture overview for the platform operator. Shows risk per asset, Assessment Access state, and freshness across every site participating in the platform.
+            </p>
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+              <button class="btn-sm" id="pm-refresh-btn" type="button">Refresh</button>
+            </div>
+          </div>
+          <div id="pm-summary" class="calm-metric-grid" style="margin:0.5rem 0 0.75rem"></div>
+          <div class="pm-filters">
+            <label style="font-size:0.78rem;color:#bbb">Risk
+              <select id="pm-filter-risk">
+                <option value="">All</option>
+                <option value="critical">Critical</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+            <label style="font-size:0.78rem;color:#bbb">Coverage
+              <select id="pm-filter-coverage">
+                <option value="">All</option>
+                <option value="verified">Verified</option>
+                <option value="warning">Warning</option>
+                <option value="restricted">Coverage Limited</option>
+                <option value="not_tested">Not tested</option>
+              </select>
+            </label>
+            <label style="font-size:0.78rem;color:#bbb">Status
+              <select id="pm-filter-attention">
+                <option value="">All</option>
+                <option value="needs_attention">Websites Requiring Attention</option>
+                <option value="coverage_limited">Coverage Limited</option>
+                <option value="stale">No recent scan</option>
+              </select>
+            </label>
+            <input type="search" id="pm-filter-text" placeholder="Filter by name / URL…" style="flex:1 1 200px" />
+          </div>
+          <div id="pm-msg" style="font-size:0.8rem;margin:0.25rem 0;min-height:1em;color:#bbb"></div>
+          <div id="pm-table-wrap"></div>
         </div>
       </section>
 

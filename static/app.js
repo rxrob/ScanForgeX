@@ -4229,7 +4229,88 @@ function sortFindingsByObservation(findings) {
 }
 
 let _collapseIdCounter = 0;
+// Phase 7 — 3-mode audience switcher for the operator scan-detail view.
+// Drives _reportCleanMode underneath so the existing 200+ readers don't
+// need to know about audiences. Same backend contract for all three modes;
+// presentation emphasis only.
+//   engineering → technical view (raw evidence, scanner detail, fix paths)
+//   management  → clean layout + Management Overview & Remediation Progress
+//   executive   → clean layout + cover hero, business framing, fewer numbers
+let _reportAudience = "engineering";
 let _reportCleanMode = false;
+// Management Overview block — shown above the cover hero in management
+// audience mode. Same data sources as engineering/executive views; just
+// regrouped to emphasize remediation progress, ownership and trend.
+function renderManagementOverviewBlock(scan, findings, summary, comparison) {
+  try {
+    const total = (findings || []).length;
+    const open = (findings || []).filter((f) => {
+      const st = String(f.status || "open").toLowerCase();
+      return st !== "resolved" && st !== "fixed" && st !== "closed";
+    }).length;
+    const resolved = total - open;
+    const sev = { critical: 0, high: 0, medium: 0, low: 0 };
+    (findings || []).forEach((f) => {
+      const k = String(f.severity || "").toLowerCase();
+      if (sev[k] !== undefined) sev[k] += 1;
+    });
+    const owners = {};
+    (findings || []).forEach((f) => {
+      const o = (f.assigned_to_name || f.assigned_to || "Unassigned").toString();
+      owners[o] = (owners[o] || 0) + 1;
+    });
+    const ownerRows = Object.keys(owners).slice(0, 4)
+      .map((o) => `<li>${escapeHtml(o)} &mdash; <strong>${owners[o]}</strong></li>`)
+      .join("") || "<li class=\"muted\">No owners assigned</li>";
+    const trendStr = (() => {
+      try {
+        const cmp = comparison || {};
+        const newF = (cmp.new_findings || []).length || cmp.new_count || 0;
+        const resF = (cmp.resolved_findings || []).length || cmp.resolved_count || 0;
+        if (!newF && !resF) return "No change since last assessment";
+        return `${newF} new &middot; ${resF} resolved since last assessment`;
+      } catch (_) { return ""; }
+    })();
+    const coverageNote = (scan && scan.assessment_access && scan.assessment_access.coverage_limited)
+      ? `<p class="muted" style="margin:0.5rem 0 0;font-size:0.82rem"><strong>Coverage Limited:</strong> some automated checks were restricted by protective controls. Interpret remediation status with that limitation in mind.</p>`
+      : "";
+    return `
+      <article class="artifact" style="margin:0.75rem 0;padding:1rem 1.1rem">
+        <header style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.5rem">
+          <div>
+            <p class="eyebrow" style="margin:0 0 0.15rem">Management Overview</p>
+            <h3 style="margin:0">Remediation Progress &amp; Responsible Teams</h3>
+          </div>
+          <span class="muted" style="font-size:0.78rem">${escapeHtml(trendStr)}</span>
+        </header>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.6rem 0.9rem;margin-top:0.4rem">
+          <div><div class="muted" style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.04em">Open</div><div style="font-size:1.4rem;font-weight:700">${open}</div></div>
+          <div><div class="muted" style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.04em">Resolved</div><div style="font-size:1.4rem;font-weight:700">${resolved}</div></div>
+          <div><div class="muted" style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.04em">Critical</div><div style="font-size:1.4rem;font-weight:700;color:var(--critical)">${sev.critical}</div></div>
+          <div><div class="muted" style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.04em">High</div><div style="font-size:1.4rem;font-weight:700;color:var(--high)">${sev.high}</div></div>
+        </div>
+        <div style="margin-top:0.75rem">
+          <div class="muted" style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:0.25rem">Responsible Teams &mdash; top owners</div>
+          <ul style="margin:0;padding-left:1.1rem;font-size:0.88rem;line-height:1.5">${ownerRows}</ul>
+        </div>
+        ${coverageNote}
+      </article>
+    `;
+  } catch (_) {
+    return "";
+  }
+}
+
+function _setReportAudience(mode) {
+  if (mode !== "engineering" && mode !== "management" && mode !== "executive") {
+    mode = "engineering";
+  }
+  _reportAudience = mode;
+  _reportCleanMode = (mode !== "engineering");
+}
+function _isManagementAudience() { return _reportAudience === "management"; }
+function _isExecutiveAudience()  { return _reportAudience === "executive"; }
+function _isEngineeringAudience() { return _reportAudience === "engineering"; }
 let _reportMeta = JSON.parse(localStorage.getItem("sw_report_meta") || "{}");
 let _reportStatuses = JSON.parse(localStorage.getItem("sw_report_statuses") || "{}");
 
@@ -9167,16 +9248,30 @@ function renderScanDetail() {
     ${topActionsHtml}
     ${changeTrackingHtml}
 
-    <div class="report-mode-toggle-row no-print">
-      <button type="button" id="report-mode-btn" class="report-mode-btn">
-        ${_reportCleanMode ? "← Technical View" : "Generate Client Report"}
-      </button>
+    <div class="report-mode-toggle-row no-print" style="display:flex;gap:0.6rem;align-items:center;flex-wrap:wrap">
+      <div class="audience-switcher" role="tablist" aria-label="Report audience">
+        <button type="button" role="tab" data-audience="engineering"
+          class="${_isEngineeringAudience() ? "is-active" : ""}"
+          aria-selected="${_isEngineeringAudience() ? "true" : "false"}"
+          title="Engineering Guidance — full technical detail">Engineering</button>
+        <button type="button" role="tab" data-audience="management"
+          class="${_isManagementAudience() ? "is-active" : ""}"
+          aria-selected="${_isManagementAudience() ? "true" : "false"}"
+          title="Management Overview — progress &amp; ownership">Management</button>
+        <button type="button" role="tab" data-audience="executive"
+          class="${_isExecutiveAudience() ? "is-active" : ""}"
+          aria-selected="${_isExecutiveAudience() ? "true" : "false"}"
+          title="Executive Summary — business framing">Executive</button>
+      </div>
       ${_reportCleanMode ? `
         <span class="report-status-badge report-status-${reportStatus}">${escapeHtml(reportStatusLabel(reportStatus))}</span>
         <button type="button" id="share-report-btn" class="report-share-btn">&#128279; Share Report</button>
-        <span class="report-mode-label">Suitable for sharing with clients</span>
-      ` : ""}
+        <span class="report-mode-label">${_isExecutiveAudience() ? "Executive Summary &mdash; suitable for sharing" : "Management Overview &mdash; progress &amp; ownership"}</span>
+      ` : `
+        <span class="report-mode-label muted" style="font-size:0.78rem">Engineering Guidance &mdash; full technical detail</span>
+      `}
     </div>
+    ${_isManagementAudience() ? renderManagementOverviewBlock(scan, findings, summary, comparison) : ""}
 
     <article class="artifact report-header-card${_reportCleanMode ? " report-header-card-clean" : ""}">
 
@@ -9420,9 +9515,13 @@ function renderScanDetail() {
     `)}
   `;
 
-  document.getElementById("report-mode-btn")?.addEventListener("click", () => {
-    _reportCleanMode = !_reportCleanMode;
-    renderScanDetail();
+  document.querySelectorAll(".audience-switcher [data-audience]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.getAttribute("data-audience");
+      if (!next || next === _reportAudience) return;
+      _setReportAudience(next);
+      renderScanDetail();
+    });
   });
 
   document.getElementById("share-report-btn")?.addEventListener("click", () => {
@@ -10167,7 +10266,7 @@ async function handleShareLink() {
   const scanId = parseInt(hash.slice(8), 10);
   if (isNaN(scanId)) return;
   history.replaceState(null, "", location.pathname);
-  _reportCleanMode = true;
+  _setReportAudience("executive");
   if (getReportStatus(scanId) !== "viewed") {
     setReportStatus(scanId, "viewed");
   }
@@ -14396,18 +14495,222 @@ async function loadPlatformSection() {
 }
 
 function switchPlatformTab(tab) {
-  const showScans = tab === "scans";
-  document.getElementById("platform-pane-companies").style.display = showScans ? "none" : "";
-  document.getElementById("platform-pane-scans").style.display = showScans ? "" : "none";
-  const title = document.getElementById("platform-page-title");
-  if (title) title.textContent = showScans ? "Scans" : "Companies";
-  document.querySelectorAll(".platform-tab").forEach((btn) => {
-    const active = btn.dataset.platformTab === tab;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-selected", active ? "true" : "false");
-    btn.style.background = active ? "#2a2a2a" : "transparent";
-    btn.style.color = active ? "#eee" : "#bbb";
+  const panes = {
+    companies: document.getElementById("platform-pane-companies"),
+    scans: document.getElementById("platform-pane-scans"),
+    monitoring: document.getElementById("platform-pane-monitoring"),
+  };
+  const titles = { companies: "Companies", scans: "Scans", monitoring: "Platform Monitoring" };
+  const active = panes[tab] ? tab : "companies";
+  Object.keys(panes).forEach((k) => {
+    if (panes[k]) panes[k].style.display = (k === active) ? "" : "none";
   });
+  const title = document.getElementById("platform-page-title");
+  if (title) title.textContent = titles[active] || "Platform";
+  document.querySelectorAll(".platform-tab").forEach((btn) => {
+    const isActive = btn.dataset.platformTab === active;
+    btn.classList.toggle("is-active", isActive);
+    btn.setAttribute("aria-selected", isActive ? "true" : "false");
+    btn.style.background = isActive ? "#2a2a2a" : "transparent";
+    btn.style.color = isActive ? "#eee" : "#bbb";
+  });
+  if (active === "monitoring") {
+    loadPlatformMonitoring();
+  }
+}
+
+// ===== Phase 7: Platform Monitoring (super_admin) ===========================
+//
+// Cross-tenant security-posture surface. Renders the payload returned by
+// /api/platform/monitoring (see _platform_monitoring in sitewatch/server.py).
+// Filters are applied client-side over the in-memory snapshot — the data
+// volume is small (one row per asset), so a server round-trip per filter
+// would be wasteful. Reflects the same Assessment Access state we wired
+// in Phase 6 — coverage_limited rows are visually flagged the same way as
+// the per-scan badge so the operator sees the same vocabulary everywhere.
+let _platformMonitoringData = null;
+let _platformMonitoringFilters = { risk: "", coverage: "", attention: "", text: "" };
+
+async function loadPlatformMonitoring() {
+  const wrap = document.getElementById("pm-table-wrap");
+  const msg = document.getElementById("pm-msg");
+  const sumEl = document.getElementById("pm-summary");
+  if (!wrap) return;
+  if (msg) msg.textContent = "";
+  wrap.innerHTML = `<p class="muted" style="font-size:0.85rem;padding:1rem">Loading monitoring data…</p>`;
+  try {
+    const res = await api("/api/platform/monitoring");
+    _platformMonitoringData = res || {};
+    renderPlatformMonitoringSummary(sumEl, _platformMonitoringData.summary || {});
+    renderPlatformMonitoringTable();
+  } catch (e) {
+    const status = e && e.status;
+    if (status === 403) {
+      wrap.innerHTML = `<div class="pm-empty">Platform Monitoring is restricted to platform operators (super_admin).</div>`;
+    } else {
+      wrap.innerHTML = `<div class="pm-empty" style="color:#c9534b">Failed to load monitoring data: ${escapeHtml(String(e?.message || e))}</div>`;
+    }
+  }
+  // Bind the filters (idempotent — same elements every load).
+  ["pm-filter-risk", "pm-filter-coverage", "pm-filter-attention"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && !el._pmBound) {
+      el.addEventListener("change", () => {
+        _platformMonitoringFilters[id.replace("pm-filter-", "")] = el.value;
+        renderPlatformMonitoringTable();
+      });
+      el._pmBound = true;
+    }
+  });
+  const tx = document.getElementById("pm-filter-text");
+  if (tx && !tx._pmBound) {
+    tx.addEventListener("input", () => {
+      _platformMonitoringFilters.text = tx.value.toLowerCase();
+      renderPlatformMonitoringTable();
+    });
+    tx._pmBound = true;
+  }
+  const refresh = document.getElementById("pm-refresh-btn");
+  if (refresh && !refresh._pmBound) {
+    refresh.addEventListener("click", loadPlatformMonitoring);
+    refresh._pmBound = true;
+  }
+}
+
+function renderPlatformMonitoringSummary(host, summary) {
+  if (!host) return;
+  const rb = summary.risk_breakdown || {};
+  const cb = summary.coverage_breakdown || {};
+  host.innerHTML = `
+    <div class="calm-card">
+      <div class="calm-card-title">Assets monitored</div>
+      <div class="calm-metric">${summary.assets_total || 0}</div>
+    </div>
+    <div class="calm-card">
+      <div class="calm-card-title">Websites Requiring Attention</div>
+      <div class="calm-metric">${summary.needs_attention || 0}</div>
+    </div>
+    <div class="calm-card">
+      <div class="calm-card-title">Coverage Limited</div>
+      <div class="calm-metric">${summary.coverage_limited || 0}</div>
+      <div class="muted" style="font-size:0.72rem;margin-top:0.2rem">Restricted by protective controls</div>
+    </div>
+    <div class="calm-card">
+      <div class="calm-card-title">No recent scan</div>
+      <div class="calm-metric">${summary.stale || 0}</div>
+      <div class="muted" style="font-size:0.72rem;margin-top:0.2rem">> ${summary.stale_threshold_days || 14} days</div>
+    </div>
+    <div class="calm-card">
+      <div class="calm-card-title">Risk breakdown</div>
+      <div style="display:flex;gap:0.3rem;flex-wrap:wrap;margin-top:0.3rem">
+        <span class="calm-pill calm-pill--critical">Crit ${rb.critical || 0}</span>
+        <span class="calm-pill calm-pill--high">High ${rb.high || 0}</span>
+        <span class="calm-pill calm-pill--medium">Med ${rb.medium || 0}</span>
+        <span class="calm-pill calm-pill--low">Low ${rb.low || 0}</span>
+        <span class="calm-pill calm-pill--none">Clean ${rb.none || 0}</span>
+      </div>
+    </div>
+    <div class="calm-card">
+      <div class="calm-card-title">Coverage breakdown</div>
+      <div style="display:flex;gap:0.3rem;flex-wrap:wrap;margin-top:0.3rem">
+        <span class="calm-pill calm-pill--verified">Verified ${cb.verified || 0}</span>
+        <span class="calm-pill calm-pill--warning">Warning ${cb.warning || 0}</span>
+        <span class="calm-pill calm-pill--restricted">Limited ${cb.restricted || 0}</span>
+        <span class="calm-pill calm-pill--not_tested">Untested ${cb.not_tested || 0}</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderPlatformMonitoringTable() {
+  const wrap = document.getElementById("pm-table-wrap");
+  if (!wrap || !_platformMonitoringData) return;
+  const f = _platformMonitoringFilters;
+  let rows = (_platformMonitoringData.assets || []).slice();
+  if (f.risk) rows = rows.filter((r) => r.risk === f.risk);
+  if (f.coverage) rows = rows.filter((r) => r.assessment_access && r.assessment_access.state === f.coverage);
+  if (f.attention === "needs_attention") rows = rows.filter((r) => (r.attention_reasons || []).length > 0);
+  if (f.attention === "coverage_limited") rows = rows.filter((r) => r.assessment_access && r.assessment_access.coverage_limited);
+  if (f.attention === "stale") rows = rows.filter((r) => r.stale);
+  if (f.text) {
+    rows = rows.filter((r) =>
+      String(r.asset_name || "").toLowerCase().includes(f.text) ||
+      String(r.base_url || "").toLowerCase().includes(f.text)
+    );
+  }
+  if (!rows.length) {
+    wrap.innerHTML = `<div class="pm-empty">No assets match the current filters.</div>`;
+    return;
+  }
+  const fmtTs = (ts) => {
+    if (!ts) return "—";
+    try {
+      const d = (typeof ts === "number") ? new Date(ts * 1000) : new Date(ts);
+      if (isNaN(d.getTime())) return "—";
+      return d.toLocaleString();
+    } catch (_) { return "—"; }
+  };
+  const sevPill = (sev) => {
+    const map = { critical: "Crit", high: "High", medium: "Med", low: "Low", none: "Clean" };
+    return `<span class="calm-pill calm-pill--${sev}">${map[sev] || sev}</span>`;
+  };
+  const covPill = (acc) => {
+    if (!acc) return "—";
+    const lbl = acc.coverage_limited ? "Coverage Limited" :
+      (acc.state === "verified" ? "Verified" :
+       acc.state === "warning" ? "Warning" :
+       acc.state === "not_tested" ? "Not tested" : (acc.label || acc.state));
+    return `<span class="calm-pill calm-pill--${acc.state}">${escapeHtml(lbl)}</span>`;
+  };
+  wrap.innerHTML = `
+    <table class="pm-table">
+      <thead>
+        <tr>
+          <th>Asset</th>
+          <th>Risk</th>
+          <th>Findings (C/H/M/L)</th>
+          <th>Coverage</th>
+          <th>Last scan</th>
+          <th>Status</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map((r) => {
+          const sc = r.severity_counts || {};
+          const attention = (r.attention_reasons || []);
+          const reasons = attention.map((x) => {
+            if (x === "elevated_risk") return "Elevated risk";
+            if (x === "coverage_limited") return "Coverage limited";
+            if (x === "no_recent_scan") return "No recent scan";
+            return x;
+          }).join(", ");
+          const reportLink = r.latest_scan_id ?
+            `<a href="#report:${r.latest_scan_id}" title="Open report">Open report</a>` :
+            `<span class="muted">No scan yet</span>`;
+          return `
+            <tr class="${attention.length ? 'pm-row-attention' : ''}">
+              <td>
+                <div style="font-weight:600">${escapeHtml(r.asset_name || '(unnamed)')}</div>
+                <div class="muted" style="font-size:0.74rem">${escapeHtml(r.base_url || '')}</div>
+              </td>
+              <td>${sevPill(r.risk || 'none')}</td>
+              <td style="font-variant-numeric:tabular-nums">
+                <span style="color:var(--critical)">${sc.critical || 0}</span> /
+                <span style="color:var(--high)">${sc.high || 0}</span> /
+                <span style="color:var(--medium)">${sc.medium || 0}</span> /
+                <span style="color:var(--low)">${sc.low || 0}</span>
+              </td>
+              <td>${covPill(r.assessment_access)}</td>
+              <td>${fmtTs(r.latest_scan_requested_at)} ${r.stale ? '<span class="calm-pill calm-pill--stale">Stale</span>' : ''}</td>
+              <td>${reasons ? `<span class="muted" style="font-size:0.78rem">${escapeHtml(reasons)}</span>` : `<span class="muted">OK</span>`}</td>
+              <td style="text-align:right">${reportLink}</td>
+            </tr>
+          `;
+        }).join("")}
+      </tbody>
+    </table>
+  `;
 }
 
 async function loadPlatformScans() {

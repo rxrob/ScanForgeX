@@ -6567,6 +6567,64 @@ class Database:
             ).fetchone()
             return dict(row) if row else None
 
+    def severity_counts_for_scans(self, scan_ids: list[int]) -> dict[int, dict[str, int]]:
+        """Phase 7 — batch helper for the Platform Monitoring page.
+        Returns {scan_id: {critical, high, medium, low, info}} in one query.
+        Severities not present default to 0 in the caller."""
+        if not scan_ids:
+            return {}
+        try:
+            ids = [int(s) for s in scan_ids if s is not None]
+        except (TypeError, ValueError):
+            return {}
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""SELECT scan_id, severity, COUNT(*) AS n
+                    FROM findings
+                    WHERE scan_id IN ({placeholders})
+                    GROUP BY scan_id, severity""",
+                ids,
+            ).fetchall()
+        out: dict[int, dict[str, int]] = {}
+        for r in rows:
+            sid = int(r["scan_id"])
+            out.setdefault(sid, {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0})
+            sev = str(r["severity"] or "").lower()
+            if sev in out[sid]:
+                out[sid][sev] = int(r["n"])
+        return out
+
+    def latest_assessment_access_for_assets(self, asset_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Phase 7 — batch variant of get_latest_assessment_access_test for the
+        super_admin Platform Monitoring page. One query for N assets so we don't
+        N+1 across the entire fleet. Returns {asset_id: latest_test_row}.
+        Missing asset_ids simply absent from the dict."""
+        if not asset_ids:
+            return {}
+        try:
+            ids = [int(a) for a in asset_ids if a is not None]
+        except (TypeError, ValueError):
+            return {}
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""SELECT t.*
+                    FROM assessment_access_tests t
+                    JOIN (
+                        SELECT asset_id, MAX(id) AS max_id
+                        FROM assessment_access_tests
+                        WHERE asset_id IN ({placeholders})
+                        GROUP BY asset_id
+                    ) latest ON latest.max_id = t.id""",
+                ids,
+            ).fetchall()
+        return {int(r["asset_id"]): dict(r) for r in rows}
+
     def list_assessment_access_tests(self, asset_id: int, limit: int = 25) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit or 25), 100))
         with self._connect() as conn:

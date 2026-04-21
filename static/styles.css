@@ -10112,6 +10112,49 @@ body.report-mode .trend-progress__note { color: #6b7280; }
 .admin-pill.is-bad { color: #d68a8a; background: #2a1d1d; }
 .admin-pill.is-info { color: #9ab8d6; background: #182230; }
 
+/* Phase 4 polish: page header, empty state, search dropdown, bulk bar */
+.admin-page-header {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 1rem; margin-bottom: 0.75rem; padding-bottom: 0.6rem;
+  border-bottom: 1px solid #1d2128;
+}
+.admin-page-header h2 { margin: 0; font-size: 1.05rem; color: #f0f2f5; }
+.admin-page-header .admin-page-subtitle {
+  color: #9aa0a6; font-size: 0.78rem; margin-top: 0.2rem;
+}
+.admin-page-header .admin-page-actions { display: flex; gap: 0.4rem; }
+.admin-empty {
+  background: #14171c; border: 1px dashed #2a3038; border-radius: 6px;
+  padding: 1.5rem; text-align: center; color: #9aa0a6;
+}
+.admin-empty strong { color: #d8dde3; display: block; margin-bottom: 0.3rem; }
+.admin-bulk-bar {
+  display: flex; align-items: center; gap: 0.6rem;
+  background: #14171c; border: 1px solid #232830; border-radius: 6px;
+  padding: 0.4rem 0.7rem; margin-bottom: 0.6rem; font-size: 0.8rem;
+  color: #9aa0a6;
+}
+.admin-topbar-search-results {
+  position: absolute; top: calc(100% + 4px); right: 0;
+  width: 360px; max-height: 360px; overflow-y: auto;
+  background: #14171c; border: 1px solid #2a3038; border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.45); z-index: 30;
+}
+.admin-search-result {
+  padding: 0.45rem 0.7rem; cursor: pointer; font-size: 0.82rem;
+  color: #d8dde3; border-bottom: 1px solid #1d2128;
+}
+.admin-search-result:hover, .admin-search-result.is-active { background: #232830; }
+.admin-search-result-kind {
+  font-size: 0.7rem; color: #6b7280; text-transform: uppercase;
+  letter-spacing: 0.05em; margin-right: 0.4rem;
+}
+.admin-search-empty { padding: 0.6rem 0.8rem; color: #6b7280; font-size: 0.8rem; }
+.admin-nav-link.is-active {
+  background: #232830; color: #f0f2f5;
+  border-left: 2px solid #4a8acb; padding-left: calc(0.6rem - 2px);
+}
+
 @media (max-width: 760px) {
   #admin-shell { grid-template-columns: 56px 1fr; }
   .admin-sidebar-brand, .admin-nav-group, .admin-nav-link { font-size: 0.72rem; }

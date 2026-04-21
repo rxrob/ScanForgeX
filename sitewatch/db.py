@@ -1454,6 +1454,10 @@ class Database:
         if date_to:
             where.append("COALESCE(s.completed_at, s.requested_at) <= ?")
             params.append(str(date_to))
+        if q:
+            term = f"%{q}%"
+            where.append("(a.name LIKE ? OR s.target LIKE ? OR s.scanner LIKE ?)")
+            params.extend([term, term, term])
         # Tenant isolation — admins/super_admin see everything; everyone
         # else only sees scans for assets they own (mirrors list_scans).
         clause, sp = self._tenant_clause(viewer_user_id, viewer_role, alias="a")

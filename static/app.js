@@ -14425,20 +14425,13 @@ function showOnboardResult(res) {
   const OWNED_ROUTES = new Set([
     "dashboard", "scans", "assets", "findings", "reports",
     "platform", "clients", "team", "alerts", "integrations",
+    "tasks", "auth-profiles", "schedules", "protection", "trust",
+    "scan-access", "zap-import",
   ]);
-  // Bridge map: admin route -> legacy section id (used by navigateTo()).
-  // Owned routes are intentionally NOT in this map. The legacy sections
-  // for assets / findings / reports remain available for deep-link
-  // workflows (#section-…) but the shell now owns the top-level routes.
-  const LEGACY_MAP = {
-    "tasks": "section-tasks",
-    "auth-profiles": "section-auth",
-    "schedules": "section-schedules",
-    "protection": "section-protection",
-    "trust": "section-trust",
-    "scan-access": "section-scan-access",
-    "zap-import": "section-zap",
-  };
+  // Phase 4: shell now owns every top-level admin route. The legacy
+  // section ids are still available as detail/edit fallbacks via
+  // LEGACY_DETAIL_MAP, but the primary list view is shell-rendered.
+  const LEGACY_MAP = {};
   // For owned routes that still benefit from a legacy detail screen
   // (e.g. open a tenant's scan history), this map is consulted by the
   // "Open" buttons rendered inside each owned view.
@@ -14564,7 +14557,7 @@ function showOnboardResult(res) {
   // ── Scans view (paginated, filterable) ──────────────────────
   const SCANS_STATE = {
     page: 1, page_size: 50,
-    filters: { status: "", scanner: "", mode: "", asset_id: "", client_id: "", owner_email: "", date_from: "", date_to: "" },
+    filters: { status: "", scanner: "", mode: "", asset_id: "", client_id: "", owner_email: "", date_from: "", date_to: "", q: "" },
     sort: "newest",
     cache: null,
     loading: false,
@@ -14665,10 +14658,11 @@ function showOnboardResult(res) {
     const tbody = document.getElementById("scans-tbody");
     if (!tbody) return;
     if (!scans.length) {
-      tbody.innerHTML = `<tr><td colspan="9" style="color:#9aa0a6;padding:0.8rem">No scans match these filters.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="11" style="padding:0">${_renderEmpty("No scans match", "Try clearing filters or widening the date range.", "")}</td></tr>`;
     } else {
       tbody.innerHTML = scans.map((s) => `
         <tr>
+          <td><input type="checkbox" class="js-bulk-row" data-id="${s.id}" /></td>
           <td style="color:#9aa0a6">#${s.id}</td>
           <td>${escapeHtml(s.target || s.asset_base_url || "—")}<div style="font-size:0.72rem;color:#6b7280">${escapeHtml(s.asset_name || "")}</div></td>
           <td>${escapeHtml(s.owner_email || "—")}</td>
@@ -14682,6 +14676,7 @@ function showOnboardResult(res) {
             <button class="admin-topbar-btn js-scan-open" data-id="${s.id}" data-asset="${s.asset_id}">Open</button>
           </td>
         </tr>`).join("");
+      _wireBulkBar("scans", "scans-tbody");
       tbody.querySelectorAll(".js-scan-open").forEach((b) => {
         b.onclick = () => {
           try { localStorage.setItem("sw_active_asset", String(b.dataset.asset)); } catch (_) {}
@@ -14707,15 +14702,24 @@ function showOnboardResult(res) {
     }
   }
 
+  const SCANS_FILTER_KEYS = ["status","scanner","mode","owner_email","asset_id","client_id","date_from","date_to","q"];
+  function _syncScansUrl() {
+    _writeRouteQuery("scans", { ...SCANS_STATE.filters, sort: SCANS_STATE.sort, page: SCANS_STATE.page, page_size: SCANS_STATE.page_size });
+  }
   function mountScans() {
     showOnlyView("admin-view-scans");
     const root = document.getElementById("admin-view-scans");
     if (!root) return;
+    if ("q" in (_parseRouteQuery())) SCANS_STATE.filters.q = SCANS_STATE.filters.q || "";
+    _hydrateFiltersFromUrl(SCANS_STATE, SCANS_FILTER_KEYS);
     root.innerHTML = `
+      ${_renderHeader("Scans", "Browse, filter, and inspect every scan across tenants.", "")}
       ${renderScansToolbar()}
+      ${_renderBulkBar("scans")}
       <div style="overflow-x:auto">
         <table class="admin-scans-table">
           <thead><tr>
+            <th style="width:24px"></th>
             <th>ID</th><th>Target / Asset</th><th>Tenant</th><th>Scanner</th><th>Mode</th>
             <th>Status</th><th>Requested</th><th>Completed</th><th style="text-align:right">Findings</th><th></th>
           </tr></thead>
@@ -14735,11 +14739,13 @@ function showOnboardResult(res) {
       SCANS_STATE.sort = document.getElementById("scans-f-sort").value;
       SCANS_STATE.page_size = parseInt(document.getElementById("scans-f-pagesize").value, 10) || 50;
       SCANS_STATE.page = 1;
+      _syncScansUrl();
       loadScans();
     };
     document.getElementById("scans-reset").onclick = () => {
-      SCANS_STATE.filters = { status: "", scanner: "", mode: "", asset_id: "", client_id: "", owner_email: "", date_from: "", date_to: "" };
+      SCANS_STATE.filters = { status: "", scanner: "", mode: "", asset_id: "", client_id: "", owner_email: "", date_from: "", date_to: "", q: "" };
       SCANS_STATE.sort = "newest"; SCANS_STATE.page = 1; SCANS_STATE.page_size = 50;
+      _syncScansUrl();
       mountScans();
     };
     loadScans();
@@ -14857,11 +14863,17 @@ function showOnboardResult(res) {
     }
   }
 
+  const ASSETS_FILTER_KEYS = ["q","verification_status","client_id","environment"];
+  function _syncAssetsUrl() {
+    _writeRouteQuery("assets", { ...ASSETS_STATE.filters, page: ASSETS_STATE.page, page_size: ASSETS_STATE.page_size });
+  }
   function mountAssets() {
     showOnlyView("admin-view-assets");
     const root = document.getElementById("admin-view-assets");
     if (!root) return;
+    _hydrateFiltersFromUrl(ASSETS_STATE, ASSETS_FILTER_KEYS);
     root.innerHTML = `
+      ${_renderHeader("Assets", "All assets registered for scanning, grouped by tenant.", "")}
       ${renderAssetsToolbar()}
       <div style="overflow-x:auto">
         <table class="admin-scans-table">
@@ -14881,11 +14893,13 @@ function showOnboardResult(res) {
       ASSETS_STATE.filters.client_id = document.getElementById("assets-f-client").value.trim();
       ASSETS_STATE.page_size = parseInt(document.getElementById("assets-f-pagesize").value, 10) || 50;
       ASSETS_STATE.page = 1;
+      _syncAssetsUrl();
       loadAssets();
     };
     document.getElementById("assets-reset").onclick = () => {
       ASSETS_STATE.filters = { q: "", verification_status: "", client_id: "", environment: "" };
       ASSETS_STATE.page = 1; ASSETS_STATE.page_size = 50;
+      _syncAssetsUrl();
       mountAssets();
     };
     loadAssets();
@@ -14969,10 +14983,11 @@ function showOnboardResult(res) {
     const tbody = document.getElementById("findings-tbody");
     if (!tbody) return;
     if (!items.length) {
-      tbody.innerHTML = `<tr><td colspan="9" style="color:#9aa0a6;padding:0.8rem">No findings match these filters.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" style="padding:0">${_renderEmpty("No findings match", "Try clearing the search box or relaxing severity/state filters.", "")}</td></tr>`;
     } else {
       tbody.innerHTML = items.map((f) => `
         <tr>
+          <td><input type="checkbox" class="js-bulk-row" data-id="${f.id}" /></td>
           <td style="color:#9aa0a6">#${f.id}</td>
           <td>${severityPill(f.severity)}</td>
           <td>${escapeHtml(f.title || "—")}<div style="font-size:0.72rem;color:#6b7280">${escapeHtml(f.url || "")}</div></td>
@@ -14985,6 +15000,7 @@ function showOnboardResult(res) {
             <button class="admin-topbar-btn js-finding-open" data-id="${f.id}" data-asset="${f.asset_id}" data-scan="${f.scan_id}">Open</button>
           </td>
         </tr>`).join("");
+      _wireBulkBar("findings", "findings-tbody");
       tbody.querySelectorAll(".js-finding-open").forEach((b) => {
         b.onclick = () => {
           try { localStorage.setItem("sw_active_asset", String(b.dataset.asset)); } catch (_) {}
@@ -15010,15 +15026,23 @@ function showOnboardResult(res) {
     }
   }
 
+  const FINDINGS_FILTER_KEYS = ["q","severity","remediation_status","client_id","asset_id","scanner"];
+  function _syncFindingsUrl() {
+    _writeRouteQuery("findings", { ...FINDINGS_STATE.filters, page: FINDINGS_STATE.page, page_size: FINDINGS_STATE.page_size });
+  }
   function mountFindings() {
     showOnlyView("admin-view-findings");
     const root = document.getElementById("admin-view-findings");
     if (!root) return;
+    _hydrateFiltersFromUrl(FINDINGS_STATE, FINDINGS_FILTER_KEYS);
     root.innerHTML = `
+      ${_renderHeader("Findings", "All findings across scans, with severity and remediation state.", "")}
       ${renderFindingsToolbar()}
+      ${_renderBulkBar("findings")}
       <div style="overflow-x:auto">
         <table class="admin-scans-table">
           <thead><tr>
+            <th style="width:24px"></th>
             <th>ID</th><th>Severity</th><th>Title</th><th>Asset</th><th>Client</th>
             <th>State</th><th>Assignee</th><th>Ticket</th><th></th>
           </tr></thead>
@@ -15035,11 +15059,13 @@ function showOnboardResult(res) {
       FINDINGS_STATE.filters.scanner = document.getElementById("findings-f-scanner").value;
       FINDINGS_STATE.page_size = parseInt(document.getElementById("findings-f-pagesize").value, 10) || 50;
       FINDINGS_STATE.page = 1;
+      _syncFindingsUrl();
       loadFindings();
     };
     document.getElementById("findings-reset").onclick = () => {
       FINDINGS_STATE.filters = { q: "", severity: "", remediation_status: "", client_id: "", asset_id: "", scanner: "" };
       FINDINGS_STATE.page = 1; FINDINGS_STATE.page_size = 50;
+      _syncFindingsUrl();
       mountFindings();
     };
     loadFindings();
@@ -15143,11 +15169,17 @@ function showOnboardResult(res) {
     }
   }
 
+  const REPORTS_FILTER_KEYS = ["q","client_id","asset_id","share_state"];
+  function _syncReportsUrl() {
+    _writeRouteQuery("reports", { ...REPORTS_STATE.filters, page: REPORTS_STATE.page, page_size: REPORTS_STATE.page_size });
+  }
   function mountReports() {
     showOnlyView("admin-view-reports");
     const root = document.getElementById("admin-view-reports");
     if (!root) return;
+    _hydrateFiltersFromUrl(REPORTS_STATE, REPORTS_FILTER_KEYS);
     root.innerHTML = `
+      ${_renderHeader("Reports", "Generated PDF/HTML reports across scans, with share state.", "")}
       ${renderReportsToolbar()}
       <div style="overflow-x:auto">
         <table class="admin-scans-table">
@@ -15166,11 +15198,13 @@ function showOnboardResult(res) {
       REPORTS_STATE.filters.share_state = document.getElementById("reports-f-share").value;
       REPORTS_STATE.page_size = parseInt(document.getElementById("reports-f-pagesize").value, 10) || 50;
       REPORTS_STATE.page = 1;
+      _syncReportsUrl();
       loadReports();
     };
     document.getElementById("reports-reset").onclick = () => {
       REPORTS_STATE.filters = { q: "", client_id: "", asset_id: "", share_state: "" };
       REPORTS_STATE.page = 1; REPORTS_STATE.page_size = 50;
+      _syncReportsUrl();
       mountReports();
     };
     loadReports();
@@ -15218,6 +15252,13 @@ function showOnboardResult(res) {
       else if (route === "team") mountTeam();
       else if (route === "alerts") mountAlerts();
       else if (route === "integrations") mountIntegrations();
+      else if (route === "tasks") mountTasks();
+      else if (route === "auth-profiles") mountAuthProfiles();
+      else if (route === "schedules") mountSchedules();
+      else if (route === "protection") mountProtection();
+      else if (route === "trust") mountTrust();
+      else if (route === "scan-access") mountScanAccess();
+      else if (route === "zap-import") mountZapImport();
     } else {
       bridgeToLegacy(route);
     }
@@ -15227,6 +15268,7 @@ function showOnboardResult(res) {
     if (window._adminShellInit) return;
     window._adminShellInit = true;
     window.addEventListener("hashchange", handleRouteChange);
+    _wireGlobalSearch();
     const exitBtn = document.getElementById("admin-topbar-exit");
     if (exitBtn) exitBtn.onclick = () => {
       window.location.hash = "#section-welcome";
@@ -15283,12 +15325,205 @@ function showOnboardResult(res) {
     try { return new Date(s).toLocaleString(); } catch (e) { return String(s); }
   };
 
-  function _bridgeOpen(route) {
+  function _bridgeOpen(routeOrId) {
     // Switch back to the legacy SPA on the matching section so the user
     // gets the existing settings / detail UI (not rebuilt in this phase).
-    const legacyId = LEGACY_DETAIL_MAP[route];
+    const legacyId = LEGACY_DETAIL_MAP[routeOrId] || PHASE4_LEGACY_DETAIL[routeOrId] || routeOrId;
     setShellMode(false);
     if (legacyId && typeof navigateTo === "function") navigateTo(legacyId);
+  }
+
+  // Phase 4 legacy detail/edit fallbacks for the 7 newly migrated routes.
+  // Each one points at a still-existing legacy section that handles
+  // creation/editing flows we intentionally did not rebuild.
+  const PHASE4_LEGACY_DETAIL = {
+    "tasks": "section-tasks",
+    "auth-profiles": "section-auth",
+    "schedules": "section-schedules",
+    "protection": "section-protection",
+    "trust": "section-trust",
+    "scan-access": "section-scan-access",
+    "zap-import": "section-zap",
+  };
+
+  // ---- Phase 4 polish helpers ---------------------------------------
+  function _renderHeader(title, subtitle, actionsHtml) {
+    return `<div class="admin-page-header">
+      <div>
+        <h2>${_esc(title)}</h2>
+        ${subtitle ? `<div class="admin-page-subtitle">${_esc(subtitle)}</div>` : ""}
+      </div>
+      <div class="admin-page-actions">${actionsHtml || ""}</div>
+    </div>`;
+  }
+  function _renderEmpty(title, body, ctaHtml) {
+    return `<div class="admin-empty">
+      <strong>${_esc(title)}</strong>
+      <div>${_esc(body || "")}</div>
+      ${ctaHtml ? `<div style="margin-top:0.6rem">${ctaHtml}</div>` : ""}
+    </div>`;
+  }
+  function _renderBulkBar(scope) {
+    // Disabled placeholder — Phase 4 ships UI scaffolding only.
+    return `<div class="admin-bulk-bar" id="${scope}-bulk-bar">
+      <input type="checkbox" id="${scope}-bulk-all" />
+      <label for="${scope}-bulk-all" style="cursor:pointer">Select all on page</label>
+      <span id="${scope}-bulk-count">0 selected</span>
+      <span style="flex:1"></span>
+      <button class="admin-topbar-btn" id="${scope}-bulk-actions" disabled title="Bulk actions ship in a follow-up">Bulk actions ▾</button>
+    </div>`;
+  }
+  function _wireBulkBar(scope, tbodyId) {
+    const all = document.getElementById(`${scope}-bulk-all`);
+    const count = document.getElementById(`${scope}-bulk-count`);
+    const btn = document.getElementById(`${scope}-bulk-actions`);
+    const tbody = document.getElementById(tbodyId);
+    if (!all || !count || !btn || !tbody) return;
+    function refresh() {
+      const boxes = tbody.querySelectorAll("input.js-bulk-row");
+      const checked = tbody.querySelectorAll("input.js-bulk-row:checked");
+      count.textContent = `${checked.length} selected`;
+      btn.disabled = checked.length === 0;
+      all.checked = boxes.length > 0 && checked.length === boxes.length;
+    }
+    all.onchange = () => {
+      tbody.querySelectorAll("input.js-bulk-row").forEach((b) => { b.checked = all.checked; });
+      refresh();
+    };
+    // tbody is reused across renders — guard against listener accumulation.
+    if (!tbody._bulkWired) {
+      tbody.addEventListener("change", (ev) => {
+        if (ev.target && ev.target.classList && ev.target.classList.contains("js-bulk-row")) {
+          // Pull current refs each time — counters live in DOM by id.
+          const c = document.getElementById(`${scope}-bulk-count`);
+          const b = document.getElementById(`${scope}-bulk-actions`);
+          const a = document.getElementById(`${scope}-bulk-all`);
+          if (!c || !b || !a) return;
+          const boxes = tbody.querySelectorAll("input.js-bulk-row");
+          const checked = tbody.querySelectorAll("input.js-bulk-row:checked");
+          c.textContent = `${checked.length} selected`;
+          b.disabled = checked.length === 0;
+          a.checked = boxes.length > 0 && checked.length === boxes.length;
+        }
+      });
+      tbody._bulkWired = true;
+    }
+    refresh();
+  }
+  function _parseRouteQuery() {
+    const h = window.location.hash || "";
+    const i = h.indexOf("?");
+    if (i < 0) return {};
+    const p = new URLSearchParams(h.slice(i + 1));
+    const out = {};
+    p.forEach((v, k) => { out[k] = v; });
+    return out;
+  }
+  function _writeRouteQuery(route, params) {
+    const p = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v === "" || v == null) return;
+      p.set(k, String(v));
+    });
+    const qs = p.toString();
+    const next = `#/${route}${qs ? "?" + qs : ""}`;
+    if (window.location.hash !== next) {
+      // Replace, not push — avoids polluting browser history with every
+      // filter tweak. The user can still copy the URL to share state.
+      history.replaceState(null, "", next);
+    }
+  }
+  function _hydrateFiltersFromUrl(state, allowedKeys) {
+    const q = _parseRouteQuery();
+    let touched = false;
+    allowedKeys.forEach((k) => {
+      if (k in q) { state.filters[k] = q[k]; touched = true; }
+    });
+    if (q.page) { state.page = parseInt(q.page, 10) || 1; touched = true; }
+    if (q.page_size) { state.page_size = parseInt(q.page_size, 10) || 50; touched = true; }
+    if (q.sort && "sort" in state) { state.sort = q.sort; touched = true; }
+    return touched;
+  }
+
+  // ---- Global search launcher ---------------------------------------
+  let _searchSeq = 0;
+  let _searchTimer = null;
+  async function _runGlobalSearch(term) {
+    const seq = ++_searchSeq;
+    const box = document.getElementById("admin-topbar-search-results");
+    if (!box) return;
+    if (!term || term.length < 2) { box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
+    box.innerHTML = `<div class="admin-search-empty">Searching…</div>`;
+    const enc = encodeURIComponent(term);
+    // Hit four lightweight list endpoints in parallel; ignore failures.
+    const [aRes, cRes, sRes, fRes] = await Promise.allSettled([
+      api(`/api/assets/list?q=${enc}&page=1&page_size=5`),
+      api(`/api/clients/list?q=${enc}&page=1&page_size=5`),
+      api(`/api/scans/list?q=${enc}&page=1&page_size=5`),
+      api(`/api/findings/list?q=${enc}&page=1&page_size=5`),
+    ]);
+    if (seq !== _searchSeq) return; // a newer query has superseded us
+    const assets = (aRes.status === "fulfilled" && aRes.value?.assets) || [];
+    const clients = (cRes.status === "fulfilled" && cRes.value?.clients) || [];
+    const scans = (sRes.status === "fulfilled" && sRes.value?.scans) || [];
+    const findings = (fRes.status === "fulfilled" && fRes.value?.findings) || [];
+    const blocks = [];
+    assets.slice(0, 5).forEach((a) => blocks.push({
+      kind: "asset", label: `${a.name || a.base_url || "Asset"} #${a.id}`,
+      href: `#/assets?q=${enc}`, asset: a.id,
+    }));
+    clients.slice(0, 5).forEach((c) => blocks.push({
+      kind: "client", label: `${c.name || "Client"} #${c.id}`,
+      href: `#/clients`, client: c.id,
+    }));
+    scans.slice(0, 5).forEach((s) => blocks.push({
+      kind: "scan", label: `Scan #${s.id} · ${s.target || s.asset_name || ""}`,
+      href: `#/scans?q=${enc}`, scan: s.id,
+    }));
+    findings.slice(0, 5).forEach((f) => blocks.push({
+      kind: "finding", label: `${f.severity || "?"} · ${f.title || ""}`.slice(0, 80),
+      href: `#/findings?q=${enc}`,
+    }));
+    if (!blocks.length) {
+      box.innerHTML = `<div class="admin-search-empty">No matches for “${_esc(term)}”.</div>`;
+      return;
+    }
+    box.innerHTML = blocks.map((b, idx) => `
+      <div class="admin-search-result${idx === 0 ? " is-active" : ""}" data-href="${_esc(b.href)}">
+        <span class="admin-search-result-kind">${b.kind}</span>${_esc(b.label)}
+      </div>`).join("");
+    box.querySelectorAll(".admin-search-result").forEach((el) => {
+      el.onclick = () => {
+        const href = el.getAttribute("data-href");
+        box.hidden = true;
+        const inp = document.getElementById("admin-topbar-search");
+        if (inp) inp.value = "";
+        if (href) window.location.hash = href;
+      };
+    });
+  }
+  function _wireGlobalSearch() {
+    const inp = document.getElementById("admin-topbar-search");
+    const box = document.getElementById("admin-topbar-search-results");
+    if (!inp || inp._wired) return;
+    inp._wired = true;
+    inp.addEventListener("input", () => {
+      const v = inp.value.trim();
+      clearTimeout(_searchTimer);
+      _searchTimer = setTimeout(() => _runGlobalSearch(v), 180);
+    });
+    inp.addEventListener("focus", () => {
+      if (inp.value.trim().length >= 2) box.hidden = false;
+    });
+    document.addEventListener("click", (ev) => {
+      if (!box) return;
+      if (ev.target === inp || box.contains(ev.target)) return;
+      box.hidden = true;
+    });
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") { box.hidden = true; inp.blur(); }
+    });
   }
 
   function _renderPager(elId, state, reload) {
@@ -15611,10 +15846,328 @@ function showOnboardResult(res) {
     document.getElementById("integrations-open-legacy").onclick = () => _bridgeOpen("integrations");
   }
 
+  // ── Phase 4: Tasks ─────────────────────────────────────────────────
+  // Each new mount keeps the same shell pattern: header, toolbar (or
+  // status row), table or summary cards, _bridgeOpen() fallback for
+  // detail/edit flows that still live in the legacy SPA.
+
+  const TASKS_STATE = { loading: false };
+
+  async function mountTasks() {
+    showOnlyView("admin-view-tasks");
+    const root = document.getElementById("admin-view-tasks");
+    if (!root) return;
+    root.innerHTML = `
+      ${_renderHeader("Tasks", "Background scan and report jobs queued or running across the cluster.",
+        `<button class="admin-topbar-btn" id="tasks-refresh">Refresh</button>
+         <button class="admin-topbar-btn" id="tasks-legacy">Open legacy →</button>`)}
+      <div id="tasks-body"><p class="admin-view-loading">Loading tasks…</p></div>`;
+    document.getElementById("tasks-refresh").onclick = () => mountTasks();
+    document.getElementById("tasks-legacy").onclick = () => _bridgeOpen("tasks");
+    let data = {};
+    try {
+      data = await api("/api/jobs");
+    } catch (e) {
+      document.getElementById("tasks-body").innerHTML =
+        `<div class="admin-empty"><strong>Failed to load tasks</strong><div>${_esc(e?.message || e)}</div></div>`;
+      return;
+    }
+    const jobs = data.jobs || data.items || [];
+    if (!jobs.length) {
+      document.getElementById("tasks-body").innerHTML = _renderEmpty(
+        "No background tasks", "When scans or reports are running you'll see them tracked here.", "");
+      return;
+    }
+    const rows = jobs.map((j) => `
+      <tr>
+        <td style="color:#9aa0a6">#${_esc(j.id || "")}</td>
+        <td>${_esc(j.kind || j.type || "—")}</td>
+        <td>${_esc(j.target || j.asset_name || "—")}</td>
+        <td>${_esc(j.status || "—")}</td>
+        <td>${_esc(j.progress != null ? String(j.progress) : "—")}</td>
+        <td style="font-size:0.78rem;color:#9aa0a6">${_fmtTime(j.started_at || j.created_at)}</td>
+        <td style="font-size:0.78rem;color:#9aa0a6">${_fmtTime(j.updated_at || j.finished_at)}</td>
+      </tr>`).join("");
+    document.getElementById("tasks-body").innerHTML = `
+      <div style="overflow-x:auto"><table class="admin-scans-table">
+        <thead><tr><th>ID</th><th>Kind</th><th>Target</th><th>Status</th><th>Progress</th><th>Started</th><th>Updated</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>`;
+  }
+
+  // ── Phase 4: Auth Profiles ─────────────────────────────────────────
+  async function mountAuthProfiles() {
+    showOnlyView("admin-view-auth-profiles");
+    const root = document.getElementById("admin-view-auth-profiles");
+    if (!root) return;
+    root.innerHTML = `
+      ${_renderHeader("Auth Profiles", "Login/credential profiles attached to scans for authenticated crawls.",
+        `<button class="admin-topbar-btn" id="auth-refresh">Refresh</button>
+         <button class="admin-topbar-btn" id="auth-legacy">Manage in legacy →</button>`)}
+      <div id="auth-body"><p class="admin-view-loading">Loading auth profiles…</p></div>`;
+    document.getElementById("auth-refresh").onclick = () => mountAuthProfiles();
+    document.getElementById("auth-legacy").onclick = () => _bridgeOpen("auth-profiles");
+    let data = {};
+    try { data = await api("/api/auth-profiles"); }
+    catch (e) {
+      document.getElementById("auth-body").innerHTML =
+        `<div class="admin-empty"><strong>Failed to load</strong><div>${_esc(e?.message || e)}</div></div>`;
+      return;
+    }
+    const items = data.profiles || data.items || [];
+    if (!items.length) {
+      document.getElementById("auth-body").innerHTML = _renderEmpty(
+        "No auth profiles yet",
+        "Authenticated scans need a login profile. Create one in the legacy view.",
+        `<button class="admin-topbar-btn" onclick="document.getElementById('auth-legacy').click()">Open legacy</button>`);
+      return;
+    }
+    const rows = items.map((p) => `
+      <tr>
+        <td style="color:#9aa0a6">#${_esc(p.id)}</td>
+        <td>${_esc(p.name || "—")}</td>
+        <td>${_esc(p.method || p.kind || "—")}</td>
+        <td>${_esc(p.asset_name || (p.asset_id ? `asset ${p.asset_id}` : "—"))}</td>
+        <td>${_esc(p.owner_email || "—")}</td>
+        <td style="font-size:0.78rem;color:#9aa0a6">${_fmtTime(p.updated_at || p.created_at)}</td>
+      </tr>`).join("");
+    document.getElementById("auth-body").innerHTML = `
+      <div style="overflow-x:auto"><table class="admin-scans-table">
+        <thead><tr><th>ID</th><th>Name</th><th>Method</th><th>Asset</th><th>Owner</th><th>Updated</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>`;
+  }
+
+  // ── Phase 4: Schedules ─────────────────────────────────────────────
+  async function mountSchedules() {
+    showOnlyView("admin-view-schedules");
+    const root = document.getElementById("admin-view-schedules");
+    if (!root) return;
+    root.innerHTML = `
+      ${_renderHeader("Schedules", "Recurring scan schedules across all assets.",
+        `<button class="admin-topbar-btn" id="sched-refresh">Refresh</button>
+         <button class="admin-topbar-btn" id="sched-legacy">Manage in legacy →</button>`)}
+      <div id="sched-body"><p class="admin-view-loading">Loading schedules…</p></div>`;
+    document.getElementById("sched-refresh").onclick = () => mountSchedules();
+    document.getElementById("sched-legacy").onclick = () => _bridgeOpen("schedules");
+    let data = {};
+    try { data = await api("/api/schedules"); }
+    catch (e) {
+      document.getElementById("sched-body").innerHTML =
+        `<div class="admin-empty"><strong>Failed to load</strong><div>${_esc(e?.message || e)}</div></div>`;
+      return;
+    }
+    const items = data.schedules || data.items || [];
+    if (!items.length) {
+      document.getElementById("sched-body").innerHTML = _renderEmpty(
+        "No schedules", "Set up recurring scans from the legacy schedule editor.", "");
+      return;
+    }
+    const rows = items.map((s) => `
+      <tr>
+        <td style="color:#9aa0a6">#${_esc(s.id)}</td>
+        <td>${_esc(s.asset_name || (s.asset_id ? `asset ${s.asset_id}` : "—"))}</td>
+        <td>${_esc(s.cadence || s.cron || "—")}</td>
+        <td>${_esc(s.scanner || "—")}</td>
+        <td>${s.enabled ? '<span class="admin-pill is-ok">enabled</span>' : '<span class="admin-pill">paused</span>'}</td>
+        <td style="font-size:0.78rem;color:#9aa0a6">${_fmtTime(s.next_run_at || s.next_at)}</td>
+        <td style="font-size:0.78rem;color:#9aa0a6">${_fmtTime(s.last_run_at || s.last_at)}</td>
+      </tr>`).join("");
+    document.getElementById("sched-body").innerHTML = `
+      <div style="overflow-x:auto"><table class="admin-scans-table">
+        <thead><tr><th>ID</th><th>Asset</th><th>Cadence</th><th>Scanner</th><th>Status</th><th>Next run</th><th>Last run</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>`;
+  }
+
+  // ── Phase 4: Protection ────────────────────────────────────────────
+  async function mountProtection() {
+    showOnlyView("admin-view-protection");
+    const root = document.getElementById("admin-view-protection");
+    if (!root) return;
+    root.innerHTML = `
+      ${_renderHeader("Protection", "Live protection status, recent blocks, and recommendations.",
+        `<button class="admin-topbar-btn" id="prot-refresh">Refresh</button>
+         <button class="admin-topbar-btn" id="prot-legacy">Open legacy →</button>`)}
+      <div id="prot-body"><p class="admin-view-loading">Loading protection…</p></div>`;
+    document.getElementById("prot-refresh").onclick = () => mountProtection();
+    document.getElementById("prot-legacy").onclick = () => _bridgeOpen("protection");
+    const [statusR, blocksR, recsR] = await Promise.allSettled([
+      api("/api/protection/status"),
+      api("/api/protection/blocks"),
+      api("/api/protection/recommendations"),
+    ]);
+    const status = (statusR.status === "fulfilled" && statusR.value) || {};
+    const blocks = ((blocksR.status === "fulfilled" && blocksR.value) || {}).blocks || [];
+    const recs = ((recsR.status === "fulfilled" && recsR.value) || {}).recommendations || [];
+    const blockRows = blocks.slice(0, 50).map((b) => `
+      <tr>
+        <td style="font-size:0.78rem;color:#9aa0a6">${_fmtTime(b.at || b.timestamp)}</td>
+        <td>${_esc(b.ip || b.source || "—")}</td>
+        <td>${_esc(b.rule || b.reason || "—")}</td>
+        <td>${_esc(b.target || b.path || "—")}</td>
+      </tr>`).join("") || `<tr><td colspan="4" style="padding:0">${_renderEmpty("No recent blocks", "Nothing has tripped a protection rule recently.", "")}</td></tr>`;
+    const recRows = recs.slice(0, 20).map((r) => `
+      <li><strong>${_esc(r.title || r.id || "—")}</strong> — ${_esc(r.summary || r.body || "")}</li>`).join("")
+      || "<li>No recommendations right now.</li>";
+    document.getElementById("prot-body").innerHTML = `
+      <div class="admin-kpi-grid">
+        <div class="admin-kpi"><div class="admin-kpi-label">Status</div><div class="admin-kpi-value">${_esc(status.state || status.status || "—")}</div><div class="admin-kpi-sub">${_esc(status.summary || "")}</div></div>
+        <div class="admin-kpi"><div class="admin-kpi-label">Blocks (24h)</div><div class="admin-kpi-value">${(status.blocks_24h ?? blocks.length).toLocaleString()}</div></div>
+        <div class="admin-kpi"><div class="admin-kpi-label">Recommendations</div><div class="admin-kpi-value">${recs.length.toLocaleString()}</div></div>
+      </div>
+      <div class="admin-card"><h3>Recent blocks</h3>
+        <div style="overflow-x:auto"><table class="admin-scans-table">
+          <thead><tr><th>When</th><th>Source</th><th>Rule</th><th>Target</th></tr></thead>
+          <tbody>${blockRows}</tbody>
+        </table></div>
+      </div>
+      <div class="admin-card"><h3>Recommendations</h3><ul style="margin:0;padding-left:1.2rem">${recRows}</ul></div>`;
+  }
+
+  // ── Phase 4: Trust ─────────────────────────────────────────────────
+  async function mountTrust() {
+    showOnlyView("admin-view-trust");
+    const root = document.getElementById("admin-view-trust");
+    if (!root) return;
+    root.innerHTML = `
+      ${_renderHeader("Trust", "Trust scorecard, compliance posture, and weekly snapshot.",
+        `<button class="admin-topbar-btn" id="trust-refresh">Refresh</button>
+         <button class="admin-topbar-btn" id="trust-legacy">Open legacy →</button>`)}
+      <div id="trust-body"><p class="admin-view-loading">Loading trust…</p></div>`;
+    document.getElementById("trust-refresh").onclick = () => mountTrust();
+    document.getElementById("trust-legacy").onclick = () => _bridgeOpen("trust");
+    const [scR, comR, snR, wkR] = await Promise.allSettled([
+      api("/api/trust/scorecard"), api("/api/trust/compliance"),
+      api("/api/trust/snapshot"), api("/api/trust/weekly"),
+    ]);
+    const sc = (scR.status === "fulfilled" && scR.value) || {};
+    const com = (comR.status === "fulfilled" && comR.value) || {};
+    const sn = (snR.status === "fulfilled" && snR.value) || {};
+    const wk = (wkR.status === "fulfilled" && wkR.value) || {};
+    const grade = sc.grade || sc.letter || "—";
+    const score = sc.score != null ? sc.score : (sn.score != null ? sn.score : "—");
+    const frameworks = (com.frameworks || com.items || []);
+    const frameworkRows = frameworks.slice(0, 25).map((f) => `
+      <tr>
+        <td>${_esc(f.framework || f.name || "—")}</td>
+        <td>${_esc(f.status || (f.passing != null ? (f.passing ? "passing" : "gaps") : "—"))}</td>
+        <td>${_esc(f.score != null ? String(f.score) : "—")}</td>
+      </tr>`).join("") || `<tr><td colspan="3" style="padding:0">${_renderEmpty("No frameworks", "No compliance frameworks tracked yet.", "")}</td></tr>`;
+    document.getElementById("trust-body").innerHTML = `
+      <div class="admin-kpi-grid">
+        <div class="admin-kpi"><div class="admin-kpi-label">Grade</div><div class="admin-kpi-value">${_esc(grade)}</div></div>
+        <div class="admin-kpi"><div class="admin-kpi-label">Score</div><div class="admin-kpi-value">${_esc(String(score))}</div></div>
+        <div class="admin-kpi"><div class="admin-kpi-label">This week's delta</div><div class="admin-kpi-value">${_esc(String(wk.delta != null ? wk.delta : "—"))}</div><div class="admin-kpi-sub">${_esc(wk.summary || "")}</div></div>
+      </div>
+      <div class="admin-card"><h3>Compliance frameworks</h3>
+        <div style="overflow-x:auto"><table class="admin-scans-table">
+          <thead><tr><th>Framework</th><th>Status</th><th>Score</th></tr></thead>
+          <tbody>${frameworkRows}</tbody>
+        </table></div>
+      </div>`;
+  }
+
+  // ── Phase 4: Scan Access ───────────────────────────────────────────
+  async function mountScanAccess() {
+    showOnlyView("admin-view-scan-access");
+    const root = document.getElementById("admin-view-scan-access");
+    if (!root) return;
+    root.innerHTML = `
+      ${_renderHeader("Scan Access", "Per-user secret used to bypass protection during scans.",
+        `<button class="admin-topbar-btn" id="sa-refresh">Refresh</button>
+         <button class="admin-topbar-btn" id="sa-rotate">Rotate secret</button>`)}
+      <div id="sa-body"><p class="admin-view-loading">Loading…</p></div>`;
+    async function load() {
+      let data = {};
+      try { data = await api("/api/scan-access"); }
+      catch (e) {
+        document.getElementById("sa-body").innerHTML =
+          `<div class="admin-empty"><strong>Failed to load</strong><div>${_esc(e?.message || e)}</div></div>`;
+        return;
+      }
+      const snippets = data.snippets || {};
+      const snippetRows = Object.entries(snippets).map(([k, v]) =>
+        `<div class="admin-card"><h3>${_esc(k)}</h3><pre style="white-space:pre-wrap;color:#d8dde3;background:#0e1115;padding:0.7rem;border-radius:4px;overflow-x:auto">${_esc(typeof v === "string" ? v : JSON.stringify(v, null, 2))}</pre></div>`).join("");
+      document.getElementById("sa-body").innerHTML = `
+        <div class="admin-card">
+          <h3>Bypass header</h3>
+          <p style="color:#9aa0a6">Add this header to requests during scans so protection rules don't block traffic.</p>
+          <p><code>${_esc(data.header_name || "X-SiteWatch-Scan")}: ${_esc(data.secret || "—")}</code></p>
+        </div>
+        ${snippetRows || ""}`;
+    }
+    document.getElementById("sa-refresh").onclick = load;
+    document.getElementById("sa-rotate").onclick = async () => {
+      if (!confirm("Rotate the scan-access secret? Existing scripts using the old value will stop bypassing protection.")) return;
+      try {
+        await api("/api/scan-access/regenerate", { method: "POST" });
+        await load();
+      } catch (e) { alert("Rotate failed: " + (e?.message || e)); }
+    };
+    load();
+  }
+
+  // ── Phase 4: ZAP Import ────────────────────────────────────────────
+  function mountZapImport() {
+    showOnlyView("admin-view-zap-import");
+    const root = document.getElementById("admin-view-zap-import");
+    if (!root) return;
+    root.innerHTML = `
+      ${_renderHeader("ZAP Import",
+        "Import OWASP ZAP scan reports as findings for an existing asset.", "")}
+      <div class="admin-card">
+        <p style="color:#9aa0a6">Paste a ZAP JSON report below and pick the asset to attach the findings to.
+          Findings are created as new scan records owned by the selected asset.</p>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;margin-bottom:0.6rem">
+          <label style="display:flex;flex-direction:column;font-size:0.78rem;color:#9aa0a6">Asset ID
+            <input id="zap-asset-id" type="number" min="1" class="admin-topbar-search" />
+          </label>
+          <label style="display:flex;flex-direction:column;font-size:0.78rem;color:#9aa0a6">Scanner label (optional)
+            <input id="zap-label" type="text" class="admin-topbar-search" placeholder="zap" />
+          </label>
+        </div>
+        <textarea id="zap-json" rows="12" placeholder="Paste ZAP JSON…"
+          style="width:100%;background:#0e1115;border:1px solid #2a3038;color:#d8dde3;border-radius:4px;padding:0.6rem;font-family:monospace;font-size:0.78rem"></textarea>
+        <div style="display:flex;gap:0.5rem;margin-top:0.6rem;align-items:center">
+          <button class="admin-topbar-btn" id="zap-import-btn">Import</button>
+          <button class="admin-topbar-btn" id="zap-legacy-btn">Open legacy importer →</button>
+          <span id="zap-status" style="color:#9aa0a6;font-size:0.8rem"></span>
+        </div>
+      </div>`;
+    document.getElementById("zap-legacy-btn").onclick = () => _bridgeOpen("zap-import");
+    document.getElementById("zap-import-btn").onclick = async () => {
+      const status = document.getElementById("zap-status");
+      const aid = parseInt(document.getElementById("zap-asset-id").value, 10);
+      const raw = document.getElementById("zap-json").value.trim();
+      if (!aid || !raw) { status.textContent = "Asset ID and JSON are both required."; return; }
+      let parsed;
+      try { parsed = JSON.parse(raw); }
+      catch (e) { status.textContent = "Invalid JSON: " + e.message; return; }
+      status.textContent = "Importing…";
+      try {
+        const res = await api("/api/zap-import", {
+          method: "POST",
+          body: JSON.stringify({
+            asset_id: aid,
+            label: document.getElementById("zap-label").value.trim() || undefined,
+            report: parsed,
+          }),
+        });
+        const n = res?.imported ?? res?.findings_created ?? "?";
+        status.textContent = `Imported ${n} finding(s). Scan #${res?.scan_id ?? "—"}.`;
+      } catch (e) {
+        status.textContent = "Import failed: " + (e?.message || e);
+      }
+    };
+  }
+
   // Expose for debugging.
   window._adminShell = {
     handleRouteChange, setShellMode,
     mountDashboard, mountScans, mountAssets, mountFindings, mountReports,
     mountPlatform, mountClients, mountTeam, mountAlerts, mountIntegrations,
+    mountTasks, mountAuthProfiles, mountSchedules, mountProtection,
+    mountTrust, mountScanAccess, mountZapImport,
   };
 })();

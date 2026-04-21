@@ -5972,6 +5972,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             mode=_q("mode"),
             date_from=_q("date_from"),
             date_to=_q("date_to"),
+            q=_q("q"),
             sort=sort,
             page=page,
             page_size=page_size,

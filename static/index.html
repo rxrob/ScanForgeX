@@ -194,7 +194,10 @@
       <header id="admin-topbar">
         <div class="admin-topbar-title" id="admin-topbar-title">Dashboard</div>
         <div class="admin-topbar-spacer"></div>
-        <input type="search" class="admin-topbar-search" id="admin-topbar-search" placeholder="Search (coming soon)" disabled />
+        <div class="admin-topbar-search-wrap" style="position:relative">
+          <input type="search" class="admin-topbar-search" id="admin-topbar-search" placeholder="Quick jump… (assets / scans / clients)" autocomplete="off" />
+          <div id="admin-topbar-search-results" class="admin-topbar-search-results" hidden></div>
+        </div>
         <span class="admin-topbar-user" id="admin-topbar-user">—</span>
         <button type="button" class="admin-topbar-btn" id="admin-topbar-exit" title="Return to legacy view">Exit</button>
         <button type="button" class="admin-topbar-btn" id="admin-topbar-logout">Sign out</button>
@@ -231,6 +234,27 @@
         </section>
         <section id="admin-view-integrations" class="admin-view" hidden>
           <p class="admin-view-loading">Loading integrations…</p>
+        </section>
+        <section id="admin-view-tasks" class="admin-view" hidden>
+          <p class="admin-view-loading">Loading tasks…</p>
+        </section>
+        <section id="admin-view-auth-profiles" class="admin-view" hidden>
+          <p class="admin-view-loading">Loading auth profiles…</p>
+        </section>
+        <section id="admin-view-schedules" class="admin-view" hidden>
+          <p class="admin-view-loading">Loading schedules…</p>
+        </section>
+        <section id="admin-view-protection" class="admin-view" hidden>
+          <p class="admin-view-loading">Loading protection…</p>
+        </section>
+        <section id="admin-view-trust" class="admin-view" hidden>
+          <p class="admin-view-loading">Loading trust…</p>
+        </section>
+        <section id="admin-view-scan-access" class="admin-view" hidden>
+          <p class="admin-view-loading">Loading scan access…</p>
+        </section>
+        <section id="admin-view-zap-import" class="admin-view" hidden>
+          <p class="admin-view-loading">Loading ZAP import…</p>
         </section>
       </main>
     </div>

@@ -304,7 +304,8 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL DEFAULT 'viewer',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    scan_bypass_secret TEXT
+    scan_bypass_secret TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -670,6 +671,7 @@ class Database:
             )
             self._migrate_super_admin_and_owner_backfill(connection)
             self._migrate_scan_bypass_column(connection)
+            self._migrate_user_is_active_column(connection)
             connection.commit()
 
     def _migrate_scan_bypass_column(self, connection: sqlite3.Connection) -> None:
@@ -683,6 +685,18 @@ class Database:
         cols = {row["name"] for row in connection.execute("PRAGMA table_info(users)")}
         if "scan_bypass_secret" not in cols:
             connection.execute("ALTER TABLE users ADD COLUMN scan_bypass_secret TEXT")
+
+    def _migrate_user_is_active_column(self, connection: sqlite3.Connection) -> None:
+        """Add the is_active flag to users for super_admin suspend/reactivate.
+
+        Stored on users (rather than a separate suspensions table) because the
+        platform model treats one user row = one tenant: when the platform
+        operator suspends a tenant, every login by that user must immediately
+        fail. Defaults to 1 so existing accounts stay enabled across upgrades.
+        """
+        cols = {row["name"] for row in connection.execute("PRAGMA table_info(users)")}
+        if "is_active" not in cols:
+            connection.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
 
     def _migrate_super_admin_and_owner_backfill(self, connection: sqlite3.Connection) -> None:
         """Tenant-isolation migration.
@@ -5464,6 +5478,13 @@ class Database:
                 return None
             if not self._verify_password(password, row["password_hash"]):
                 return None
+            # Suspended tenants cannot sign in; the password check above is
+            # done first so the response time doesn't reveal account status.
+            try:
+                if int(row["is_active"] or 0) == 0:
+                    return None
+            except (KeyError, IndexError, TypeError):
+                pass
             return self._safe_user(row)
 
     def create_session(self, user_id: int) -> str:
@@ -5583,6 +5604,213 @@ class Database:
             cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             conn.commit()
             return cur.rowcount > 0
+
+    # ── Platform-admin tenant operations ─────────────────────────────
+    # super_admin uses these to onboard, suspend, reactivate and purge
+    # whole tenants. Each tenant == one user row (with the assets they
+    # own as their workspace). Suspend just flips is_active so login is
+    # rejected; purge cascades through every table that anchors data on
+    # the tenant's assets, then deletes the user.
+
+    def set_user_active(self, user_id: int, active: bool) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?",
+                (1 if active else 0, utc_now(), user_id),
+            )
+            if not active:
+                # Force the suspended user out of any active session.
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def purge_tenant(self, user_id: int) -> dict[str, int]:
+        """Cascade-delete every asset owned by the user plus the user.
+
+        Mirrors delete_demo_workspace's cascade order so we don't leave
+        orphaned scan/finding/event/share/schedule rows behind. Returns
+        a count map for the audit log so the operator can see what was
+        actually removed (assets/scans/findings/etc).
+        """
+        counts = {"assets": 0, "scans": 0, "findings": 0, "pages": 0,
+                  "scan_artifacts": 0, "scan_events": 0,
+                  "report_branding": 0, "alerts": 0, "report_shares": 0,
+                  "scan_schedules": 0, "user": 0, "sessions": 0,
+                  "audit_log": 0, "notification_channels": 0,
+                  "client_members": 0, "clients": 0,
+                  "finding_comments": 0, "finding_status_history": 0,
+                  "trust_snapshots": 0, "client_invites": 0,
+                  "client_sessions": 0}
+        with self._lock, self._connect() as connection:
+            asset_rows = connection.execute(
+                "SELECT id FROM assets WHERE owner_user_id = ?", (user_id,),
+            ).fetchall()
+            asset_ids = [int(r["id"]) for r in asset_rows]
+            if asset_ids:
+                placeholders = ",".join("?" * len(asset_ids))
+                scan_rows = connection.execute(
+                    f"SELECT id FROM scans WHERE asset_id IN ({placeholders})",
+                    asset_ids,
+                ).fetchall()
+                scan_ids = [int(r["id"]) for r in scan_rows]
+                # Pull every finding tied to these assets/scans first so
+                # we can clean dependent comment + status-history rows
+                # before the parent findings disappear.
+                finding_id_set: set[int] = set()
+                if scan_ids:
+                    sph = ",".join("?" * len(scan_ids))
+                    for r in connection.execute(
+                        f"SELECT id FROM findings WHERE scan_id IN ({sph})",
+                        scan_ids,
+                    ).fetchall():
+                        finding_id_set.add(int(r["id"]))
+                for r in connection.execute(
+                    f"SELECT id FROM findings WHERE asset_id IN ({placeholders})",
+                    asset_ids,
+                ).fetchall():
+                    finding_id_set.add(int(r["id"]))
+                if finding_id_set:
+                    fph = ",".join("?" * len(finding_id_set))
+                    fids = list(finding_id_set)
+                    for tbl in ("finding_comments", "finding_status_history"):
+                        try:
+                            cur = connection.execute(
+                                f"DELETE FROM {tbl} WHERE finding_id IN ({fph})",
+                                fids,
+                            )
+                            counts[tbl] = cur.rowcount or 0
+                        except sqlite3.OperationalError:
+                            pass
+                if scan_ids:
+                    sph = ",".join("?" * len(scan_ids))
+                    for tbl in ("pages", "findings", "scan_artifacts",
+                                "scan_events", "report_branding",
+                                "alerts", "report_shares"):
+                        try:
+                            cur = connection.execute(
+                                f"DELETE FROM {tbl} WHERE scan_id IN ({sph})",
+                                scan_ids,
+                            )
+                            counts[tbl] = cur.rowcount or 0
+                        except sqlite3.OperationalError:
+                            pass
+                    cur = connection.execute(
+                        f"DELETE FROM scans WHERE id IN ({sph})", scan_ids,
+                    )
+                    counts["scans"] = cur.rowcount or 0
+                for tbl, col in (("scan_schedules", "asset_id"),
+                                 ("findings", "asset_id"),
+                                 ("trust_snapshots", "asset_id")):
+                    try:
+                        cur = connection.execute(
+                            f"DELETE FROM {tbl} WHERE {col} IN ({placeholders})",
+                            asset_ids,
+                        )
+                        counts[tbl] = (counts.get(tbl) or 0) + (cur.rowcount or 0)
+                    except sqlite3.OperationalError:
+                        pass
+                cur = connection.execute(
+                    f"DELETE FROM assets WHERE id IN ({placeholders})", asset_ids,
+                )
+                counts["assets"] = cur.rowcount or 0
+            # Tables anchored directly on the user. We collect client_member
+            # ids before deleting the members so we can also wipe their
+            # invites + portal sessions (otherwise client_invites and
+            # client_sessions would point to dangling member ids).
+            try:
+                member_ids = [
+                    int(r["id"]) for r in connection.execute(
+                        "SELECT id FROM client_members WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchall()
+                ]
+            except sqlite3.OperationalError:
+                member_ids = []
+            if member_ids:
+                mph = ",".join("?" * len(member_ids))
+                for tbl in ("client_invites", "client_sessions"):
+                    try:
+                        cur = connection.execute(
+                            f"DELETE FROM {tbl} WHERE member_id IN ({mph})",
+                            member_ids,
+                        )
+                        counts[tbl] = cur.rowcount or 0
+                    except sqlite3.OperationalError:
+                        pass
+            for tbl in ("notification_channels", "client_members"):
+                try:
+                    cur = connection.execute(
+                        f"DELETE FROM {tbl} WHERE user_id = ?", (user_id,),
+                    )
+                    counts[tbl] = cur.rowcount or 0
+                except sqlite3.OperationalError:
+                    pass
+            # Owned client portals: also catch their sessions before we
+            # drop the parent rows (client_sessions joins on client_id too).
+            try:
+                client_ids = [
+                    int(r["id"]) for r in connection.execute(
+                        "SELECT id FROM clients WHERE owner_user_id = ?",
+                        (user_id,),
+                    ).fetchall()
+                ]
+            except sqlite3.OperationalError:
+                client_ids = []
+            if client_ids:
+                cph = ",".join("?" * len(client_ids))
+                try:
+                    cur = connection.execute(
+                        f"DELETE FROM client_sessions WHERE client_id IN ({cph})",
+                        client_ids,
+                    )
+                    counts["client_sessions"] = (counts.get("client_sessions") or 0) + (cur.rowcount or 0)
+                except sqlite3.OperationalError:
+                    pass
+            try:
+                cur = connection.execute(
+                    "DELETE FROM clients WHERE owner_user_id = ?", (user_id,),
+                )
+                counts["clients"] = cur.rowcount or 0
+            except sqlite3.OperationalError:
+                pass
+            cur = connection.execute(
+                "DELETE FROM sessions WHERE user_id = ?", (user_id,),
+            )
+            counts["sessions"] = cur.rowcount or 0
+            try:
+                cur = connection.execute(
+                    "UPDATE audit_log SET actor_user_id = NULL WHERE actor_user_id = ?",
+                    (user_id,),
+                )
+                counts["audit_log"] = cur.rowcount or 0
+            except sqlite3.OperationalError:
+                pass
+            cur = connection.execute(
+                "DELETE FROM users WHERE id = ?", (user_id,),
+            )
+            counts["user"] = cur.rowcount or 0
+            connection.commit()
+        return counts
+
+    def list_tenants_with_stats(self) -> list[dict[str, Any]]:
+        """Return one row per non-super_admin user with usage counts.
+
+        super_admin accounts are excluded because they're platform
+        operators (us), not tenant customers.
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT u.id, u.name, u.email, u.role, "
+                "COALESCE(u.is_active, 1) AS is_active, "
+                "u.created_at, u.updated_at, "
+                "(SELECT COUNT(*) FROM assets a WHERE a.owner_user_id = u.id) AS asset_count, "
+                "(SELECT COUNT(*) FROM scans s JOIN assets a ON s.asset_id = a.id "
+                "  WHERE a.owner_user_id = u.id) AS scan_count, "
+                "(SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_session_at "
+                "FROM users u WHERE u.role != 'super_admin' "
+                "ORDER BY u.created_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     # ---- Per-tenant scan-bypass secret -------------------------------
     # The secret is sent as the "X-SiteWatch-Auth" header on every

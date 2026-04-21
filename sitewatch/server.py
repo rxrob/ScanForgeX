@@ -678,6 +678,15 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/users/") and parsed.path.endswith("/delete"):
             self._delete_user(parsed.path)
             return
+        if parsed.path == "/api/platform/onboard":
+            self._platform_onboard()
+            return
+        if parsed.path.startswith("/api/platform/tenants/"):
+            parts = parsed.path.split("/")
+            # /api/platform/tenants/{id}/{action}
+            if len(parts) == 6 and parts[5] in ("suspend", "reactivate", "purge"):
+                self._platform_tenant_action(parts[4], parts[5])
+                return
         self._json_error("not_found", "Not found", category="not_found", phase="request", status=HTTPStatus.NOT_FOUND)
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -721,6 +730,10 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
         if parsed_url.path == "/api/scan-access":
             self._scan_access_get()
+            return
+
+        if parsed_url.path == "/api/platform/tenants":
+            self._platform_tenants_list()
             return
 
         if parsed_url.path == "/api/auth/me":
@@ -5590,6 +5603,125 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             "secret": secret,
             "snippets": self._scan_access_snippets(secret),
         })
+
+    # ── Platform admin (super_admin only) ─────────────────────────────
+    # Lets the platform operator (us) onboard, suspend, reactivate and
+    # purge whole tenants from the UI instead of having to hand-edit
+    # the database. A "tenant" here is a single user row plus every
+    # asset they own; suspending flips users.is_active so login is
+    # rejected, purging cascade-deletes all of their data.
+
+    def _platform_tenants_list(self) -> None:
+        if not self._require_super_admin():
+            return
+        rows = self.server.state.database.list_tenants_with_stats()
+        self._json_response({"ok": True, "tenants": rows})
+
+    def _platform_onboard(self) -> None:
+        if not self._require_super_admin():
+            return
+        body = self._read_json_body()
+        name = (body.get("name") or "").strip()
+        email = (body.get("email") or "").strip()
+        role = (body.get("role") or "admin").strip().lower()
+        if not name or not email:
+            self._json_error("missing_fields",
+                             "Company contact name and email are required.",
+                             category="validation", phase="request")
+            return
+        if role not in ("admin", "analyst", "developer", "viewer"):
+            self._json_error("invalid_role", "Role not allowed for tenants.",
+                             category="validation", phase="request")
+            return
+        # Strong, human-typeable temporary password the operator can hand
+        # off in a secure channel; tenant should change it on first login.
+        temp_password = secrets.token_urlsafe(12)
+        try:
+            user = self.server.state.database.create_user(
+                name, email, temp_password, role=role,
+            )
+        except Exception as exc:
+            self._json_error("create_failed", str(exc),
+                             category="validation", phase="request")
+            return
+        if not user:
+            self._json_error("email_in_use",
+                             "A user with that email already exists.",
+                             category="validation", phase="request")
+            return
+        self._audit("platform.onboard", "user", str(user.get("id") or ""),
+                    {"email": email, "role": role})
+        self._json_response({
+            "ok": True,
+            "user": user,
+            "temp_password": temp_password,
+            "instructions": (
+                "Share this password with the tenant over a secure "
+                "channel. Tell them to sign in and immediately change "
+                "it via Account → Change password."
+            ),
+        })
+
+    def _platform_tenant_action(self, raw_id: str, action: str) -> None:
+        if not self._require_super_admin():
+            return
+        try:
+            uid = int(raw_id)
+        except (TypeError, ValueError):
+            self._json_error("invalid_id", "Invalid tenant id",
+                             category="validation", phase="request")
+            return
+        # Block self-targeting so the platform operator can't lock
+        # themselves out or wipe their own audit trail by accident.
+        if self._current_user and int(self._current_user.get("user_id") or 0) == uid:
+            self._json_error("cannot_target_self",
+                             "You cannot perform this action on your own account.",
+                             category="validation", phase="request")
+            return
+        target = self.server.state.database.get_user_by_id(uid)
+        if not target:
+            self._json_error("not_found", "Tenant not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        # Never let one super_admin nuke another super_admin via this
+        # surface — those changes go through the regular user routes.
+        if (target.get("role") or "") == "super_admin":
+            self._json_error("forbidden",
+                             "Use the Team page to manage super_admin accounts.",
+                             category="auth", phase="request",
+                             status=HTTPStatus.FORBIDDEN)
+            return
+        db = self.server.state.database
+        if action == "suspend":
+            ok = db.set_user_active(uid, False)
+            self._audit("platform.suspend", "user", str(uid),
+                        {"email": target.get("email")})
+            self._json_response({"ok": bool(ok), "is_active": False})
+            return
+        if action == "reactivate":
+            ok = db.set_user_active(uid, True)
+            self._audit("platform.reactivate", "user", str(uid),
+                        {"email": target.get("email")})
+            self._json_response({"ok": bool(ok), "is_active": True})
+            return
+        if action == "purge":
+            body = self._read_json_body()
+            confirm = (body.get("confirm_email") or "").strip().lower()
+            if confirm != (target.get("email") or "").lower():
+                self._json_error(
+                    "confirm_required",
+                    "Type the tenant's email exactly to confirm purge.",
+                    category="validation", phase="request",
+                )
+                return
+            counts = db.purge_tenant(uid)
+            self._audit("platform.purge", "user", str(uid),
+                        {"email": target.get("email"), "counts": counts})
+            self._json_response({"ok": True, "deleted": counts})
+            return
+        self._json_error("unknown_action", "Unknown tenant action",
+                         category="validation", phase="request")
 
     def _update_user(self, path: str) -> None:
         if not self._require_permission("user.manage"):

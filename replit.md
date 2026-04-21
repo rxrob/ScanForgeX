@@ -401,3 +401,35 @@ Each chain returns `{key, title, severity, confidence, why_it_matters, prerequis
 Wired as `GET /api/fix-plan[?asset_id=N]` in `server.py` next to `/api/attack-chains` (same `report.view` permission, same IDOR existence check, same error envelope). Reuses `db.list_findings`, `db.get_attack_surface`, `db.get_asset`, and `attack_chains.compute_attack_chains` — no new tables. Excludes terminal statuses (`fixed`, `verified`, `false_positive`, `accepted_risk`). Finding titles run through `trust._safe_finding_title` to scrub URLs/IPs/paths.
 
 Unit tests at `tests/test_fix_plan.py` (41/41 pass) cover scoring monotonicity, chain/regression boosts, label bands, business-impact mapping, group ordering, dependency chaining, and exclusion of terminal statuses. Live validation against asset 437 (Peptiva, 170 open findings, 2 active chains): regressed cookie finding in 2 chains scores **111/Immediate** while the equivalent fresh non-chain finding scores **35/Medium**; the four-step plan correctly opens with "Stop the bleeding (regressions)". Regression suite extended to **110 tests** (added anonymous probe of `/api/fix-plan`).
+
+## Platform Admin Tools (added 2026-04-21)
+Super_admin (rob@scanforgex.com) UI for tenant management — was previously
+forced to hand-edit SQLite to onboard or remove customers.
+
+DB layer (`sitewatch/db.py`):
+- `users.is_active` column (idempotent migration). `authenticate_user`
+  rejects rows where `is_active = 0`.
+- `set_user_active(user_id, bool)`, `purge_tenant(user_id)` (cascade
+  deletes assets→scans→findings/pages/artifacts/events/alerts/shares→
+  schedules, plus notification_channels, client_members, clients,
+  sessions; nulls audit_log.actor_user_id; deletes the user row),
+  `list_tenants_with_stats()` (excludes super_admin).
+
+API (`sitewatch/server.py`, gated by `_require_super_admin`):
+- `GET  /api/platform/tenants` — list with asset/scan counts, last seen.
+- `POST /api/platform/onboard` — body `{name, email, role}`; returns
+  `{user, temp_password}` ONCE (not stored). Uses `secrets.token_urlsafe(12)`.
+- `POST /api/platform/tenants/{id}/suspend|reactivate` — flip is_active.
+- `POST /api/platform/tenants/{id}/purge` — requires `confirm_email`
+  matching the tenant; cannot target self or other super_admins.
+
+Frontend (`static/index.html`, `static/app.js`):
+- New `#section-platform` card and "Platform" nav link / top-right button
+  visible only when `state.currentUser.role === "super_admin"`.
+- Tenant table with suspend/reactivate/purge buttons, onboard modal that
+  surfaces the temp password with copy-to-clipboard.
+
+Tests: `tests/test_platform_admin.py` — 8 tests covering DB cascade,
+suspend gating of `authenticate_user`, HTTP gating (regular admin gets
+403), onboard temp-password login, suspend→login lockout→reactivate,
+purge email-confirmation, self-target protection. All pass.

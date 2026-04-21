@@ -181,6 +181,7 @@
           <a class="workspace-more-item" href="#section-protection" data-nav-target="section-protection" data-lock="admin">Protection <span id="protection-badge" class="nav-alert-badge" style="display:none"></span></a>
           <a class="workspace-more-item" href="#section-trust" data-nav-target="section-trust" data-lock="needs-scan">Trust</a>
           <a class="workspace-more-item" href="#section-team" data-nav-target="section-team" data-lock="admin">Team</a>
+          <a class="workspace-more-item" href="#section-platform" data-nav-target="section-platform" data-lock="super_admin" id="nav-platform-link" style="display:none">Platform</a>
           <a class="workspace-more-item" href="#section-scan-access" data-nav-target="section-scan-access">Scan Access</a>
           <a class="workspace-more-item" href="#section-jobs" data-nav-target="section-jobs" data-lock="admin">Jobs <span id="jobs-badge" class="nav-alert-badge" style="display:none"></span></a>
           <a class="workspace-more-item" href="#section-zap" data-nav-target="section-zap" data-lock="admin">ZAP Import</a>
@@ -798,6 +799,24 @@
           <button class="btn-sm" id="add-channel-btn">+ Add channel</button>
         </header>
         <div id="notification-channels-list" class="stack"></div>
+      </section>
+
+      <section class="card" id="section-platform" style="display:none">
+        <header class="section-head">
+          <div>
+            <p class="eyebrow">Platform Admin</p>
+            <h2>Tenants &amp; onboarding</h2>
+          </div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+            <button class="btn-sm" id="platform-refresh-btn" type="button">Refresh</button>
+            <button class="btn-primary" id="platform-onboard-btn" type="button">+ Onboard new company</button>
+          </div>
+        </header>
+        <p class="muted" style="font-size:0.85rem;margin:0.25rem 0 0.75rem">
+          Each row is one tenant company. Suspend blocks their sign-in but keeps their data. Purge cascade-deletes everything they own (assets, scans, findings, schedules) and removes the user.
+        </p>
+        <div id="platform-msg" style="font-size:0.8rem;margin:0.5rem 0;min-height:1em"></div>
+        <div id="platform-tenants-table" class="stack"></div>
       </section>
 
       <section class="card" id="section-scan-access" style="display:none">

@@ -21,7 +21,7 @@ const state = {
 const PAGE_SECTIONS = [
   "section-register", "section-zap", "section-assets", "section-auth",
   "section-findings", "section-tasks", "section-detail", "section-schedules", "section-alerts",
-  "section-integrations", "section-team", "section-scan-access", "section-clients", "section-jobs", "section-protection",
+  "section-integrations", "section-team", "section-platform", "section-scan-access", "section-clients", "section-jobs", "section-protection",
   "section-trust",
 ];
 const DASHBOARD_NODES = [
@@ -59,6 +59,9 @@ function navigateTo(sectionId) {
   }
   if (sectionId === "section-scan-access") {
     loadScanAccessSection();
+  }
+  if (sectionId === "section-platform") {
+    loadPlatformSection();
   }
   const target = document.getElementById(sectionId);
   if (target && !isDashboard) {
@@ -11294,10 +11297,18 @@ function closeAuthModal() {
 function updateUserNav() {
   const el = document.getElementById("user-nav-info");
   if (!el || !state.currentUser) return;
-  el.innerHTML = `<span>${escapeHtml(state.currentUser.name)}</span><span class="user-role-badge">${escapeHtml(state.currentUser.role)}</span><button class="btn-logout" id="btn-scan-access" type="button" style="margin-right:0.4rem" title="WAF bypass secret + copy-paste rules">Scan Access</button><button class="btn-logout" id="btn-change-password" type="button" style="margin-right:0.4rem">Change password</button><button class="btn-logout" id="btn-logout">Sign out</button>`;
+  const isSuper = state.currentUser.role === "super_admin";
+  const platformBtn = isSuper
+    ? `<button class="btn-logout" id="btn-platform" type="button" style="margin-right:0.4rem" title="Tenant management">Platform</button>`
+    : "";
+  el.innerHTML = `<span>${escapeHtml(state.currentUser.name)}</span><span class="user-role-badge">${escapeHtml(state.currentUser.role)}</span>${platformBtn}<button class="btn-logout" id="btn-scan-access" type="button" style="margin-right:0.4rem" title="WAF bypass secret + copy-paste rules">Scan Access</button><button class="btn-logout" id="btn-change-password" type="button" style="margin-right:0.4rem">Change password</button><button class="btn-logout" id="btn-logout">Sign out</button>`;
   document.getElementById("btn-logout")?.addEventListener("click", doLogout);
   document.getElementById("btn-change-password")?.addEventListener("click", openChangePasswordDialog);
   document.getElementById("btn-scan-access")?.addEventListener("click", () => navigateTo("section-scan-access"));
+  document.getElementById("btn-platform")?.addEventListener("click", () => navigateTo("section-platform"));
+  // Reveal the Platform link inside the More menu only for super_admin.
+  const navLink = document.getElementById("nav-platform-link");
+  if (navLink) navLink.style.display = isSuper ? "" : "none";
 }
 
 async function checkAuth() {
@@ -13774,3 +13785,186 @@ function wireScanAccessButtons() {
     bindHamburger();
   }
 })();
+
+// ── Platform admin (super_admin only) ──────────────────────────────────
+// Tenant management UI: list every customer, suspend/reactivate sign-in,
+// purge their data, and onboard new companies with a one-time temp
+// password. All endpoints under /api/platform/* are gated server-side.
+
+async function loadPlatformSection() {
+  const msg = document.getElementById("platform-msg");
+  const wrap = document.getElementById("platform-tenants-table");
+  if (!wrap) return;
+  if (msg) msg.textContent = "";
+  wrap.innerHTML = `<p class="muted" style="font-size:0.8rem">Loading tenants…</p>`;
+  document.getElementById("platform-refresh-btn").onclick = loadPlatformSection;
+  document.getElementById("platform-onboard-btn").onclick = openOnboardDialog;
+  try {
+    const res = await api("/api/platform/tenants");
+    renderPlatformTenants(res.tenants || []);
+  } catch (e) {
+    wrap.innerHTML = `<p style="color:#f88;font-size:0.85rem">Failed to load tenants: ${escapeHtml(String(e?.message || e))}</p>`;
+  }
+}
+
+function renderPlatformTenants(tenants) {
+  const wrap = document.getElementById("platform-tenants-table");
+  if (!wrap) return;
+  if (!tenants.length) {
+    wrap.innerHTML = `<p class="muted" style="font-size:0.85rem">No tenants yet. Click "Onboard new company" to create the first one.</p>`;
+    return;
+  }
+  const fmt = (ts) => ts ? new Date(ts * 1000).toLocaleDateString() : "—";
+  const rows = tenants.map((t) => {
+    const status = t.is_active
+      ? `<span style="color:#7ec97e">active</span>`
+      : `<span style="color:#f0a060">suspended</span>`;
+    const toggle = t.is_active
+      ? `<button class="btn-sm js-platform-suspend" data-id="${t.id}" data-email="${escapeHtml(t.email || "")}">Suspend</button>`
+      : `<button class="btn-sm js-platform-reactivate" data-id="${t.id}">Reactivate</button>`;
+    return `
+      <tr>
+        <td><div style="font-weight:600">${escapeHtml(t.name || "—")}</div>
+            <div class="muted" style="font-size:0.72rem">${escapeHtml(t.email || "")}</div></td>
+        <td style="font-size:0.78rem">${escapeHtml(t.role || "")}</td>
+        <td style="font-size:0.78rem">${status}</td>
+        <td style="font-size:0.78rem;text-align:right">${t.asset_count ?? 0}</td>
+        <td style="font-size:0.78rem;text-align:right">${t.scan_count ?? 0}</td>
+        <td style="font-size:0.72rem">${fmt(t.created_at)}</td>
+        <td style="font-size:0.72rem">${fmt(t.last_session_at)}</td>
+        <td style="text-align:right;white-space:nowrap">
+          ${toggle}
+          <button class="btn-sm js-platform-purge" data-id="${t.id}" data-email="${escapeHtml(t.email || "")}" style="color:#f88;border-color:#a44">Purge</button>
+        </td>
+      </tr>`;
+  }).join("");
+  wrap.innerHTML = `
+    <div style="overflow-x:auto">
+      <table style="width:100%;border-collapse:collapse;font-size:0.85rem">
+        <thead><tr style="text-align:left;border-bottom:1px solid #333">
+          <th style="padding:0.4rem 0.5rem">Tenant</th>
+          <th style="padding:0.4rem 0.5rem">Role</th>
+          <th style="padding:0.4rem 0.5rem">Status</th>
+          <th style="padding:0.4rem 0.5rem;text-align:right">Assets</th>
+          <th style="padding:0.4rem 0.5rem;text-align:right">Scans</th>
+          <th style="padding:0.4rem 0.5rem">Created</th>
+          <th style="padding:0.4rem 0.5rem">Last seen</th>
+          <th></th>
+        </tr></thead>
+        <tbody>${rows.replace(/<tr>/g, '<tr style="border-bottom:1px solid #222">').replace(/<td>/g, '<td style="padding:0.5rem">')}</tbody>
+      </table>
+    </div>`;
+  wrap.querySelectorAll(".js-platform-suspend").forEach((b) => b.onclick = () => platformAct(b.dataset.id, "suspend", b.dataset.email));
+  wrap.querySelectorAll(".js-platform-reactivate").forEach((b) => b.onclick = () => platformAct(b.dataset.id, "reactivate"));
+  wrap.querySelectorAll(".js-platform-purge").forEach((b) => b.onclick = () => platformPurge(b.dataset.id, b.dataset.email));
+}
+
+async function platformAct(id, action, email) {
+  const msg = document.getElementById("platform-msg");
+  if (action === "suspend" && !confirm(`Suspend ${email}? They won't be able to sign in until reactivated.`)) return;
+  try {
+    await api(`/api/platform/tenants/${id}/${action}`, { method: "POST", body: JSON.stringify({}) });
+    if (msg) { msg.style.color = "#7ec97e"; msg.textContent = `Tenant ${action}d.`; }
+    loadPlatformSection();
+  } catch (e) {
+    if (msg) { msg.style.color = "#f88"; msg.textContent = String(e?.message || e); }
+  }
+}
+
+async function platformPurge(id, email) {
+  const confirm_email = window.prompt(
+    `PURGE deletes ALL data for ${email} — assets, scans, findings, schedules, alerts, sessions — and removes the user. This cannot be undone.\n\nType the email exactly to confirm:`
+  );
+  if (!confirm_email) return;
+  const msg = document.getElementById("platform-msg");
+  try {
+    const res = await api(`/api/platform/tenants/${id}/purge`, {
+      method: "POST",
+      body: JSON.stringify({ confirm_email }),
+    });
+    if (msg) {
+      msg.style.color = "#7ec97e";
+      const counts = res.deleted ? ` (${Object.entries(res.deleted).map(([k, v]) => `${k}:${v}`).join(", ")})` : "";
+      msg.textContent = `Tenant purged${counts}.`;
+    }
+    loadPlatformSection();
+  } catch (e) {
+    if (msg) { msg.style.color = "#f88"; msg.textContent = String(e?.message || e); }
+  }
+}
+
+function openOnboardDialog() {
+  document.getElementById("platform-onboard-dialog")?.remove();
+  const dlg = document.createElement("dialog");
+  dlg.id = "platform-onboard-dialog";
+  dlg.style.cssText = "border:1px solid #444;border-radius:8px;padding:1.25rem;background:#1c1c1f;color:#eaeaea;max-width:420px;width:92%";
+  dlg.innerHTML = `
+    <form method="dialog" id="platform-onboard-form" class="stack" style="gap:0.75rem">
+      <h3 style="margin:0;font-size:1rem">Onboard new tenant</h3>
+      <p class="muted" style="font-size:0.78rem;margin:0">Creates an admin account for the company. A one-time temporary password is shown after creation — copy it before closing.</p>
+      <label style="font-size:0.78rem">Contact name
+        <input type="text" name="name" required style="width:100%;padding:0.4rem;margin-top:0.2rem;background:#111;color:#eee;border:1px solid #333;border-radius:4px">
+      </label>
+      <label style="font-size:0.78rem">Contact email
+        <input type="email" name="email" required style="width:100%;padding:0.4rem;margin-top:0.2rem;background:#111;color:#eee;border:1px solid #333;border-radius:4px">
+      </label>
+      <label style="font-size:0.78rem">Role
+        <select name="role" style="width:100%;padding:0.4rem;margin-top:0.2rem;background:#111;color:#eee;border:1px solid #333;border-radius:4px">
+          <option value="admin" selected>admin</option>
+          <option value="analyst">analyst</option>
+          <option value="developer">developer</option>
+          <option value="viewer">viewer</option>
+        </select>
+      </label>
+      <div id="platform-onboard-msg" style="font-size:0.78rem;min-height:1em"></div>
+      <div style="display:flex;justify-content:flex-end;gap:0.5rem">
+        <button type="button" id="platform-onboard-cancel" class="btn-sm">Cancel</button>
+        <button type="submit" class="btn-primary">Create tenant</button>
+      </div>
+    </form>`;
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  dlg.querySelector("#platform-onboard-cancel").onclick = () => { dlg.close(); dlg.remove(); };
+  dlg.querySelector("#platform-onboard-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const body = { name: fd.get("name"), email: fd.get("email"), role: fd.get("role") };
+    const m = dlg.querySelector("#platform-onboard-msg");
+    m.style.color = "#aaa"; m.textContent = "Creating…";
+    try {
+      const res = await api("/api/platform/onboard", { method: "POST", body: JSON.stringify(body) });
+      showOnboardResult(res);
+      dlg.close(); dlg.remove();
+      loadPlatformSection();
+    } catch (e) {
+      m.style.color = "#f88"; m.textContent = String(e?.message || e);
+    }
+  };
+}
+
+function showOnboardResult(res) {
+  const dlg = document.createElement("dialog");
+  dlg.style.cssText = "border:1px solid #444;border-radius:8px;padding:1.25rem;background:#1c1c1f;color:#eaeaea;max-width:480px;width:92%";
+  const pwd = res.temp_password || "";
+  const u = res.user || {};
+  dlg.innerHTML = `
+    <div class="stack" style="gap:0.75rem">
+      <h3 style="margin:0;font-size:1rem;color:#7ec97e">Tenant created</h3>
+      <div style="font-size:0.85rem">${escapeHtml(u.name || "")} &lt;${escapeHtml(u.email || "")}&gt;</div>
+      <div style="font-size:0.78rem;color:#f0a060">Copy this password now — it will not be shown again.</div>
+      <div style="display:flex;gap:0.4rem;align-items:center">
+        <input id="onb-pwd" type="text" readonly value="${escapeHtml(pwd)}" style="flex:1;padding:0.4rem;background:#111;color:#eee;border:1px solid #333;border-radius:4px;font-family:monospace">
+        <button class="btn-sm" id="onb-copy" type="button">Copy</button>
+      </div>
+      <p class="muted" style="font-size:0.75rem;margin:0">${escapeHtml(res.instructions || "")}</p>
+      <div style="text-align:right"><button class="btn-primary" id="onb-close" type="button">Done</button></div>
+    </div>`;
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  dlg.querySelector("#onb-copy").onclick = () => {
+    const inp = dlg.querySelector("#onb-pwd");
+    inp.select();
+    try { navigator.clipboard?.writeText(pwd); } catch (e) {}
+  };
+  dlg.querySelector("#onb-close").onclick = () => { dlg.close(); dlg.remove(); };
+}

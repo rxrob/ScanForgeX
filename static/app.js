@@ -13945,25 +13945,60 @@ function wireScanAccessButtons() {
 // purge their data, and onboard new companies with a one-time temp
 // password. All endpoints under /api/platform/* are gated server-side.
 
+// Muted palette: avoid the saturated reds/greens/oranges that were
+// "blinding" in the previous build. These are dark-theme friendly.
+const PLATFORM_COLORS = {
+  ok: "#9ec79e",      // soft sage
+  warn: "#d6b97a",    // soft amber
+  bad: "#d68a8a",     // soft rose (replaces #f88)
+  badBorder: "#7a4444",
+  muted: "#9aa0a6",
+  info: "#9ab8d6",
+};
+
 async function loadPlatformSection() {
   const msg = document.getElementById("platform-msg");
   const wrap = document.getElementById("platform-tenants-table");
   if (!wrap) return;
   if (msg) msg.textContent = "";
-  wrap.innerHTML = `<p class="muted" style="font-size:0.8rem">Loading tenants…</p>`;
+  wrap.innerHTML = `<p class="muted" style="font-size:0.8rem">Loading companies…</p>`;
   document.getElementById("platform-refresh-btn").onclick = loadPlatformSection;
   document.getElementById("platform-onboard-btn").onclick = openOnboardDialog;
+  document.getElementById("platform-bulk-suspend-btn").onclick = () => platformBulkAct("suspend");
+  document.getElementById("platform-bulk-purge-btn").onclick = () => platformBulkAct("purge");
   const refreshScansBtn = document.getElementById("platform-scans-refresh-btn");
   if (refreshScansBtn) refreshScansBtn.onclick = loadPlatformScans;
+  const bulkDelScansBtn = document.getElementById("platform-bulk-delete-scans-btn");
+  if (bulkDelScansBtn) bulkDelScansBtn.onclick = platformBulkDeleteScans;
   const filterEl = document.getElementById("platform-scan-filter");
   if (filterEl) filterEl.oninput = () => renderPlatformScans(window._platformScansCache || []);
+  // Wire sub-tab switcher (Companies | Scans)
+  document.querySelectorAll(".platform-tab").forEach((btn) => {
+    btn.onclick = () => switchPlatformTab(btn.dataset.platformTab);
+  });
   try {
     const res = await api("/api/platform/tenants");
     renderPlatformTenants(res.tenants || []);
   } catch (e) {
-    wrap.innerHTML = `<p style="color:#f88;font-size:0.85rem">Failed to load tenants: ${escapeHtml(String(e?.message || e))}</p>`;
+    wrap.innerHTML = `<p style="color:${PLATFORM_COLORS.bad};font-size:0.85rem">Failed to load companies: ${escapeHtml(String(e?.message || e))}</p>`;
   }
+  // Pre-fetch scans so switching tabs feels instant.
   loadPlatformScans();
+}
+
+function switchPlatformTab(tab) {
+  const showScans = tab === "scans";
+  document.getElementById("platform-pane-companies").style.display = showScans ? "none" : "";
+  document.getElementById("platform-pane-scans").style.display = showScans ? "" : "none";
+  const title = document.getElementById("platform-page-title");
+  if (title) title.textContent = showScans ? "Scans" : "Companies";
+  document.querySelectorAll(".platform-tab").forEach((btn) => {
+    const active = btn.dataset.platformTab === tab;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+    btn.style.background = active ? "#2a2a2a" : "transparent";
+    btn.style.color = active ? "#eee" : "#bbb";
+  });
 }
 
 async function loadPlatformScans() {
@@ -13995,36 +14030,50 @@ function renderPlatformScans(scans) {
     : scans;
   if (!filtered.length) {
     wrap.innerHTML = `<p class="muted" style="font-size:0.85rem">${scans.length ? "No scans match that filter." : "No scans on the platform yet."}</p>`;
+    updatePlatformBulkScansBtn();
     return;
   }
   const fmt = (ts) => ts ? new Date(ts * 1000).toLocaleString() : "—";
+  // Muted status palette — no eye-searing greens or oranges.
   const statusColor = (st) => ({
-    completed: "#7ec97e", failed: "#f88", running: "#f0a060",
-    queued: "#9ad", requested: "#9ad", cancelled: "#aaa",
-    partial_complete: "#f0a060", skipped: "#aaa",
+    completed: PLATFORM_COLORS.ok,
+    failed: PLATFORM_COLORS.bad,
+    running: PLATFORM_COLORS.warn,
+    queued: PLATFORM_COLORS.info,
+    requested: PLATFORM_COLORS.info,
+    cancelled: PLATFORM_COLORS.muted,
+    partial_complete: PLATFORM_COLORS.warn,
+    skipped: PLATFORM_COLORS.muted,
   })[String(st || "").toLowerCase()] || "#ccc";
   const inFlight = (st) => ["running", "queued", "requested", "cancelling"].includes(String(st || "").toLowerCase());
-  const rows = filtered.map((s) => `
+  const rows = filtered.map((s) => {
+    const busy = inFlight(s.status);
+    return `
     <tr style="border-bottom:1px solid #222">
-      <td style="padding:0.5rem;font-size:0.78rem">#${s.id}</td>
+      <td style="padding:0.5rem;text-align:center">
+        <input type="checkbox" class="js-platform-scan-check" data-id="${s.id}" data-status="${escapeHtml(s.status || "")}"${busy ? " disabled title=\"Cancel this scan first\"" : ""} />
+      </td>
+      <td style="padding:0.5rem;font-size:0.78rem;color:#aaa">#${s.id}</td>
       <td style="padding:0.5rem">
         <div style="font-weight:600;font-size:0.82rem">${escapeHtml(s.owner_email || "—")}</div>
         <div class="muted" style="font-size:0.72rem">${escapeHtml(s.asset_name || "—")}</div>
       </td>
-      <td style="padding:0.5rem;font-size:0.78rem">${escapeHtml(s.scanner || "—")}</td>
+      <td style="padding:0.5rem;font-size:0.78rem;color:#bbb">${escapeHtml(s.scanner || "—")}</td>
       <td style="padding:0.5rem;font-size:0.78rem;color:${statusColor(s.status)}">${escapeHtml(s.status || "—")}</td>
-      <td style="padding:0.5rem;font-size:0.78rem;text-align:right">${s.finding_count ?? 0}</td>
-      <td style="padding:0.5rem;font-size:0.72rem">${fmt(s.completed_at || s.created_at)}</td>
+      <td style="padding:0.5rem;font-size:0.78rem;text-align:right;color:#ccc">${s.finding_count ?? 0}</td>
+      <td style="padding:0.5rem;font-size:0.72rem;color:#aaa">${fmt(s.completed_at || s.created_at)}</td>
       <td style="padding:0.5rem;text-align:right;white-space:nowrap">
-        <button class="btn-sm js-platform-open-scan" data-id="${s.id}" data-asset="${s.asset_id}">Open report</button>
-        <button class="btn-sm js-platform-delete-scan" data-id="${s.id}" data-status="${escapeHtml(s.status || "")}" style="color:#f88;border-color:#a44"${inFlight(s.status) ? ' title="Cancel this scan first, then delete"' : ""}>Delete</button>
+        <button class="btn-sm js-platform-open-scan" data-id="${s.id}" data-asset="${s.asset_id}">Open</button>
+        <button class="btn-sm js-platform-delete-scan" data-id="${s.id}" data-status="${escapeHtml(s.status || "")}" style="color:${PLATFORM_COLORS.bad};border-color:${PLATFORM_COLORS.badBorder}"${busy ? ' title="Cancel this scan first, then delete"' : ""}>Delete</button>
       </td>
-    </tr>`).join("");
+    </tr>`;
+  }).join("");
   wrap.innerHTML = `
-    <p class="muted" style="font-size:0.75rem;margin:0 0 0.4rem">Showing ${filtered.length} of ${scans.length} scan(s).</p>
+    <p class="muted" style="font-size:0.75rem;margin:0 0 0.4rem;color:#888">Showing ${filtered.length} of ${scans.length} scan(s).</p>
     <div style="overflow-x:auto">
       <table style="width:100%;border-collapse:collapse;font-size:0.85rem">
-        <thead><tr style="text-align:left;border-bottom:1px solid #333">
+        <thead><tr style="text-align:left;border-bottom:1px solid #2a2a2a;color:#999">
+          <th style="padding:0.4rem 0.5rem;text-align:center;width:32px"><input type="checkbox" id="platform-scans-check-all" /></th>
           <th style="padding:0.4rem 0.5rem">Scan</th>
           <th style="padding:0.4rem 0.5rem">Tenant / Asset</th>
           <th style="padding:0.4rem 0.5rem">Scanner</th>
@@ -14048,13 +14097,30 @@ function renderPlatformScans(scans) {
   wrap.querySelectorAll(".js-platform-delete-scan").forEach((b) => {
     b.onclick = () => platformDeleteScan(b.dataset.id, b.dataset.status);
   });
+  wrap.querySelectorAll(".js-platform-scan-check").forEach((cb) => {
+    cb.onchange = updatePlatformBulkScansBtn;
+  });
+  const allCb = document.getElementById("platform-scans-check-all");
+  if (allCb) allCb.onchange = () => {
+    wrap.querySelectorAll(".js-platform-scan-check:not(:disabled)").forEach((cb) => { cb.checked = allCb.checked; });
+    updatePlatformBulkScansBtn();
+  };
+  updatePlatformBulkScansBtn();
+}
+
+function updatePlatformBulkScansBtn() {
+  const btn = document.getElementById("platform-bulk-delete-scans-btn");
+  if (!btn) return;
+  const n = document.querySelectorAll(".js-platform-scan-check:checked").length;
+  btn.disabled = n === 0;
+  btn.textContent = n ? `Delete selected (${n})` : "Delete selected";
 }
 
 async function platformDeleteScan(scanId, status) {
   const msg = document.getElementById("platform-scans-msg");
   const inFlight = ["running", "queued", "requested", "cancelling"].includes(String(status || "").toLowerCase());
   if (inFlight) {
-    if (msg) { msg.style.color = "#f0a060"; msg.textContent = `Scan #${scanId} is ${status} — cancel it first, then delete.`; }
+    if (msg) { msg.style.color = PLATFORM_COLORS.warn; msg.textContent = `Scan #${scanId} is ${status} — cancel it first, then delete.`; }
     return;
   }
   const typed = window.prompt(
@@ -14065,49 +14131,87 @@ async function platformDeleteScan(scanId, status) {
       method: "POST",
       body: JSON.stringify({ confirm: true }),
     });
-    if (msg) { msg.style.color = "#7ec97e"; msg.textContent = `Scan #${scanId} deleted.`; }
+    if (msg) { msg.style.color = PLATFORM_COLORS.ok; msg.textContent = `Scan #${scanId} deleted.`; }
     loadPlatformScans();
   } catch (e) {
-    if (msg) { msg.style.color = "#f88"; msg.textContent = String(e?.message || e); }
+    if (msg) { msg.style.color = PLATFORM_COLORS.bad; msg.textContent = String(e?.message || e); }
   }
+}
+
+async function platformBulkDeleteScans() {
+  const msg = document.getElementById("platform-scans-msg");
+  const ids = Array.from(document.querySelectorAll(".js-platform-scan-check:checked"))
+    .map((cb) => cb.dataset.id);
+  if (!ids.length) return;
+  const typed = window.prompt(
+    `Permanently delete ${ids.length} scan(s) and ALL of their findings? This cannot be undone.\n\nType DELETE to confirm:`);
+  if (typed !== "DELETE") return;
+  let okCount = 0, failCount = 0;
+  const failures = [];
+  for (const id of ids) {
+    try {
+      await api(`/api/scans/${id}/delete`, { method: "POST", body: JSON.stringify({ confirm: true }) });
+      okCount++;
+    } catch (e) {
+      failCount++;
+      failures.push(`#${id}: ${e?.message || e}`);
+    }
+  }
+  if (msg) {
+    if (failCount) {
+      msg.style.color = PLATFORM_COLORS.warn;
+      msg.textContent = `Deleted ${okCount}, failed ${failCount}. ${failures.slice(0, 2).join(" · ")}`;
+    } else {
+      msg.style.color = PLATFORM_COLORS.ok;
+      msg.textContent = `Deleted ${okCount} scan(s).`;
+    }
+  }
+  loadPlatformScans();
 }
 
 function renderPlatformTenants(tenants) {
   const wrap = document.getElementById("platform-tenants-table");
   if (!wrap) return;
+  // Cache for bulk actions to look up email by id when prompting.
+  window._platformTenantsCache = tenants;
   if (!tenants.length) {
-    wrap.innerHTML = `<p class="muted" style="font-size:0.85rem">No tenants yet. Click "Onboard new company" to create the first one.</p>`;
+    wrap.innerHTML = `<p class="muted" style="font-size:0.85rem">No companies yet. Click "Onboard company" to create the first one.</p>`;
+    updatePlatformBulkTenantsBtns();
     return;
   }
   const fmt = (ts) => ts ? new Date(ts * 1000).toLocaleDateString() : "—";
   const rows = tenants.map((t) => {
     const status = t.is_active
-      ? `<span style="color:#7ec97e">active</span>`
-      : `<span style="color:#f0a060">suspended</span>`;
+      ? `<span style="color:${PLATFORM_COLORS.ok}">active</span>`
+      : `<span style="color:${PLATFORM_COLORS.warn}">suspended</span>`;
     const toggle = t.is_active
       ? `<button class="btn-sm js-platform-suspend" data-id="${t.id}" data-email="${escapeHtml(t.email || "")}">Suspend</button>`
       : `<button class="btn-sm js-platform-reactivate" data-id="${t.id}">Reactivate</button>`;
     return `
-      <tr>
-        <td><div style="font-weight:600">${escapeHtml(t.name || "—")}</div>
-            <div class="muted" style="font-size:0.72rem">${escapeHtml(t.email || "")}</div></td>
-        <td style="font-size:0.78rem">${escapeHtml(t.role || "")}</td>
-        <td style="font-size:0.78rem">${status}</td>
-        <td style="font-size:0.78rem;text-align:right">${t.asset_count ?? 0}</td>
-        <td style="font-size:0.78rem;text-align:right">${t.scan_count ?? 0}</td>
-        <td style="font-size:0.72rem">${fmt(t.created_at)}</td>
-        <td style="font-size:0.72rem">${fmt(t.last_session_at)}</td>
-        <td style="text-align:right;white-space:nowrap">
+      <tr style="border-bottom:1px solid #222">
+        <td style="padding:0.5rem;text-align:center">
+          <input type="checkbox" class="js-platform-tenant-check" data-id="${t.id}" data-email="${escapeHtml(t.email || "")}" data-active="${t.is_active ? 1 : 0}" />
+        </td>
+        <td style="padding:0.5rem"><div style="font-weight:600">${escapeHtml(t.name || "—")}</div>
+            <div class="muted" style="font-size:0.72rem;color:#888">${escapeHtml(t.email || "")}</div></td>
+        <td style="padding:0.5rem;font-size:0.78rem;color:#bbb">${escapeHtml(t.role || "")}</td>
+        <td style="padding:0.5rem;font-size:0.78rem">${status}</td>
+        <td style="padding:0.5rem;font-size:0.78rem;text-align:right;color:#ccc">${t.asset_count ?? 0}</td>
+        <td style="padding:0.5rem;font-size:0.78rem;text-align:right;color:#ccc">${t.scan_count ?? 0}</td>
+        <td style="padding:0.5rem;font-size:0.72rem;color:#aaa">${fmt(t.created_at)}</td>
+        <td style="padding:0.5rem;font-size:0.72rem;color:#aaa">${fmt(t.last_session_at)}</td>
+        <td style="padding:0.5rem;text-align:right;white-space:nowrap">
           ${toggle}
-          <button class="btn-sm js-platform-purge" data-id="${t.id}" data-email="${escapeHtml(t.email || "")}" style="color:#f88;border-color:#a44">Purge</button>
+          <button class="btn-sm js-platform-purge" data-id="${t.id}" data-email="${escapeHtml(t.email || "")}" style="color:${PLATFORM_COLORS.bad};border-color:${PLATFORM_COLORS.badBorder}">Purge</button>
         </td>
       </tr>`;
   }).join("");
   wrap.innerHTML = `
     <div style="overflow-x:auto">
       <table style="width:100%;border-collapse:collapse;font-size:0.85rem">
-        <thead><tr style="text-align:left;border-bottom:1px solid #333">
-          <th style="padding:0.4rem 0.5rem">Tenant</th>
+        <thead><tr style="text-align:left;border-bottom:1px solid #2a2a2a;color:#999">
+          <th style="padding:0.4rem 0.5rem;text-align:center;width:32px"><input type="checkbox" id="platform-tenants-check-all" /></th>
+          <th style="padding:0.4rem 0.5rem">Company</th>
           <th style="padding:0.4rem 0.5rem">Role</th>
           <th style="padding:0.4rem 0.5rem">Status</th>
           <th style="padding:0.4rem 0.5rem;text-align:right">Assets</th>
@@ -14116,12 +14220,83 @@ function renderPlatformTenants(tenants) {
           <th style="padding:0.4rem 0.5rem">Last seen</th>
           <th></th>
         </tr></thead>
-        <tbody>${rows.replace(/<tr>/g, '<tr style="border-bottom:1px solid #222">').replace(/<td>/g, '<td style="padding:0.5rem">')}</tbody>
+        <tbody>${rows}</tbody>
       </table>
     </div>`;
   wrap.querySelectorAll(".js-platform-suspend").forEach((b) => b.onclick = () => platformAct(b.dataset.id, "suspend", b.dataset.email));
   wrap.querySelectorAll(".js-platform-reactivate").forEach((b) => b.onclick = () => platformAct(b.dataset.id, "reactivate"));
   wrap.querySelectorAll(".js-platform-purge").forEach((b) => b.onclick = () => platformPurge(b.dataset.id, b.dataset.email));
+  wrap.querySelectorAll(".js-platform-tenant-check").forEach((cb) => {
+    cb.onchange = updatePlatformBulkTenantsBtns;
+  });
+  const allCb = document.getElementById("platform-tenants-check-all");
+  if (allCb) allCb.onchange = () => {
+    wrap.querySelectorAll(".js-platform-tenant-check").forEach((cb) => { cb.checked = allCb.checked; });
+    updatePlatformBulkTenantsBtns();
+  };
+  updatePlatformBulkTenantsBtns();
+}
+
+function updatePlatformBulkTenantsBtns() {
+  const checks = Array.from(document.querySelectorAll(".js-platform-tenant-check:checked"));
+  const susBtn = document.getElementById("platform-bulk-suspend-btn");
+  const purBtn = document.getElementById("platform-bulk-purge-btn");
+  // Suspend only makes sense for currently-active rows; gate by that.
+  const activeCount = checks.filter((cb) => cb.dataset.active === "1").length;
+  if (susBtn) {
+    susBtn.disabled = activeCount === 0;
+    susBtn.textContent = activeCount ? `Suspend selected (${activeCount})` : "Suspend selected";
+  }
+  if (purBtn) {
+    purBtn.disabled = checks.length === 0;
+    purBtn.textContent = checks.length ? `Purge selected (${checks.length})` : "Purge selected";
+  }
+}
+
+async function platformBulkAct(action) {
+  const msg = document.getElementById("platform-msg");
+  const checks = Array.from(document.querySelectorAll(".js-platform-tenant-check:checked"));
+  const targets = action === "suspend"
+    ? checks.filter((cb) => cb.dataset.active === "1")
+    : checks;
+  if (!targets.length) return;
+  if (action === "purge") {
+    const emails = targets.map((cb) => cb.dataset.email).filter(Boolean);
+    const typed = window.prompt(
+      `PURGE deletes ALL data for ${targets.length} compan${targets.length === 1 ? "y" : "ies"} — assets, scans, findings, schedules, alerts, sessions — and removes the user(s).\n\n${emails.join("\n")}\n\nThis cannot be undone. Type PURGE to confirm:`);
+    if (typed !== "PURGE") return;
+    let okCount = 0, failCount = 0;
+    const failures = [];
+    for (const cb of targets) {
+      try {
+        await api(`/api/platform/tenants/${cb.dataset.id}/purge`, {
+          method: "POST",
+          body: JSON.stringify({ confirm_email: cb.dataset.email }),
+        });
+        okCount++;
+      } catch (e) { failCount++; failures.push(`${cb.dataset.email}: ${e?.message || e}`); }
+    }
+    if (msg) {
+      msg.style.color = failCount ? PLATFORM_COLORS.warn : PLATFORM_COLORS.ok;
+      msg.textContent = failCount
+        ? `Purged ${okCount}, failed ${failCount}. ${failures.slice(0, 2).join(" · ")}`
+        : `Purged ${okCount} compan${okCount === 1 ? "y" : "ies"}.`;
+    }
+  } else {
+    if (!confirm(`Suspend ${targets.length} compan${targets.length === 1 ? "y" : "ies"}? They won't be able to sign in until reactivated.`)) return;
+    let okCount = 0, failCount = 0;
+    for (const cb of targets) {
+      try {
+        await api(`/api/platform/tenants/${cb.dataset.id}/suspend`, { method: "POST", body: JSON.stringify({}) });
+        okCount++;
+      } catch (e) { failCount++; }
+    }
+    if (msg) {
+      msg.style.color = failCount ? PLATFORM_COLORS.warn : PLATFORM_COLORS.ok;
+      msg.textContent = failCount ? `Suspended ${okCount}, failed ${failCount}.` : `Suspended ${okCount} compan${okCount === 1 ? "y" : "ies"}.`;
+    }
+  }
+  loadPlatformSection();
 }
 
 async function platformAct(id, action, email) {
@@ -14129,10 +14304,10 @@ async function platformAct(id, action, email) {
   if (action === "suspend" && !confirm(`Suspend ${email}? They won't be able to sign in until reactivated.`)) return;
   try {
     await api(`/api/platform/tenants/${id}/${action}`, { method: "POST", body: JSON.stringify({}) });
-    if (msg) { msg.style.color = "#7ec97e"; msg.textContent = `Tenant ${action}d.`; }
+    if (msg) { msg.style.color = PLATFORM_COLORS.ok; msg.textContent = `Tenant ${action}d.`; }
     loadPlatformSection();
   } catch (e) {
-    if (msg) { msg.style.color = "#f88"; msg.textContent = String(e?.message || e); }
+    if (msg) { msg.style.color = PLATFORM_COLORS.bad; msg.textContent = String(e?.message || e); }
   }
 }
 
@@ -14148,13 +14323,13 @@ async function platformPurge(id, email) {
       body: JSON.stringify({ confirm_email }),
     });
     if (msg) {
-      msg.style.color = "#7ec97e";
+      msg.style.color = PLATFORM_COLORS.ok;
       const counts = res.deleted ? ` (${Object.entries(res.deleted).map(([k, v]) => `${k}:${v}`).join(", ")})` : "";
       msg.textContent = `Tenant purged${counts}.`;
     }
     loadPlatformSection();
   } catch (e) {
-    if (msg) { msg.style.color = "#f88"; msg.textContent = String(e?.message || e); }
+    if (msg) { msg.style.color = PLATFORM_COLORS.bad; msg.textContent = String(e?.message || e); }
   }
 }
 

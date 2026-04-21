@@ -1,0 +1,122 @@
+Good. Phase 3 is accepted.
+
+Next step:
+Phase 4 = complete the super-admin shell migration and reduce the legacy fallback to near zero.
+
+Primary goal:
+The super admin should no longer feel like they are bouncing between a modern shell and an old one-page app.
+
+Focus on these remaining legacy-fallback areas:
+- Tasks
+- Auth Profiles
+- Schedules
+- Protection
+- Trust
+- Scan Access
+- ZAP Import
+
+Requirements:
+1. Migrate each remaining route into the new admin shell as its own page/view
+2. Remove unnecessary fallback bridging once each page is complete
+3. Keep the same shell structure and route model
+4. Keep backend changes small and list/view oriented
+5. Do not touch scanner logic, scoring logic, or report logic
+
+Page expectations
+
+Tasks
+- dedicated operational tasks page
+- clear queue / next actions / pending work
+- list/table oriented, not giant stacked cards
+
+Auth Profiles
+- dedicated auth profile registry page
+- create/list/edit flow in-shell
+- clear status / type / association visibility
+
+Schedules
+- dedicated schedules page
+- list all schedules clearly
+- show enabled state, frequency, asset/client linkage
+- actions: open, pause/resume if supported, delete if supported
+
+Protection
+- dedicated protection operations page
+- show current protection status / recent blocks / recommendations
+- keep it operational, not buried
+
+Trust
+- dedicated trust page
+- make trust/report/trend data readable as its own page
+- no more giant section fallback
+
+Scan Access
+- dedicated page in the shell
+- this is already built functionally, just migrate it fully into the shell
+- keep reveal/copy/regenerate/instructions intact
+
+ZAP Import
+- dedicated utility page
+- isolated from the rest of admin operations
+- simple, clear upload/import workflow
+
+Phase 4 platform usability improvements
+
+A. Global shell polish
+Add:
+- persistent breadcrumb or page subtitle area
+- better active-route highlighting
+- consistent page header layout across all shell pages
+- empty states that explain what to do next
+
+B. Search entry point
+Add a lightweight global search launcher in the top bar.
+This does NOT need to be a full cross-system search engine yet.
+
+First version:
+- quick-jump search box
+- can route user to assets / scans / findings / clients by known ids or matching names from existing lightweight endpoints
+- keep it simple and fast
+
+C. Saved filters foundation
+Add URL-driven filters for high-volume pages:
+- scans
+- findings
+- assets
+- reports
+
+The URL should preserve filter state so reload/back/forward works.
+
+Do not overbuild saved views yet.
+Just make filter state stable and shareable in the URL.
+
+D. Bulk action foundation
+For Scans / Findings only, add the UI structure for future bulk actions:
+- row selection checkbox
+- “bulk actions” placeholder disabled if nothing selected
+
+Do not implement dangerous destructive actions yet unless already fully supported.
+Just create the structure cleanly.
+
+E. Final legacy cleanup inventory
+At the end of this pass:
+- list every route still using legacy fallback
+- if possible, remove fallback entirely for migrated pages
+- identify what old section-based code is now dead or nearly dead
+
+Important constraints
+- Do not rewrite the backend wholesale
+- Do not break role/tenant isolation
+- Do not rebuild Scan Access
+- Do not change report/scanner engine behavior
+- Keep this a shell-migration + usability pass
+
+Expected output
+Return:
+- routes fully migrated in Phase 4
+- routes still on legacy fallback, if any
+- backend endpoints added/updated
+- whether URL-based filters now work
+- whether global search launcher works
+- what dead legacy code remains for a later cleanup
+- validation/test results

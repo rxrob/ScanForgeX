@@ -1406,6 +1406,7 @@ class Database:
         mode: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
+        q: str | None = None,
         sort: str = "newest",
         page: int = 1,
         page_size: int = 50,

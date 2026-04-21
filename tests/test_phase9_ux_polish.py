@@ -93,16 +93,28 @@ class RoleBasedNavLocksPreservedTests(unittest.TestCase):
         )
 
     def test_operator_only_tabs_still_locked(self):
-        # Clients, Team, Jobs, Protection are operator-grade surfaces;
-        # they should remain admin-locked so company members (non-admin)
-        # can't see them in the navigation.
+        # Clients, Team, Protection are tenant-admin surfaces; they
+        # remain data-lock="admin" so a tenant admin can still reach
+        # them but rank-and-file company members cannot.
+        #
+        # Jobs was raised to data-lock="super_admin" in Phase 10 (see
+        # test_phase10_usability.CompanyAdminSimplificationTests) — the
+        # internal job-queue inspector is platform-operator-only. Any
+        # lock at or stricter than "admin" (admin OR super_admin) is
+        # therefore acceptable here; we just assert the tab is not
+        # unlocked.
         for target in ("#section-clients", "#section-team",
-                       "#section-jobs", "#section-protection"):
+                       "#section-protection"):
             self.assertRegex(
                 INDEX_HTML,
                 re.escape(f'href="{target}"') + r'[^>]*data-lock="admin"',
                 f"{target} lost its admin lock",
             )
+        self.assertRegex(
+            INDEX_HTML,
+            re.escape('href="#section-jobs"') + r'[^>]*data-lock="(admin|super_admin)"',
+            "Jobs tab must remain locked (admin or super_admin)",
+        )
 
 
 class VocabularyAndCopyTests(unittest.TestCase):

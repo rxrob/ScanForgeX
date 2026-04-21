@@ -1,0 +1,142 @@
+Phase 10
+
+The last audit/polish pass was too narrow.
+Do NOT stop at small heading/order tweaks this time.
+
+We already know:
+- shell migration exists
+- role cleanup exists
+- scan delete confirmation exists
+- calm theme exists
+- monitoring exists
+- assessment access exists
+
+Now do the next real usability pass.
+
+Focus only on these 4 things:
+
+1. Dashboard prioritization
+2. Company Admin simplification
+3. dangerous-action safety audit
+4. practical scans vs findings separation polish
+
+Do NOT redo completed phases.
+
+==================================================
+PART 1 — Dashboard prioritization
+==================================================
+
+The Dashboard must answer:
+“What needs attention now?”
+
+Improve the current dashboard so the most important action items are surfaced first.
+
+Requirements:
+- top priority block near the top
+- show critical/high issues needing action
+- regressions
+- assets needing verification
+- stale / no recent scan assets
+- coverage-limited assessments
+- failed/restricted assessment access if available
+- overdue remediation items if available
+
+Reduce noise:
+- too many equal-weight cards/buttons should be reduced
+- make the single most important next actions obvious
+- keep dashboard as a command center, not a summary dump
+
+==================================================
+PART 2 — Company Admin simplification
+==================================================
+
+Audit the current company-admin experience and actually simplify it.
+
+Requirements:
+- company admins only see their own assets/scans/findings/reports/team items
+- hide platform-wide inventory and platform-only tabs
+- hide operator-heavy controls and terminology
+- hide destructive scan-management actions
+- simplify navigation labels where appropriate:
+  - Dashboard
+  - Security Reports
+  - Vulnerabilities
+  - Assets
+  - Team / Account
+
+If scan-mode selection is still exposed where it should not be, simplify it.
+Prefer safer client-facing wording like:
+- Request Scan
+- Security Report
+- Vulnerability
+- Coverage Note
+
+Dashboard for company admin should emphasize:
+- total assets
+- critical/high/medium issue counts
+- top issues requiring action
+- download report
+- request help
+- request scan if supported
+
+Do NOT show internal operator metrics unless truly required.
+
+==================================================
+PART 3 — Dangerous action safety audit
+==================================================
+
+Audit all destructive or high-impact actions in the current build, including:
+- delete scan
+- remove asset
+- run validation
+- any action that could affect production or historical records
+
+Requirements:
+- no casual one-click destructive actions
+- risky actions should live in row menus/secondary surfaces where appropriate
+- require confirmation dialogs
+- if true delete exists, make the impact explicit
+- use safer wording when possible:
+  - Archive
+  - Hide
+  - Remove from view
+instead of hard delete, unless true deletion is intended
+
+Also review any production-touching actions to ensure the asset/context is obvious before execution.
+
+==================================================
+PART 4 — Scans vs Findings separation polish
+==================================================
+
+We are NOT doing a full rewrite.
+But make the separation feel more obvious in the current product.
+
+Requirements:
+- Scans area should feel scan-job-first
+- Findings area should feel remediation-first
+- remove any unnecessary remediation/detail clutter from scan-list context
+- make headings, copy, and action labels reinforce the distinction
+- if export/compare/open actions exist, make them easier to find from scan rows/detail
+
+==================================================
+VALIDATION
+==================================================
+
+Add focused tests for:
+- dashboard prioritization block presence/ordering
+- company admin cannot see platform-only controls
+- dangerous actions require confirmation
+- terminology simplification does not break role gating
+- scans section remains scan-job-first relative to findings
+
+==================================================
+OUTPUT EXPECTATIONS
+==================================================
+
+Return:
+1. what changed on the Dashboard
+2. what was simplified for Company Admin
+3. which dangerous actions were safeguarded
+4. what changed in scans vs findings separation
+5. what was intentionally left alone
+6. test/validation results

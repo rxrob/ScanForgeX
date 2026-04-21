@@ -11294,9 +11294,10 @@ function closeAuthModal() {
 function updateUserNav() {
   const el = document.getElementById("user-nav-info");
   if (!el || !state.currentUser) return;
-  el.innerHTML = `<span>${escapeHtml(state.currentUser.name)}</span><span class="user-role-badge">${escapeHtml(state.currentUser.role)}</span><button class="btn-logout" id="btn-change-password" type="button" style="margin-right:0.4rem">Change password</button><button class="btn-logout" id="btn-logout">Sign out</button>`;
+  el.innerHTML = `<span>${escapeHtml(state.currentUser.name)}</span><span class="user-role-badge">${escapeHtml(state.currentUser.role)}</span><button class="btn-logout" id="btn-scan-access" type="button" style="margin-right:0.4rem" title="WAF bypass secret + copy-paste rules">Scan Access</button><button class="btn-logout" id="btn-change-password" type="button" style="margin-right:0.4rem">Change password</button><button class="btn-logout" id="btn-logout">Sign out</button>`;
   document.getElementById("btn-logout")?.addEventListener("click", doLogout);
   document.getElementById("btn-change-password")?.addEventListener("click", openChangePasswordDialog);
+  document.getElementById("btn-scan-access")?.addEventListener("click", () => navigateTo("section-scan-access"));
 }
 
 async function checkAuth() {

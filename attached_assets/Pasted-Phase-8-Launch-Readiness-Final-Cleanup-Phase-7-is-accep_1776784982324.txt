@@ -1,0 +1,180 @@
+Phase 8 — Launch Readiness / Final Cleanup
+
+Phase 7 is accepted.
+Do NOT redo shell migration, role cleanup, scan-access work, or monitoring architecture.
+
+Goal:
+Take the platform from “feature complete” to “launch ready.”
+
+This is the final major pass.
+Focus on:
+1. applying the calm cybersecurity design system consistently
+2. cleaning up remaining legacy/fallback code
+3. final performance tuning for scale
+4. final report/view polish
+5. launch-readiness hardening
+
+Important constraints:
+- Do NOT rewrite scanner logic
+- Do NOT rewrite scoring logic
+- Do NOT broaden backend scope unnecessarily
+- Do NOT weaken tenant isolation
+- Do NOT introduce offensive wording
+- Keep this as a cleanup / hardening / polish pass
+
+==================================================
+PART 1 — Apply the calm cybersecurity theme globally
+==================================================
+
+Phase 7 added the calm token layer, but it is not fully applied everywhere yet.
+
+Now apply the calm visual system consistently across:
+- admin shell
+- dashboard
+- scans
+- findings
+- reports
+- platform monitoring
+- alerts/integrations/team/clients/platform pages
+- asset detail
+- scan detail
+- assessment access pages
+
+Direction:
+- deep navy / slate base
+- muted blue primary
+- restrained teal/cyan accents
+- soft green success
+- amber warning
+- restrained red critical
+- low-glare surfaces
+- soft borders
+- calmer tables/cards/pills
+
+Goal:
+The whole product should feel like one premium cybersecurity platform, not mixed generations of UI.
+
+Do NOT damage:
+- print-safe report mode
+- client/share page readability
+- contrast/accessibility
+
+==================================================
+PART 2 — Final audience/report polish
+==================================================
+
+The 3-mode audience switcher exists.
+Now make sure each mode feels intentional and complete:
+
+Engineering
+- exact fix detail
+- evidence
+- validation/recheck guidance
+- technical context
+
+Management
+- ownership
+- progress
+- status
+- next actions
+- trend
+
+Executive
+- business impact
+- urgency
+- next move
+- concise plain-language summary
+
+Requirements:
+- same backend contract
+- presentation-only differences
+- no duplicated business logic in frontend
+- coverage-limited note appears correctly in all relevant modes
+
+==================================================
+PART 3 — Remove remaining legacy fallback where safe
+==================================================
+
+Audit all remaining fallback bridges and old section-based code.
+
+Do:
+- identify what legacy rendering is still used
+- remove dead code where replacement is complete
+- keep fallback only where absolutely necessary
+- reduce duplicated rendering paths
+
+Return an inventory:
+- removed legacy blocks
+- remaining legacy blocks
+- why each remaining one still exists
+
+==================================================
+PART 4 — Performance / scale readiness
+==================================================
+
+Do a final practical scale pass.
+
+Focus on:
+- scans list
+- findings list
+- reports list
+- alerts list
+- monitoring queries
+
+Add or recommend indexes where needed.
+Reduce obvious N+1 patterns where still present.
+Keep list payloads lightweight.
+Do not overengineer.
+
+Return:
+- queries/endpoints improved
+- indexes added or recommended
+- any remaining scale risks
+
+==================================================
+PART 5 — Launch hardening
+==================================================
+
+Do one final hardening review and cleanup pass around:
+- role gates
+- tenant isolation
+- super-admin-only monitoring
+- share/report audience safety
+- scan access secret exposure/redaction
+- route protection
+- misleading coverage wording
+
+If you find issues, fix them in scope.
+If not, state what was validated.
+
+==================================================
+PART 6 — Final onboarding / operator clarity polish
+==================================================
+
+Tighten the operator experience where needed:
+- better empty states
+- clearer call-to-action wording
+- better “what to do next” guidance
+- make assessment access / coverage warnings easy to understand
+- keep the app calm, clear, and professional
+
+==================================================
+OUTPUT EXPECTATIONS
+==================================================
+
+Return:
+1. what theme/system changes were applied globally
+2. what report audience polish changed
+3. what legacy code/fallback was removed
+4. what performance/index improvements were made
+5. what hardening/validation checks were completed
+6. remaining known issues, if any
+7. test/validation results
+
+This is the final launch-readiness pass.
+Optimize for:
+- consistency
+- trust
+- clarity
+- scale
+- maintainability

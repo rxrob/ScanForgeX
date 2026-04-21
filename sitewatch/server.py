@@ -618,6 +618,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/scans/") and parsed.path.endswith("/cancel"):
             self._cancel_scan_route(parsed.path)
             return
+        if parsed.path.startswith("/api/scans/") and parsed.path.endswith("/delete"):
+            self._delete_scan_route(parsed.path)
+            return
         if parsed.path.startswith("/api/scans/") and parsed.path.endswith("/retry"):
             self._retry_scan(parsed.path)
             return
@@ -685,7 +688,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._create_share_generic()
             return
         if parsed.path == "/api/demo/seed":
-            self._seed_demo_workspace()
+            # Demo seeding has been retired — every scan in production
+            # must be a real customer scan, never a sample. The unseed
+            # endpoint stays so an operator can clean up legacy data.
+            self._json_error(
+                "demo_seeding_disabled",
+                "Sample-data seeding has been removed. Connect a real asset to start scanning.",
+                category="gating", phase="request",
+            )
             return
         if parsed.path == "/api/demo/unseed":
             self._unseed_demo_workspace()
@@ -2125,6 +2135,63 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             }, HTTPStatus.CONFLICT)
             return
         self._json_response({"ok": True, **result})
+
+    def _delete_scan_route(self, path: str) -> None:
+        """Permanently delete a scan and all its child rows. Restricted to
+        platform-operator (super_admin) — no per-tenant admin can wipe
+        scan history because scans are audit records. The customer-portal
+        "hide" feature lives in the browser; this endpoint is the only
+        actual destructive path. Requires `confirm: true` in the body so
+        a stray POST can't nuke a scan."""
+        user = self._require_super_admin()
+        if not user:
+            return
+        try:
+            scan_id = int(path.split("/")[3])
+        except (ValueError, IndexError):
+            self._json_error("invalid_scan_id", "Invalid scan id",
+                             category="validation", phase="request")
+            return
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._json_error("invalid_json", str(exc),
+                             category="validation", phase="request")
+            return
+        if not bool(payload.get("confirm")):
+            self._json_error("confirmation_required",
+                             "Set confirm:true in the request body to delete this scan.",
+                             category="validation", phase="request")
+            return
+        db = self.server.state.database
+        scan = db.get_scan(scan_id)
+        if not scan:
+            self._json_error("scan_not_found", "Scan not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        # Refuse to delete in-flight scans — the worker is still writing
+        # findings/artifacts and would crash on a vanished scan_id. The
+        # operator must cancel first, wait for the row to settle, then
+        # retry the delete.
+        in_flight = {"running", "queued", "requested", "cancelling"}
+        if (scan.get("status") or "").lower() in in_flight:
+            self._json_error(
+                "scan_in_flight",
+                "Cancel this scan and wait for it to settle before deleting.",
+                category="conflict", phase="request",
+                status=HTTPStatus.CONFLICT,
+                details={"current_status": scan.get("status")},
+            )
+            return
+        counts = db.delete_scan(scan_id)
+        self._audit("scan.delete", "scan", str(scan_id), metadata={
+            "asset_id": scan.get("asset_id"),
+            "scanner": scan.get("scanner"),
+            "prior_status": scan.get("status"),
+            "deleted": counts,
+        })
+        self._json_response({"ok": True, "deleted": counts})
 
     def _retry_scan(self, path: str) -> None:
         if not self._require_permission("scan.create"):

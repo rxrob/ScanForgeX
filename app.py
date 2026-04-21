@@ -45,6 +45,17 @@ def main() -> None:
     if operator and operator.get("role") != "super_admin":
         database.update_user(int(operator["id"]), role="super_admin")
 
+    # Boot-time cleanup: remove any leftover demo/sample workspace data
+    # (the old "Demo · example.com" asset + its scans + findings). The
+    # demo seeding feature has been retired — every scan in production
+    # must be a real customer scan, never a fake one.
+    try:
+        purged = database.delete_demo_workspace()
+        if any(v for v in purged.values()):
+            print(f"Removed legacy demo data on boot: {purged}")
+    except Exception as exc:
+        print(f"Demo workspace cleanup skipped: {exc}")
+
     # Persistent job queue. The legacy in-memory scan workers are disabled —
     # all scan jobs flow through the SQLite-backed `jobs` table so they survive
     # restarts and can be observed/retried from the UI.

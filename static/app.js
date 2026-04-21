@@ -88,43 +88,11 @@ function demoBadgeHtml() {
 }
 
 function renderDemoBanner() {
-  let el = document.getElementById("demo-banner");
-  if (!el) {
-    el = document.createElement("div");
-    el.id = "demo-banner";
-    const shell = document.querySelector(".shell");
-    if (shell) shell.insertBefore(el, shell.firstChild);
-  }
-  const demo = (state.assets || []).find(isDemoAsset);
-  if (!demo) {
-    el.style.display = "none";
-    el.innerHTML = "";
-    return;
-  }
-  el.style.display = "";
-  el.innerHTML = `
-    <div class="demo-banner-inner">
-      <span class="demo-badge">DEMO</span>
-      <span class="demo-banner-text">Sample data is loaded in this workspace
-        (asset <strong>${escapeHtml(demo.name)}</strong>). It's not a real scan.</span>
-      <button type="button" class="btn-sm secondary" id="demo-banner-remove">Remove sample data</button>
-    </div>
-  `;
-  document.getElementById("demo-banner-remove").addEventListener("click", async (ev) => {
-    if (!confirm("Delete the sample asset and all its scans/findings? This cannot be undone.")) return;
-    const btn = ev.currentTarget;
-    btn.disabled = true;
-    btn.textContent = "Removing…";
-    try {
-      await api("/api/demo/unseed", { method: "POST", body: "{}" });
-      flash("Sample data removed.");
-      await Promise.all([loadAssets(), loadData()]);
-    } catch (err) {
-      flash((err && err.message) || "Could not remove sample data.", true);
-      btn.disabled = false;
-      btn.textContent = "Remove sample data";
-    }
-  });
+  // Demo seeding has been retired — every scan in production must be a
+  // real customer scan. The banner is suppressed; legacy demo rows are
+  // wiped on server boot via Database.delete_demo_workspace().
+  const el = document.getElementById("demo-banner");
+  if (el) { el.style.display = "none"; el.innerHTML = ""; }
 }
 
 function applyAssetFilter(assets) {
@@ -1604,7 +1572,7 @@ function renderOnboardingStrip() {
         <div class="onboarding-actions">
           ${hasDemo
             ? `<button type="button" class="btn-sm secondary" id="onboarding-demo-remove">Remove sample data</button>`
-            : `<button type="button" class="btn-sm primary" id="onboarding-demo">Try with sample data</button>`}
+            : ``}
           <button type="button" class="onboarding-dismiss" id="onboarding-dismiss" title="Hide onboarding">&times;</button>
         </div>
       </div>
@@ -2298,6 +2266,11 @@ function renderSingleScanCard(scan) {
         ${scan.status === "running" || scan.status === "queued" || scan.status === "requested" ? `
           <div class="failed-scan-actions">
             <button type="button" class="btn-sm btn-danger" data-cancel-scan-id="${scan.id}" title="Stop this scan and any subprocesses it is running">Cancel scan</button>
+          </div>
+        ` : ""}
+        ${state.currentUser && state.currentUser.role === "super_admin" ? `
+          <div class="failed-scan-actions">
+            <button type="button" class="btn-sm btn-danger" data-delete-scan-id="${scan.id}" title="Permanently delete this scan and all its findings (super_admin only)">Delete scan</button>
           </div>
         ` : ""}
       </article>
@@ -4628,6 +4601,39 @@ function bindScanDetailClicks(root) {
         try { await loadData(); } catch (_) {}
       } catch (err) {
         alert(`Cancel failed: ${err.message || err}`);
+        btn.disabled = false;
+        btn.textContent = original;
+      }
+    });
+  });
+  root.querySelectorAll("[data-delete-scan-id]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const scanId = Number(btn.dataset.deleteScanId);
+      const typed = prompt(
+        `Permanently delete scan #${scanId} and ALL of its findings?\n` +
+        `This cannot be undone. Type DELETE to confirm.`);
+      if (typed !== "DELETE") return;
+      btn.disabled = true;
+      const original = btn.textContent;
+      btn.textContent = "Deleting…";
+      try {
+        const resp = await fetch(`/api/scans/${scanId}/delete`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirm: true }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || data.ok === false) {
+          alert(data?.error?.message || `Delete failed (HTTP ${resp.status})`);
+          btn.disabled = false;
+          btn.textContent = original;
+          return;
+        }
+        btn.textContent = "Deleted";
+        try { await loadData(); } catch (_) {}
+      } catch (err) {
+        alert(`Delete failed: ${err.message || err}`);
         btn.disabled = false;
         btn.textContent = original;
       }

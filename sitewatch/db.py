@@ -6992,6 +6992,66 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def delete_scan(self, scan_id: int) -> dict[str, int]:
+        """Cascade-delete a single scan + all its child rows (findings,
+        pages, scan_artifacts, scan_events, report_branding, alerts,
+        report_shares). Returns a per-table rowcount map. Caller is
+        responsible for permission checks (super_admin only)."""
+        counts = {"findings": 0, "pages": 0, "scan_artifacts": 0,
+                  "scan_events": 0, "report_branding": 0, "alerts": 0,
+                  "report_shares": 0, "scans": 0}
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT id FROM scans WHERE id = ?", (int(scan_id),)
+            ).fetchone()
+            if not row:
+                return counts
+            # Collect child IDs first so we can wipe their grandchildren
+            # (finding_comments / finding_status_history / delivery_logs)
+            # before deleting the parent rows. Without this the schema's
+            # missing ON DELETE CASCADE leaves orphans behind.
+            finding_ids = [int(r["id"]) for r in connection.execute(
+                "SELECT id FROM findings WHERE scan_id = ?",
+                (int(scan_id),)).fetchall()]
+            alert_ids = [int(r["id"]) for r in connection.execute(
+                "SELECT id FROM alerts WHERE scan_id = ?",
+                (int(scan_id),)).fetchall()]
+            if finding_ids:
+                fph = ",".join("?" * len(finding_ids))
+                for tbl in ("finding_comments", "finding_status_history"):
+                    try:
+                        connection.execute(
+                            f"DELETE FROM {tbl} WHERE finding_id IN ({fph})",
+                            finding_ids,
+                        )
+                    except sqlite3.OperationalError:
+                        pass
+            if alert_ids:
+                aph = ",".join("?" * len(alert_ids))
+                try:
+                    connection.execute(
+                        f"DELETE FROM delivery_logs WHERE alert_id IN ({aph})",
+                        alert_ids,
+                    )
+                except sqlite3.OperationalError:
+                    pass
+            for tbl in ("pages", "findings", "scan_artifacts",
+                        "scan_events", "report_branding", "alerts",
+                        "report_shares"):
+                try:
+                    cur = connection.execute(
+                        f"DELETE FROM {tbl} WHERE scan_id = ?", (int(scan_id),)
+                    )
+                    counts[tbl] = cur.rowcount or 0
+                except sqlite3.OperationalError:
+                    pass
+            cur = connection.execute(
+                "DELETE FROM scans WHERE id = ?", (int(scan_id),)
+            )
+            counts["scans"] = cur.rowcount or 0
+            connection.commit()
+        return counts
+
     def delete_demo_workspace(self) -> dict[str, int]:
         """Cascade-delete every asset that looks like sample/demo data plus
         all of its scans, findings, and related rows.  Returns a count map.

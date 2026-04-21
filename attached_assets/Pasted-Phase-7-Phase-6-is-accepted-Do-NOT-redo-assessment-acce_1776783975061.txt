@@ -1,0 +1,333 @@
+Phase 7
+
+Phase 6 is accepted.
+Do NOT redo assessment-access backend work.
+Do NOT redo shell migration.
+Do NOT redo role cleanup.
+
+Now build the next product layer:
+
+Goals:
+1. Multi-audience reporting and remediation views
+2. Optional super-admin global monitoring mode across all participating websites
+3. Calm, premium cybersecurity visual system across the entire product
+
+Important constraints:
+- Do NOT rewrite scanner logic
+- Do NOT rewrite scoring logic
+- Do NOT rewrite report engine core logic unless needed to expose existing data better
+- Do NOT weaken tenant isolation
+- Super admin may monitor all websites only when the platform feature/policy allows it
+- Company admins still only see their own company/client scope
+- Keep wording product-safe and client-safe
+
+Use language like:
+- Security Assessment
+- Remediation Report
+- Engineering Guidance
+- Executive Summary
+- Management Overview
+- Monitoring
+- Coverage Limited
+- Authorized Assessment
+
+Avoid:
+- exploit mode
+- attack mode
+- bypass
+- offensive language
+
+==================================================
+PART 1 — Multi-audience reports
+==================================================
+
+We need the platform to present the same underlying assessment in three clear audience modes:
+
+1. Engineering View
+2. Management View
+3. Executive View
+
+Do this for:
+- scan detail
+- report/share view
+- PDF/report mode where practical
+
+A. Engineering View
+Purpose:
+Help engineers fix the issue quickly.
+
+For each finding, emphasize:
+- title
+- severity
+- confidence
+- exact affected asset/URL/path if available
+- evidence
+- source scanner
+- why it matters technically
+- remediation guidance
+- validation / how to re-check after fix
+- related observation state (new, recurring, resolved, not rechecked) if useful
+
+Add an “Engineering Guidance” framing where appropriate.
+
+B. Management View
+Purpose:
+Help managers understand what is open, who should act, and whether risk is improving.
+
+Emphasize:
+- severity summary
+- remediation progress
+- ownership / responsible team
+- open vs resolved
+- trend since last assessment
+- next recommended actions
+- whether assessment coverage was limited
+
+Use labels like:
+- Management Overview
+- Remediation Progress
+- Responsible Teams
+- Current Status
+- Next Steps
+
+C. Executive View
+Purpose:
+Help CEOs/owners/non-technical leaders quickly understand:
+- what is wrong
+- what it means to the business
+- how urgent it is
+- what should happen next
+
+Emphasize:
+- verdict
+- business impact
+- primary metric
+- recommended next move
+- risk trend
+- concise closing summary
+- coverage limitation note if relevant, in plain language
+
+Use labels like:
+- Executive Summary
+- Business Impact
+- Recommended Next Move
+- Security Assessment
+- Assessment Coverage Note
+
+D. UI switching
+Use a simple audience switcher where appropriate:
+- Engineering
+- Management
+- Executive
+
+Rules:
+- no duplicated business logic in frontend
+- reuse normalized backend contract
+- same underlying data, different presentation emphasis
+- preserve current client-safe share behavior
+
+==================================================
+PART 2 — Remediation output by audience
+==================================================
+
+We need clearer remediation outputs for different stakeholders.
+
+A. Engineering remediation
+Build an engineer-oriented remediation block:
+- issue
+- exact recommendation
+- evidence
+- validation step
+- related finding count
+- affected team / owner if available
+
+B. Management remediation
+Build a manager-oriented remediation summary:
+- top 3 recommended actions
+- number of findings addressed by each
+- current status
+- whether assigned / tracked
+- what remains open
+
+C. Executive remediation
+Build an executive closing block:
+- what should happen next
+- who should act first
+- expected outcome after fixes
+- re-assessment recommendation
+
+==================================================
+PART 3 — Super admin monitoring mode
+==================================================
+
+Super admin should be able to monitor all websites/security posture across the platform only when that feature is enabled/policy allows it.
+
+This is platform-level monitoring, not customer cross-tenant leakage.
+
+Build:
+
+A. Platform monitoring mode
+A dedicated super-admin-only monitoring surface showing:
+- all participating websites/assets
+- current posture/risk state
+- last scan
+- coverage/access state
+- active alerts
+- major regressions
+- protection / access issues
+- trend changes
+
+Purpose:
+Let the platform owner monitor security posture across all opted-in or policy-eligible websites.
+
+B. Important guardrail
+This must be gated:
+- only super_admin can access
+- if platform-wide monitoring is feature-flagged or policy-controlled, honor that
+- company admins must never see cross-company monitoring
+
+C. Monitoring views
+At minimum include:
+- platform security overview
+- cross-tenant risk summary
+- websites needing attention
+- websites with restricted assessment coverage
+- websites with no recent scan
+- websites with regressions
+
+D. Useful filters
+- client/company
+- verification status
+- scan freshness
+- risk level
+- coverage/access state
+- active alert status
+
+E. Safe wording
+Use:
+- Platform Monitoring
+- Security Posture Monitoring
+- Coverage Monitoring
+- Websites Requiring Attention
+
+==================================================
+PART 4 — Calm cybersecurity visual system
+==================================================
+
+The whole product should feel consistently cyber-security themed, but calm and premium.
+
+Direction:
+- calm, focused, trustworthy
+- not neon hacker
+- not chaotic dark dashboard
+- not random mixed styles
+
+Visual requirements:
+
+A. Color system
+Create a consistent design token set and apply it across the app.
+
+Preferred palette direction:
+- deep navy / slate base
+- muted blue as primary
+- teal/cyan accents sparingly
+- soft green for healthy/safe
+- amber for warning
+- restrained red for critical
+- low-glare surfaces
+- soft borders
+- clear contrast
+
+The feeling should be:
+“serious security operations center, but calm.”
+
+Avoid:
+- harsh neon green everywhere
+- red overload
+- purple-heavy generic SaaS look
+- flat gray everywhere
+- overly dark unreadable backgrounds
+
+B. Consistency
+Unify:
+- page headers
+- cards
+- tables
+- filters
+- pills/badges
+- warnings
+- nav/sidebar/topbar
+- report cards
+- empty states
+
+C. Modes
+Keep the operator/admin experience calm and usable for long sessions.
+If client/share pages use a lighter paper/report style, preserve that, but make it visually related to the main product.
+
+D. Severity/status colors
+Make them consistent throughout:
+- critical
+- high
+- medium
+- low
+- info
+- verified
+- coverage limited
+- restricted
+- healthy
+
+E. Typography and spacing
+Use cleaner visual hierarchy:
+- stronger headings
+- calmer body text
+- better spacing between sections
+- fewer cramped toolbars
+- more breathing room in tables and cards
+
+==================================================
+PART 5 — Monitoring + reporting integration
+==================================================
+
+Tie the new monitoring concept to the new report audience modes.
+
+Examples:
+- super admin monitoring page can jump into Executive / Management / Engineering view for a given asset/report
+- coverage-limited assets are easy to identify from platform monitoring
+- regressions are obvious in platform monitoring
+- managers can open a management-oriented report directly
+- engineers can open an engineering-oriented finding/remediation view directly
+
+==================================================
+PART 6 — Validation
+==================================================
+
+Add focused validation/tests for:
+- audience switching does not change underlying data
+- executive/management/engineering views use the same contract
+- super_admin-only monitoring is enforced
+- company admin cannot access platform monitoring
+- cross-tenant visibility still blocked for non-super_admin
+- coverage/access state appears correctly in monitoring/report views
+- visual token changes do not break report/print behavior where already supported
+
+==================================================
+OUTPUT EXPECTATIONS
+==================================================
+
+Return:
+1. audience/report modes added or updated
+2. remediation views added for engineering / management / executive
+3. monitoring routes/pages added
+4. how super-admin monitoring is gated
+5. what visual system/theme changes were made
+6. how coverage/access state appears in monitoring and reports
+7. validation/test results
+
+Keep this phase practical.
+
+The goal is:
+- engineer-ready fixes
+- manager-ready progress visibility
+- executive-ready clarity
+- super-admin monitoring across eligible websites
+- a calm, premium cybersecurity product feel throughout the platform

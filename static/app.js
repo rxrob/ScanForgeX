@@ -12543,12 +12543,14 @@ function setupAuthForms() {
         if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = originalLabel; }
         return;
       }
-      // Success: scrub ?reset_token= from the URL so a refresh
-      // doesn't try to reset again, then drop into the login view
-      // with a friendly success message.
+      // Success: scrub the reset token from the URL (both ?reset_token=
+      // query and #reset_token= fragment) so a refresh doesn't try to
+      // reset again, then drop into the login view with a friendly
+      // success message.
       try {
         const url = new URL(window.location.href);
         url.searchParams.delete("reset_token");
+        url.hash = "";
         window.history.replaceState({}, "", url.toString());
       } catch (_) {}
       _showLoginView();
@@ -12563,13 +12565,35 @@ function setupAuthForms() {
     }
   });
 
-  // If the page was opened via a reset link (?reset_token=…), open
-  // the auth modal directly into the reset view. Done last so the
-  // listeners above are wired before the modal is shown.
+  // If the page was opened via a reset link, open the auth modal
+  // directly into the reset view. Tokens are issued in the URL
+  // *fragment* (#reset_token=…) so they never reach the server and
+  // never land in HTTP/proxy access logs. Legacy ?reset_token= query
+  // tokens are still honored in case an older email link is clicked.
+  // Done last so the listeners above are wired before the modal is shown.
   try {
-    const params = new URLSearchParams(window.location.search);
-    const resetToken = params.get("reset_token");
+    let resetToken = null;
+    const hash = window.location.hash || "";
+    if (hash.length > 1) {
+      const hashParams = new URLSearchParams(
+        hash.charAt(0) === "#" ? hash.slice(1) : hash,
+      );
+      resetToken = hashParams.get("reset_token");
+    }
+    if (!resetToken) {
+      const params = new URLSearchParams(window.location.search);
+      resetToken = params.get("reset_token");
+    }
     if (resetToken) {
+      // Strip the token from the visible URL immediately so it
+      // doesn't sit in the address bar / get bookmarked / leak via
+      // Referer if the user clicks an outbound link.
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("reset_token");
+        cleanUrl.hash = "";
+        window.history.replaceState({}, "", cleanUrl.toString());
+      } catch (_) {}
       openAuthModal("login");
       _showResetView(resetToken);
     }

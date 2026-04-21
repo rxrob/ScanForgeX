@@ -6340,21 +6340,28 @@ class Database:
         token_hash = self._hash_reset_token(token)
         now = utc_now()
         with self._lock, self._connect() as conn:
+            # Atomic burn: a single conditional UPDATE marks the token
+            # consumed only if it's still valid (unused + unexpired).
+            # rowcount == 1 means *this* call won the race; concurrent
+            # consumers see rowcount == 0 and get None. This holds even
+            # across processes because SQLite serializes writes.
+            cur = conn.execute(
+                "UPDATE password_reset_tokens SET consumed_at = ? "
+                "WHERE token_hash = ? AND consumed_at IS NULL "
+                "AND expires_at > ?",
+                (now, token_hash, now),
+            )
+            if cur.rowcount != 1:
+                conn.commit()
+                return None
             row = conn.execute(
-                "SELECT id, user_id, expires_at, consumed_at "
-                "FROM password_reset_tokens WHERE token_hash = ?",
+                "SELECT user_id FROM password_reset_tokens "
+                "WHERE token_hash = ?",
                 (token_hash,),
             ).fetchone()
             if not row:
+                conn.commit()
                 return None
-            if row["consumed_at"]:
-                return None
-            if row["expires_at"] < now:
-                return None
-            conn.execute(
-                "UPDATE password_reset_tokens SET consumed_at = ? WHERE id = ?",
-                (now, int(row["id"])),
-            )
             user_row = conn.execute(
                 "SELECT * FROM users WHERE id = ?", (int(row["user_id"]),)
             ).fetchone()

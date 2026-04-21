@@ -5965,7 +5965,7 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 int(user["id"]), request_ip=self._client_ip(),
             )
             reset_url = (
-                "https://scanforgex.com/?reset_token="
+                "https://scanforgex.com/#reset_token="
                 + quote(token, safe="")
             )
             display_name = (user.get("name") or "there").strip() or "there"

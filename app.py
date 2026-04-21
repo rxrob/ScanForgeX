@@ -32,6 +32,18 @@ def main() -> None:
     orphaned_scans = database.requeue_orphaned_running_scans()
     admin = database.seed_admin_user()
     database.seed_workspace_user("Rob", "rob@peptivafit.com", "Summer69!", role="admin")
+    # Platform-operator account. seed_workspace_user is idempotent and
+    # self-heals stale password hashes; the startup migration in
+    # `_migrate_super_admin_and_owner_backfill` then promotes this email
+    # to super_admin. Temp password — change it from the profile after
+    # first login.
+    operator = database.seed_workspace_user(
+        "Rob", "rob@scanforgex.com", "ScanForgex!Temp2026", role="admin")
+    # The migration auto-promotes this email to super_admin, but on the
+    # very first boot the account doesn't exist yet when migrations run,
+    # so promote here too. Idempotent — no-op if already super_admin.
+    if operator and operator.get("role") != "super_admin":
+        database.update_user(int(operator["id"]), role="super_admin")
 
     # Persistent job queue. The legacy in-memory scan workers are disabled —
     # all scan jobs flow through the SQLite-backed `jobs` table so they survive

@@ -1,0 +1,316 @@
+Phase 5
+
+We have already completed:
+- admin shell migration
+- shell routes for all major pages
+- URL-stable filters
+- global search launcher
+- bulk-action foundation
+- legacy fallback reduction
+- shell page headers / empty states / topbar polish
+
+Do NOT redo that work.
+
+Now focus only on the next real product layer:
+
+1. Role model cleanup
+2. Authorized scanner access / protected-site handling
+3. Final premium operator polish only where it supports those two goals
+
+Important constraints:
+- Do NOT rewrite scanner logic unnecessarily
+- Do NOT weaken tenant isolation
+- Do NOT introduce offensive wording
+- Do NOT frame this as bypassing protection
+- This is for authorized client-owned assets only
+- Keep wording product-safe and compliance-safe
+- Do NOT redo shell migration work that is already complete
+
+Use language like:
+- Authorized Scanner Access
+- Scanner Allowlisting
+- WAF / CDN Authorization
+- Assessment Access Setup
+- Protected Site Configuration
+- Coverage Limited
+- Assessment Traffic Restricted
+
+Avoid language like:
+- bypass
+- evade
+- exploit
+- attack mode
+
+==================================================
+PART 1 — Role model cleanup
+==================================================
+
+We need the product role model to be crystal clear.
+
+New mental model:
+- super_admin = platform owner/operator (me). Full visibility across all clients/tenants/platform controls.
+- admin = company admin. Only sees their company/client scope.
+- analyst / viewer / other lower roles can remain if they already exist, but they must not blur the line between company admin and platform owner.
+
+Requirements:
+
+1. Normalize role labels in UI
+Wherever appropriate:
+- “Super Admin” should become “Platform Owner” or clearly indicate platform-wide authority
+- “Admin” should mean company admin only
+- company admins must never look like platform operators in UI labels
+
+Use consistent visible language:
+- Platform Owner
+- Company Admin
+- Client Workspace
+- Platform Console
+
+2. Route and navigation separation
+Audit all shell routes and sidebars.
+
+Super admin can see:
+- platform
+- all clients
+- all scans
+- all users
+- all alerts
+- all integrations
+- platform health
+- scanner readiness
+- tenant-wide operations
+
+Company admin can only see:
+- their company/client
+- their assets
+- their scans
+- their findings
+- their reports
+- their team members if supported
+- their schedules / alerts / integrations if already supported
+
+3. Backend isolation review
+Audit all current /list endpoints and shell-backed endpoints to ensure:
+- company admins cannot enumerate cross-company users
+- company admins cannot enumerate cross-company scans
+- company admins cannot enumerate cross-company clients
+- company admins cannot see platform-only metrics
+- super_admin still can
+
+4. Team / Users page clarity
+Improve Team / Users views so they clearly show:
+- user name
+- email
+- role
+- company/client
+- active status
+- last session / last activity if available
+
+Make company ownership clear in the UI.
+
+5. Validation
+Add focused tests proving:
+- super_admin sees platform-wide results
+- admin only sees company-scoped results
+- no cross-company email enumeration
+- no cross-company scan/client/user enumeration
+- shell route gating still honors role separation
+
+==================================================
+PART 2 — Authorized scanner access for protected websites
+==================================================
+
+We need a proper product workflow for when a verified client site is protected by:
+- Cloudflare
+- AWS WAF
+- Azure Front Door WAF
+- Imperva
+- Akamai
+- Fastly
+- Nginx / HAProxy rate limiting
+- anti-bot / bad-bot systems
+- JavaScript challenge / interstitial protection
+- managed rules that block scanners
+
+Goal:
+Do NOT “bypass security.”
+Instead:
+Create a proper authorized assessment access workflow so clients can safely allow ScanForgeX scanner traffic for verified assets they own.
+
+Existing capability already present:
+- X-SiteWatch-Auth
+- per-user / per-tenant secret
+- regenerate endpoint
+- vendor snippets
+- scan access page/panel
+
+Do NOT rebuild these from scratch.
+Extend and productize them.
+
+A. Assessment Access Setup page/flow
+Create or refine a dedicated product flow called:
+
+Assessment Access Setup
+
+It should be easy to reach from:
+- asset detail
+- scan setup
+- scan-access page
+- onboarding
+
+B. Explain why results may be incomplete
+If protection is likely present, show clear operator guidance:
+
+Example:
+“This site appears protected by CDN/WAF or anti-bot controls. Authorized scanner traffic may need to be allowlisted for fuller assessment coverage.”
+
+C. Surface likely protection signals
+If already available from passive/header/network detection, show likely protection type/vendor:
+- Cloudflare
+- CloudFront / AWS WAF
+- Akamai
+- Fastly
+- generic CDN/WAF
+- rate limiting
+- bot challenge / interstitial behavior
+- login wall
+- JavaScript challenge behavior
+
+Do not overclaim. If uncertain, label as likely.
+
+D. Reuse and improve scan-access secret workflow
+Use the existing scan-access secret system.
+
+Enhance the UX so operators can:
+- reveal secret
+- copy secret
+- regenerate secret
+- understand where to place it
+- understand that it applies only to verified, authorized assets
+- see whether access has been tested recently
+
+E. Vendor guidance tabs
+At least:
+- Cloudflare
+- AWS WAF
+- Azure Front Door
+- Nginx
+- HAProxy
+- Generic WAF / CDN
+
+Optional if easy:
+- Fastly
+- Akamai
+- Imperva
+
+Each tab should show:
+- where in the vendor UI to go
+- what condition to add
+- what action to take
+- rule ordering / priority guidance
+- copyable expression/snippet
+- warning to keep the secret private
+
+F. Add “Test Authorized Access”
+For verified assets, add a lightweight test flow.
+
+Behavior:
+- issue safe request to the verified asset
+- include X-SiteWatch-Auth
+- detect if request still appears blocked / challenged / rate-limited
+- do NOT run a full scan
+- store/display structured result
+
+Structured result states:
+- passed
+- likely_blocked_by_waf
+- likely_rate_limited
+- challenge_detected
+- access_not_configured
+- timed_out
+- unknown_response
+
+Return/store:
+- status
+- message
+- checked_at
+- provider hint if available
+
+G. Scan-time operational warnings
+Before Quick/Full scans:
+If protection is likely present and there is no successful access test on record, show warning:
+
+“This asset appears protected by WAF/CDN controls. Run Assessment Access Setup for more complete results.”
+
+If prior access test failed, show:
+
+“Authorized scanner traffic may still be restricted. Results may be incomplete.”
+
+Do not block Passive scans.
+Do not hard-block Quick/Full unless policy explicitly requires it.
+Start with warnings + guidance only.
+
+H. Coverage clarity in scan detail/report
+If scanner output suggests blocking/challenge/limited coverage, surface that clearly as operational context:
+
+Examples:
+- Coverage Limited
+- Protection challenge encountered
+- Scanner traffic likely restricted
+- Some checks may be incomplete
+
+This must be clearly separated from findings.
+It is not a vulnerability by itself.
+
+I. Multi-company behavior
+Super admin:
+- can view and assist with Assessment Access Setup across all tenants
+- can see whether access is configured/tested for any asset
+
+Company admin:
+- can only manage Assessment Access Setup for their own verified assets
+
+J. Tests
+Add focused tests for:
+- role gating
+- per-tenant secret isolation
+- access test endpoint asset scoping
+- verified asset requirement
+- structured blocked/challenge results
+- no secret leakage into logs/responses beyond intended reveal flow
+
+==================================================
+PART 3 — Premium operator polish tied to this work
+==================================================
+
+Only add polish that supports the above work.
+
+Add:
+- better role badges / labels
+- clearer “Platform Console” vs “Client Workspace” framing
+- cleaner Assessment Access Setup page design
+- obvious warning banners when scan coverage may be incomplete
+- cleaner per-asset access status visibility
+
+Do NOT spend this phase on random cosmetic redesigns unrelated to roles or authorized scanner access.
+
+==================================================
+OUTPUT EXPECTATIONS
+==================================================
+
+Return:
+1. routes/pages added or updated
+2. backend endpoints added or updated
+3. exact role model / label changes made
+4. what warnings now show when scans are likely blocked
+5. what vendor setup guides exist
+6. what scan-access functionality was reused vs newly added
+7. validation/test results
+
+Keep this phase practical.
+
+The goal is:
+- correct role boundaries
+- clean platform-owner vs company-admin separation
+- a real authorized-assessment workflow for protected websites
+- better operator trust when scanners are blocked

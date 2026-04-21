@@ -1,3 +1,29 @@
+// Phase 5 — single source of truth for the *visible* role label. The
+// stored role string ("admin", "super_admin", …) stays unchanged, but
+// every UI surface should call `roleLabel(role)` so a per-tenant admin
+// never reads as a platform operator. Keep in sync with `ROLE_LABELS`
+// in sitewatch/server.py.
+const ROLE_LABELS = {
+  super_admin: "Platform Owner",
+  admin: "Company Admin",
+  analyst: "Analyst",
+  developer: "Developer",
+  viewer: "Viewer",
+  client_viewer: "Client Viewer",
+};
+function roleLabel(role) {
+  const key = String(role || "").toLowerCase();
+  if (ROLE_LABELS[key]) return ROLE_LABELS[key];
+  if (!key) return "User";
+  return key.charAt(0).toUpperCase() + key.slice(1);
+}
+function isPlatformOwner() {
+  return !!(state.currentUser && String(state.currentUser.role || "") === "super_admin");
+}
+function workspaceContextLabel() {
+  return isPlatformOwner() ? "Platform Console" : "Client Workspace";
+}
+
 const state = {
   config: null,
   assets: [],
@@ -11432,7 +11458,9 @@ function updateUserNav() {
   const platformBtn = isSuper
     ? `<button class="btn-logout" id="btn-platform" type="button" style="margin-right:0.4rem" title="Tenant management">Platform</button>`
     : "";
-  el.innerHTML = `<span>${escapeHtml(state.currentUser.name)}</span><span class="user-role-badge">${escapeHtml(state.currentUser.role)}</span>${platformBtn}<button class="btn-logout" id="btn-scan-access" type="button" style="margin-right:0.4rem" title="WAF bypass secret + copy-paste rules">Scan Access</button><button class="btn-logout" id="btn-change-password" type="button" style="margin-right:0.4rem">Change password</button><button class="btn-logout" id="btn-logout">Sign out</button>`;
+  const label = roleLabel(state.currentUser.role);
+  const ctx = workspaceContextLabel();
+  el.innerHTML = `<span class="user-nav-name">${escapeHtml(state.currentUser.name)}</span><span class="user-nav-context" style="font-size:0.68rem;color:var(--muted);margin-right:0.5rem;text-transform:uppercase;letter-spacing:0.04em">${escapeHtml(ctx)}</span><span class="user-role-badge role-${escapeHtml(String(state.currentUser.role || "").toLowerCase())}">${escapeHtml(label)}</span>${platformBtn}<button class="btn-logout" id="btn-scan-access" type="button" style="margin-right:0.4rem" title="Authorized Scanner Access — secrets + per-asset access tests">Assessment Access</button><button class="btn-logout" id="btn-change-password" type="button" style="margin-right:0.4rem">Change password</button><button class="btn-logout" id="btn-logout">Sign out</button>`;
   document.getElementById("btn-logout")?.addEventListener("click", doLogout);
   document.getElementById("btn-change-password")?.addEventListener("click", openChangePasswordDialog);
   document.getElementById("btn-scan-access")?.addEventListener("click", () => navigateTo("section-scan-access"));
@@ -12362,7 +12390,13 @@ function renderTeamUsers() {
     container.innerHTML = '<p style="color:var(--muted);font-size:0.8rem">No users.</p>';
     return;
   }
-  container.innerHTML = state.teamUsers.map((u) => `<div class="user-card"><div><div class="user-name">${escapeHtml(u.name)}</div><div class="user-email">${escapeHtml(u.email)}</div></div><span class="user-role-badge">${escapeHtml(u.role)}</span><div class="user-actions"><select class="scan-select" data-uid="${u.id}" style="font-size:0.72rem;padding:0.1rem 0.3rem">${["super_admin","admin","analyst","developer","viewer"].map((r) => `<option value="${r}"${r === u.role ? " selected" : ""}>${r}</option>`).join("")}</select><button class="btn-sm js-delete-user" data-uid="${u.id}" style="font-size:0.68rem">Delete</button></div></div>`).join("");
+  container.innerHTML = state.teamUsers.map((u) => {
+    const opts = ["super_admin","admin","analyst","developer","viewer"]
+      .map((r) => `<option value="${r}"${r === u.role ? " selected" : ""}>${escapeHtml(roleLabel(r))}</option>`).join("");
+    const company = u.client_name || u.company || u.tenant || "";
+    const status = (u.is_active === false || String(u.is_active) === "0") ? "Suspended" : "Active";
+    return `<div class="user-card"><div><div class="user-name">${escapeHtml(u.name)}</div><div class="user-email">${escapeHtml(u.email)}</div>${company ? `<div class="user-company" style="font-size:0.7rem;color:var(--muted)">${escapeHtml(company)}</div>` : ""}</div><span class="user-role-badge role-${escapeHtml(String(u.role || "").toLowerCase())}">${escapeHtml(roleLabel(u.role))}</span><span class="user-status" style="font-size:0.7rem;color:var(--muted);margin-right:0.5rem">${escapeHtml(status)}</span><div class="user-actions"><select class="scan-select" data-uid="${u.id}" style="font-size:0.72rem;padding:0.1rem 0.3rem">${opts}</select><button class="btn-sm js-delete-user" data-uid="${u.id}" style="font-size:0.68rem">Delete</button></div></div>`;
+  }).join("");
   container.querySelectorAll("select[data-uid]").forEach((sel) => {
     sel.addEventListener("change", async () => {
       try {
@@ -13790,7 +13824,7 @@ async function captureTrustSnapshot() {
   });
 })();
 
-// ─── Scan Access (per-tenant WAF bypass) ─────────────────────────────────
+// ─── Authorized Scanner Access (per-tenant secret) ───────────────────────
 let _scanAccessState = { loaded: false, data: null, activeTab: "cloudflare" };
 
 async function loadScanAccessSection(force) {
@@ -13811,6 +13845,11 @@ async function loadScanAccessSection(force) {
   }
   renderScanAccess();
   wireScanAccessButtons();
+  // Phase 5: surface the per-asset Assessment Access workflow on the
+  // same page so operators can pick a verified asset, see protection
+  // signals from recent passive scans, and run an authorized-access
+  // probe without leaving the screen.
+  try { wireAssessmentAccessPanel(); } catch (e) { /* non-fatal */ }
 }
 
 function renderScanAccess() {
@@ -13859,6 +13898,212 @@ function renderScanAccess() {
         setTimeout(() => { copyBtn.textContent = "Copy snippet"; }, 1500);
       }).catch(() => { copyBtn.textContent = "Copy failed"; });
     });
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Phase 5 — Assessment Access (per-asset authorized-access workflow)
+// ─────────────────────────────────────────────────────────────────
+// Augments the existing per-user scan-access page with an asset-
+// scoped panel: pick a verified asset, see whether passive-scan
+// signals look like the asset is behind a CDN/WAF, and run a single
+// "Test Authorized Access" probe to confirm the rule the customer
+// pasted on their side actually lets scanner traffic through. The
+// per-user secret and vendor snippets are unchanged — only the
+// status / probe surface is new.
+const _ASSESSMENT_STATUS_META = {
+  passed: { label: "Passed", tone: "ok",
+    note: "Scanner traffic appears to be allowlisted." },
+  likely_blocked_by_waf: { label: "Likely blocked", tone: "warn",
+    note: "Authorized scanner traffic appears to still be filtered. Coverage may be limited." },
+  likely_rate_limited: { label: "Likely rate limited", tone: "warn",
+    note: "Asset returned 429. Rate-limit controls may still apply to scanner traffic." },
+  challenge_detected: { label: "Challenge detected", tone: "warn",
+    note: "JavaScript challenge / interstitial in the response body." },
+  access_not_configured: { label: "Setup not confirmed", tone: "info",
+    note: "Probe URL responded but did not yield a definitive verdict." },
+  timed_out: { label: "Timed out", tone: "warn",
+    note: "No response from the asset within the test window." },
+  unknown_response: { label: "Unknown response", tone: "info",
+    note: "Could not classify the response automatically." },
+};
+let _assessmentState = { assetId: null, loaded: false, data: null, history: [] };
+
+function _assessmentVerifiedAssets() {
+  const all = (state && Array.isArray(state.assets)) ? state.assets : [];
+  return all.filter((a) => (a.verification_status || "") === "verified");
+}
+
+function _renderAssessmentStatusBadge(status) {
+  if (!status) return '<span style="font-size:0.75rem;color:var(--muted)">No test on record</span>';
+  const meta = _ASSESSMENT_STATUS_META[status] || _ASSESSMENT_STATUS_META.unknown_response;
+  const color = meta.tone === "ok" ? "#1f8b4c" : (meta.tone === "warn" ? "#b35b00" : "#446");
+  return `<span style="display:inline-block;padding:0.15rem 0.5rem;border-radius:999px;font-size:0.72rem;font-weight:600;background:${color}22;color:${color};border:1px solid ${color}55">${escapeHtml(meta.label)}</span>`;
+}
+
+function coverageLimitedCallout(reason) {
+  // Reusable Coverage Limited block — surfaces operational context
+  // (separate from findings) when scanner output suggests a CDN/WAF
+  // got in the way. Callers pass any extra context string they want
+  // to show.
+  const msg = escapeHtml(reason || "Some checks may be incomplete because scanner traffic appears to be restricted.");
+  return `<div class="coverage-limited" style="border:1px solid #b35b0055;background:#b35b0011;border-radius:6px;padding:0.6rem 0.75rem;margin:0.5rem 0;font-size:0.82rem;color:#7a3d00"><strong>Coverage Limited.</strong> ${msg} <a href="#scan-access" data-route-link="scan-access" style="color:#7a3d00;text-decoration:underline">Open Assessment Access Setup</a> to authorize scanner traffic for fuller results.</div>`;
+}
+
+function _injectAssessmentAccessPanel() {
+  const section = document.getElementById("section-scan-access");
+  if (!section) return;
+  if (document.getElementById("assessment-access-panel")) return;
+  const panel = document.createElement("div");
+  panel.id = "assessment-access-panel";
+  panel.style.cssText = "margin:0.75rem 0 1rem;padding:0.75rem;border:1px solid var(--border);border-radius:6px;background:var(--bg-soft)";
+  panel.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap">
+      <div>
+        <div style="font-size:0.78rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.04em">Assessment Access Setup</div>
+        <div style="font-size:0.85rem">Pick a verified asset to see whether scanner traffic is allowlisted.</div>
+      </div>
+      <span id="assessment-access-status-pill"></span>
+    </div>
+    <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;margin-top:0.5rem">
+      <select id="assessment-access-asset" style="flex:1;min-width:18rem;padding:0.4rem"></select>
+      <button class="btn-sm" id="assessment-access-test-btn" type="button" disabled>Test Authorized Access</button>
+    </div>
+    <div id="assessment-access-detail" style="margin-top:0.5rem;font-size:0.82rem;color:var(--muted);line-height:1.45"></div>
+    <details style="margin-top:0.5rem">
+      <summary style="cursor:pointer;font-size:0.78rem;color:var(--muted)">Recent test history</summary>
+      <div id="assessment-access-history" style="margin-top:0.4rem;font-size:0.78rem"></div>
+    </details>`;
+  section.insertBefore(panel, section.firstChild.nextSibling);
+}
+
+function _renderAssessmentAccessAssetOptions() {
+  const sel = document.getElementById("assessment-access-asset");
+  if (!sel) return;
+  const assets = _assessmentVerifiedAssets();
+  if (!assets.length) {
+    sel.innerHTML = '<option value="">No verified assets — verify ownership first</option>';
+    sel.disabled = true;
+    return;
+  }
+  sel.disabled = false;
+  const current = String(_assessmentState.assetId || "");
+  sel.innerHTML = '<option value="">— pick a verified asset —</option>' + assets.map((a) =>
+    `<option value="${a.id}"${String(a.id) === current ? " selected" : ""}>${escapeHtml(a.name || a.base_url)}</option>`
+  ).join("");
+}
+
+async function _loadAssessmentAccessForAsset(assetId) {
+  const detail = document.getElementById("assessment-access-detail");
+  const pill = document.getElementById("assessment-access-status-pill");
+  const btn = document.getElementById("assessment-access-test-btn");
+  if (detail) detail.textContent = "Loading…";
+  if (pill) pill.innerHTML = "";
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await fetch(`/api/assessment-access?asset_id=${encodeURIComponent(assetId)}`, { credentials: "same-origin" });
+    if (!resp.ok) {
+      if (detail) detail.textContent = "Could not load access status (HTTP " + resp.status + ").";
+      return;
+    }
+    const data = await resp.json();
+    _assessmentState.data = data;
+    _assessmentState.assetId = assetId;
+    if (btn) btn.disabled = false;
+    const prot = data.protection || {};
+    const latest = data.latest_test || null;
+    if (pill) pill.innerHTML = _renderAssessmentStatusBadge(latest && latest.status);
+    const protBits = [];
+    if (prot.protected) {
+      const provider = prot.provider ? `Likely ${escapeHtml(prot.provider)}` : "Protection signals detected";
+      protBits.push(`<strong>${provider}</strong> — assessment traffic may be restricted; the rule below should be in place on the customer side.`);
+    } else {
+      protBits.push("No CDN/WAF signature observed in recent passive scans (may still be present).");
+    }
+    if (latest) {
+      const meta = _ASSESSMENT_STATUS_META[latest.status] || _ASSESSMENT_STATUS_META.unknown_response;
+      protBits.push(`Last test: <em>${escapeHtml(meta.label)}</em> — ${escapeHtml(latest.message || meta.note)}`);
+    } else {
+      protBits.push("No Authorized Access test on record yet.");
+    }
+    if (detail) detail.innerHTML = protBits.join("<br>");
+    // Refresh history list (separate call so it stays cheap on the
+    // first paint — no auto-load, but the details element triggers it
+    // when opened).
+    _loadAssessmentAccessHistory(assetId);
+  } catch (err) {
+    if (detail) detail.textContent = "Could not load access status: " + ((err && err.message) || err);
+  }
+}
+
+async function _loadAssessmentAccessHistory(assetId) {
+  const root = document.getElementById("assessment-access-history");
+  if (!root) return;
+  root.textContent = "Loading…";
+  try {
+    const resp = await fetch(`/api/assessment-access/list?asset_id=${encodeURIComponent(assetId)}&limit=10`, { credentials: "same-origin" });
+    if (!resp.ok) { root.textContent = "Could not load history."; return; }
+    const data = await resp.json();
+    const tests = data.tests || [];
+    if (!tests.length) { root.innerHTML = '<span style="color:var(--muted)">No tests yet.</span>'; return; }
+    root.innerHTML = tests.map((t) => {
+      const meta = _ASSESSMENT_STATUS_META[t.status] || _ASSESSMENT_STATUS_META.unknown_response;
+      return `<div style="padding:0.25rem 0;border-bottom:1px solid var(--border)">${_renderAssessmentStatusBadge(t.status)} <span style="margin-left:0.4rem;color:var(--muted);font-size:0.72rem">${escapeHtml(t.checked_at || "")}</span><div style="color:var(--muted);font-size:0.72rem;margin-top:0.15rem">${escapeHtml(t.message || meta.note)}</div></div>`;
+    }).join("");
+  } catch (err) {
+    root.textContent = "Could not load history.";
+  }
+}
+
+async function _runAssessmentAccessTest() {
+  const assetId = _assessmentState.assetId;
+  if (!assetId) return;
+  const btn = document.getElementById("assessment-access-test-btn");
+  const detail = document.getElementById("assessment-access-detail");
+  if (btn) { btn.disabled = true; btn.textContent = "Testing…"; }
+  try {
+    const resp = await fetch("/api/assessment-access/test", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ asset_id: Number(assetId) }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      if (detail) detail.textContent = "Test failed: " + (data && data.message ? data.message : "HTTP " + resp.status);
+    } else {
+      // Re-fetch the asset summary so the pill + history update.
+      await _loadAssessmentAccessForAsset(assetId);
+    }
+  } catch (err) {
+    if (detail) detail.textContent = "Test failed: " + ((err && err.message) || err);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Test Authorized Access"; }
+  }
+}
+
+function wireAssessmentAccessPanel() {
+  _injectAssessmentAccessPanel();
+  _renderAssessmentAccessAssetOptions();
+  const sel = document.getElementById("assessment-access-asset");
+  const btn = document.getElementById("assessment-access-test-btn");
+  if (sel && !sel.dataset.bound) {
+    sel.dataset.bound = "1";
+    sel.addEventListener("change", () => {
+      const id = sel.value ? Number(sel.value) : null;
+      _assessmentState.assetId = id;
+      if (id) _loadAssessmentAccessForAsset(id);
+      else {
+        const d = document.getElementById("assessment-access-detail");
+        if (d) d.textContent = "";
+        const p = document.getElementById("assessment-access-status-pill");
+        if (p) p.innerHTML = "";
+        if (btn) btn.disabled = true;
+      }
+    });
+  }
+  if (btn && !btn.dataset.bound) {
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", _runAssessmentAccessTest);
   }
 }
 
@@ -15709,7 +15954,7 @@ function showOnboardResult(res) {
     const root = document.getElementById("admin-view-team");
     if (!root) return;
     const roleOpts = ["", "super_admin", "admin", "analyst", "developer", "viewer"]
-      .map((r) => `<option value="${_esc(r)}"${TEAM_STATE.role === r ? " selected" : ""}>${_esc(r || "Any role")}</option>`).join("");
+      .map((r) => `<option value="${_esc(r)}"${TEAM_STATE.role === r ? " selected" : ""}>${_esc(r ? roleLabel(r) : "Any role")}</option>`).join("");
     root.innerHTML = `
       <div style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap">
         <input type="text" id="team-q" placeholder="Search name or email…" value="${_esc(TEAM_STATE.q)}" style="flex:1;min-width:14rem;padding:0.4rem"/>
@@ -16068,13 +16313,13 @@ function showOnboardResult(res) {
       </div>`;
   }
 
-  // ── Phase 4: Scan Access ───────────────────────────────────────────
+  // ── Phase 4/5: Authorized Scanner Access (admin shell view) ────────
   async function mountScanAccess() {
     showOnlyView("admin-view-scan-access");
     const root = document.getElementById("admin-view-scan-access");
     if (!root) return;
     root.innerHTML = `
-      ${_renderHeader("Scan Access", "Per-user secret used to bypass protection during scans.",
+      ${_renderHeader("Assessment Access", "Per-user secret that authorizes SiteWatch scanner traffic on assets you have verified.",
         `<button class="admin-topbar-btn" id="sa-refresh">Refresh</button>
          <button class="admin-topbar-btn" id="sa-rotate">Rotate secret</button>`)}
       <div id="sa-body"><p class="admin-view-loading">Loading…</p></div>`;
@@ -16091,15 +16336,15 @@ function showOnboardResult(res) {
         `<div class="admin-card"><h3>${_esc(k)}</h3><pre style="white-space:pre-wrap;color:#d8dde3;background:#0e1115;padding:0.7rem;border-radius:4px;overflow-x:auto">${_esc(typeof v === "string" ? v : JSON.stringify(v, null, 2))}</pre></div>`).join("");
       document.getElementById("sa-body").innerHTML = `
         <div class="admin-card">
-          <h3>Bypass header</h3>
-          <p style="color:#9aa0a6">Add this header to requests during scans so protection rules don't block traffic.</p>
-          <p><code>${_esc(data.header_name || "X-SiteWatch-Scan")}: ${_esc(data.secret || "—")}</code></p>
+          <h3>Authorized Scanner Access header</h3>
+          <p style="color:#9aa0a6">On assets you have verified ownership of, allow this header so legitimate scanner traffic isn't filtered as bot traffic.</p>
+          <p><code>${_esc(data.header_name || "X-SiteWatch-Auth")}: ${_esc(data.secret || "—")}</code></p>
         </div>
         ${snippetRows || ""}`;
     }
     document.getElementById("sa-refresh").onclick = load;
     document.getElementById("sa-rotate").onclick = async () => {
-      if (!confirm("Rotate the scan-access secret? Existing scripts using the old value will stop bypassing protection.")) return;
+      if (!confirm("Rotate the Authorized Scanner Access secret? Existing customer-side rules using the old value will stop authorizing scanner traffic.")) return;
       try {
         await api("/api/scan-access/regenerate", { method: "POST" });
         await load();

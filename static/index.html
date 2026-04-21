@@ -953,13 +953,13 @@
       <section class="card" id="section-scan-access" style="display:none">
         <header class="section-head">
           <div>
-            <p class="eyebrow">Scan Access</p>
-            <h2>Allow SiteWatch through your security tools</h2>
+            <p class="eyebrow">Authorized Scanner Access</p>
+            <h2>Assessment Access Setup</h2>
           </div>
           <button class="btn-sm" id="scan-access-regen-btn" type="button">Regenerate secret</button>
         </header>
         <p class="muted" style="font-size:0.85rem;margin:0.25rem 0 0.75rem">
-          Customer security tools (Cloudflare, AWS WAF, Akamai, Nginx, etc.) often block automated scanners by default. Add <strong>one</strong> rule on each site you scan that says &ldquo;skip security checks for requests carrying this header&rdquo;, and your scans will pass through cleanly &mdash; no IP allowlisting, no per-scan exceptions.
+          Customer security tools (Cloudflare, AWS WAF, Azure Front Door, Akamai, Fastly, Imperva, Nginx, etc.) often restrict automated scanner traffic by default. Add <strong>one</strong> rule on each verified asset that allows requests carrying the header below, and assessment traffic will pass cleanly &mdash; no IP allowlisting, no per-scan exceptions. This applies <strong>only to assets you have verified ownership of</strong>.
         </p>
         <div id="scan-access-secret-row" style="margin:0.5rem 0 1rem;padding:0.75rem;border:1px solid var(--border);border-radius:6px;background:var(--bg-soft)">
           <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:0.25rem">Header to allow</div>

@@ -119,6 +119,18 @@ CREATE TABLE IF NOT EXISTS findings (
     FOREIGN KEY (asset_id) REFERENCES assets(id)
 );
 
+CREATE TABLE IF NOT EXISTS assessment_access_tests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    provider_hint TEXT NOT NULL DEFAULT '',
+    http_status INTEGER,
+    requested_by INTEGER,
+    checked_at TEXT NOT NULL,
+    FOREIGN KEY (asset_id) REFERENCES assets(id)
+);
+
 CREATE TABLE IF NOT EXISTS scan_artifacts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scan_id INTEGER NOT NULL,
@@ -6501,6 +6513,136 @@ class Database:
             )
             conn.commit()
             return new_secret
+
+    # ── Assessment Access tests (Phase 5) ────────────────────────────
+    # Records the result of a single safe probe ("Test Authorized
+    # Access") issued against a verified asset with the operator's
+    # X-SiteWatch-Auth header attached. Status values are deliberately
+    # constrained to the structured set surfaced in the UI:
+    #   passed / likely_blocked_by_waf / likely_rate_limited /
+    #   challenge_detected / access_not_configured / timed_out /
+    #   unknown_response.
+    _ASSESSMENT_ACCESS_STATUSES = {
+        "passed", "likely_blocked_by_waf", "likely_rate_limited",
+        "challenge_detected", "access_not_configured",
+        "timed_out", "unknown_response",
+    }
+
+    def record_assessment_access_test(
+        self, *, asset_id: int, status: str, message: str = "",
+        provider_hint: str = "", http_status: int | None = None,
+        requested_by: int | None = None,
+    ) -> dict[str, Any]:
+        """Persist one probe outcome. Caller is expected to have already
+        verified that the asset is owner-accessible to the requester."""
+        if status not in self._ASSESSMENT_ACCESS_STATUSES:
+            status = "unknown_response"
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """INSERT INTO assessment_access_tests
+                       (asset_id, status, message, provider_hint,
+                        http_status, requested_by, checked_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (int(asset_id), status, message[:500], provider_hint[:80],
+                 (int(http_status) if http_status is not None else None),
+                 (int(requested_by) if requested_by else None), now),
+            )
+            conn.commit()
+            return {
+                "id": int(cur.lastrowid), "asset_id": int(asset_id),
+                "status": status, "message": message[:500],
+                "provider_hint": provider_hint[:80],
+                "http_status": http_status,
+                "requested_by": requested_by, "checked_at": now,
+            }
+
+    def get_latest_assessment_access_test(self, asset_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM assessment_access_tests
+                   WHERE asset_id = ?
+                   ORDER BY checked_at DESC, id DESC LIMIT 1""",
+                (int(asset_id),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_assessment_access_tests(self, asset_id: int, limit: int = 25) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 25), 100))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM assessment_access_tests
+                   WHERE asset_id = ?
+                   ORDER BY checked_at DESC, id DESC LIMIT ?""",
+                (int(asset_id), limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # Provider hint detection: walk recent scan pages for this asset and
+    # look for the same WAF/CDN signatures the scan-pre-flight uses.
+    # Pure best-effort — labels are *likely_* not authoritative, and the
+    # caller must surface them as such.
+    _PROVIDER_HEADER_HINTS = (
+        ("cloudflare", ("server:cloudflare", "cf-ray:")),
+        ("cloudfront", ("server:cloudfront", "x-amz-cf-id:", "via:cloudfront")),
+        ("akamai",     ("server:akamaighost", "akamai-", "x-akamai-")),
+        ("fastly",     ("server:fastly", "x-served-by:cache-", "x-fastly-")),
+        ("sucuri",     ("server:sucuri", "x-sucuri-")),
+        ("imperva",    ("x-iinfo:", "x-cdn:incapsula", "incap_ses")),
+        ("azure_fd",   ("x-azure-ref:", "server:microsoft-azure")),
+        ("aws_waf",    ("x-amzn-requestid:",)),
+    )
+
+    def detect_protection_signals(self, asset_id: int) -> dict[str, Any]:
+        """Heuristic — examine the most recent scan pages for this asset
+        and surface a single best-guess provider plus whether the asset
+        looks rate-limited / challenged. Returns a small dict the UI
+        can render directly."""
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """SELECT p.status_code, p.headers_json
+                       FROM pages p
+                       JOIN scans s ON s.id = p.scan_id
+                       WHERE s.asset_id = ?
+                       ORDER BY p.id DESC LIMIT 25""",
+                    (int(asset_id),),
+                ).fetchall()
+        except Exception:
+            return {"protected": False, "provider": "", "evidence": []}
+        provider = ""
+        evidence: list[str] = []
+        rate_limited = False
+        challenge = False
+        for row in rows:
+            status = int(row["status_code"] or 0)
+            try:
+                hdrs = json.loads(row["headers_json"] or "{}") or {}
+            except Exception:
+                hdrs = {}
+            flat = " ".join(
+                f"{str(k).lower()}:{str(v).lower()}" for k, v in hdrs.items()
+            )
+            for name, sigs in self._PROVIDER_HEADER_HINTS:
+                if any(sig in flat for sig in sigs):
+                    if not provider:
+                        provider = name
+                    if name not in evidence:
+                        evidence.append(name)
+            if status == 429:
+                rate_limited = True
+            if status in (401, 403, 503) and (
+                "cf-mitigated" in flat or "cf-chl-" in flat
+                or "challenge" in flat or "captcha" in flat
+            ):
+                challenge = True
+        return {
+            "protected": bool(provider or rate_limited or challenge),
+            "provider": provider,
+            "evidence": evidence,
+            "rate_limited": rate_limited,
+            "challenge": challenge,
+        }
 
     def get_scan_bypass_secret(self, user_id: int | None) -> str | None:
         """Read-only accessor used by the scanner. Returns None if the

@@ -222,6 +222,24 @@ ROLE_PERMISSIONS["analyst"].add("integration.view")
 # does not 403 the operator on permission-guarded routes.
 ROLE_PERMISSIONS["super_admin"] = set(ROLE_PERMISSIONS["admin"])
 
+# Phase 5 — single source of truth for the *visible* role label. The
+# stored role string ("admin", "super_admin", …) stays unchanged so
+# existing audit rows / DB rows are not invalidated, but every UI
+# surface should render `role_label(role)` instead so a per-tenant
+# admin never looks like a platform operator.
+ROLE_LABELS: dict[str, str] = {
+    "super_admin": "Platform Owner",
+    "admin": "Company Admin",
+    "analyst": "Analyst",
+    "developer": "Developer",
+    "viewer": "Viewer",
+    "client_viewer": "Client Viewer",
+}
+
+
+def role_label(role: str | None) -> str:
+    return ROLE_LABELS.get(str(role or "").lower(), str(role or "").title() or "User")
+
 PUBLIC_PATHS = {
     "/api/auth/login", "/api/auth/register", "/api/auth/me",
 }
@@ -589,6 +607,9 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/scan-access/regenerate":
             self._scan_access_regenerate()
             return
+        if parsed.path == "/api/assessment-access/test":
+            self._assessment_access_test()
+            return
         if parsed.path == "/api/onboarding/advance":
             self._onboarding_advance()
             return
@@ -778,6 +799,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._scan_access_get()
             return
 
+        if parsed_url.path == "/api/assessment-access":
+            self._assessment_access_get(parse_qs(parsed_url.query))
+            return
+
+        if parsed_url.path == "/api/assessment-access/list":
+            self._assessment_access_list(parse_qs(parsed_url.query))
+            return
+
         if parsed_url.path == "/api/platform/tenants":
             self._platform_tenants_list()
             return
@@ -803,6 +832,10 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 if full:
                     payload["onboarding_step"] = full.get("onboarding_step", 0)
                     payload["onboarding_complete"] = full.get("onboarding_complete", False)
+                # Phase 5: send the human role label so the SPA does
+                # not have to keep its own copy of the mapping.
+                payload["role_label"] = role_label(payload.get("role"))
+                payload["is_platform_owner"] = (str(payload.get("role") or "") == "super_admin")
                 self._json_response({"authenticated": True, "user": payload})
             else:
                 self._json_response({"authenticated": False, "user": None})
@@ -826,13 +859,23 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if parsed_url.path == "/api/users/list":
             # Paginated, filterable user list for the admin Team view.
             # Distinct from /api/users (which returns every row).
-            if not self._require_permission("user.manage"):
+            #
+            # Phase 5 audit hardening: this endpoint enumerates users
+            # across every tenant. Only the platform operator may call
+            # it; per-tenant admins managing their own team go through
+            # /api/users (which the SPA still scopes via the UI).
+            if not self._require_super_admin():
                 return
             self._users_list_paginated(parse_qs(parsed_url.query))
             return
 
         if parsed_url.path == "/api/users":
-            if not self._require_permission("user.manage"):
+            # Phase 5: this returns *every* user across every tenant
+            # and has no scope filter. Lock it to the platform owner
+            # so a Company Admin can no longer enumerate cross-tenant
+            # accounts (was previously gated by `user.manage`, which
+            # tenant admins also hold).
+            if not self._require_super_admin():
                 return
             self._json_response({"users": self.server.state.database.list_users()})
             return
@@ -937,15 +980,22 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             # than /api/clients (which returns every row) and includes a
             # has_branding flag + last_scan_at so the row renders without
             # extra fetches.
-            user = self._require_permission("client.manage")
-            if not user:
+            #
+            # Phase 5 audit hardening: clients are cross-cutting customer
+            # records and this endpoint has no tenant clause, so it is
+            # gated to platform-operator only. Per-tenant admins use
+            # /api/clients (UI-scoped to their owned/member clients).
+            if not self._require_super_admin():
                 return
             self._clients_list_paginated(parse_qs(parsed_url.query))
             return
 
         if parsed_url.path == "/api/clients":
-            user = self._require_permission("client.manage")
-            if not user:
+            # Phase 5: same enumeration concern as /api/users above —
+            # `list_clients()` is global with no tenant filter, so we
+            # restrict GET to the platform owner. Tenant-scoped client
+            # management still flows through other endpoints.
+            if not self._require_super_admin():
                 return
             self._json_response({"clients": self.server.state.database.list_clients()})
             return
@@ -5830,25 +5880,64 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 "action": "Allow (priority lower number than blocking rules)",
             },
             "nginx": {
-                "title": "Nginx (skip bot blocker for scanner)",
+                "title": "Nginx (allow Authorized Scanner Access)",
                 "where": "Inside your server { } block, before any deny / limit_req directives",
                 "expression": (
                     f'if ($http_{h_lower.replace("-", "_")} = "{secret}") {{\n'
-                    "    set $sitewatch_bypass 1;\n"
+                    "    set $sitewatch_authorized 1;\n"
                     "}\n"
-                    "# then guard your block rules with: if ($sitewatch_bypass) { return 200; }\n"
-                    "# or simply skip them when $sitewatch_bypass is set"
+                    "# then guard your block rules: skip them when $sitewatch_authorized is set"
                 ),
-                "action": "Bypass deny / rate-limit when variable is set",
+                "action": "Skip deny / rate-limit when authorized scanner traffic is detected",
             },
             "haproxy": {
                 "title": "HAProxy (frontend ACL)",
                 "where": "Inside the relevant frontend { } block",
                 "expression": (
-                    f'acl sitewatch_bypass req.hdr({h}) -m str {secret}\n'
-                    "http-request allow if sitewatch_bypass"
+                    f'acl sitewatch_authorized req.hdr({h}) -m str {secret}\n'
+                    "http-request allow if sitewatch_authorized"
                 ),
                 "action": "Allow (place above any deny rules)",
+            },
+            "fastly": {
+                "title": "Fastly (VCL or Custom VCL snippet)",
+                "where": "Fastly app → Edit configuration → VCL snippets → Create snippet (type: recv)",
+                "expression": (
+                    f'if (req.http.{h} == "{secret}") {{\n'
+                    "    set req.http.X-SiteWatch-Allowed = \"1\";\n"
+                    "    return(lookup);\n"
+                    "}\n# then guard your blocking VCL on req.http.X-SiteWatch-Allowed != \"1\""
+                ),
+                "action": "Skip blocking VCL when the header matches",
+            },
+            "akamai": {
+                "title": "Akamai (Property Manager match + behavior)",
+                "where": "Property Manager → your property → Add rule → Criteria: Request Header. Use Akamai's built-in 'Bypass Bot Manager / Rate Controls' behaviours (these names come from Akamai's product UI).",
+                "expression": (
+                    f"Criteria: Request Header  |  Header: {h}  |  Operator: is one of  |  Value: {secret}\n"
+                    "Behaviors (Akamai built-ins): Bypass Bot Manager, Bypass Rate Controls, Bypass Custom Rules"
+                ),
+                "action": "Allow Authorized Scanner Access on the matching requests",
+            },
+            "imperva": {
+                "title": "Imperva / Incapsula (security exception)",
+                "where": "Imperva console → site → Security → Exceptions → Add (place ABOVE blocking rules)",
+                "expression": (
+                    f"Match: Request Header equals  |  Header: {h}  |  Value: {secret}\n"
+                    "Action: Allow (skip Bot Protection + Rate Limiting)"
+                ),
+                "action": "Allow (skip bot/rate rules when the header matches)",
+            },
+            "generic": {
+                "title": "Generic WAF / CDN guidance",
+                "where": "Wherever your edge product evaluates request headers (most have a 'custom rule' or 'security exception' surface)",
+                "expression": (
+                    f"Inspect: Request header named {h}\n"
+                    f"Match: equals (case-sensitive) {secret}\n"
+                    "Action: Allow / skip remaining bot, rate-limit, and managed rules.\n"
+                    "Ordering: place the rule ABOVE any block / challenge rules so it short-circuits them."
+                ),
+                "action": "Allow + skip blocking rules when the header matches",
             },
         }
 
@@ -5888,6 +5977,257 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             "secret": secret,
             "snippets": self._scan_access_snippets(secret),
         })
+
+    # ── Assessment Access (Phase 5) ──────────────────────────────────
+    # Reuses the per-user X-SiteWatch-Auth secret managed above, but
+    # adds an *asset-scoped* surface so operators can:
+    #   1. see whether a verified asset looks WAF/CDN protected,
+    #   2. issue a single safe probe ("Test Authorized Access") to
+    #      confirm the rule they pasted on the customer side actually
+    #      lets the scanner traffic through, and
+    #   3. see prior probe results.
+    # Tenant scoping is enforced via user_can_access_asset just like
+    # /api/scans — super_admin gets cross-tenant visibility, every
+    # other role is owner-bounded.
+    _ASSESSMENT_PROBE_TIMEOUT = 8.0
+
+    def _assessment_access_resolve_asset(self, asset_id: int) -> dict[str, Any] | None:
+        """Return the asset row or emit a uniform 404. Owner-scoped for
+        non-platform-operator callers. The 404 is uniform on purpose so
+        a per-tenant admin probing for asset ids cannot enumerate."""
+        user = self._require_auth()
+        if not user:
+            return None
+        db = self.server.state.database
+        if not db.user_can_access_asset(int(asset_id), user.get("user_id"), user.get("role")):
+            self._json_error("not_found", "Asset not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return None
+        asset = db.get_asset(int(asset_id))
+        if not asset:
+            self._json_error("not_found", "Asset not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return None
+        return asset
+
+    @staticmethod
+    def _classify_assessment_probe(status: int | None, headers, body_excerpt: str) -> tuple[str, str, str]:
+        """Map (status, headers, body) → (status_label, message, provider_hint).
+
+        Mirrors the structured states surfaced in the UI. Pure function
+        so it can be unit tested without a live HTTP target."""
+        if status is None:
+            return ("timed_out",
+                    "No response from the asset within the test window.",
+                    "")
+        try:
+            s = int(status)
+        except Exception:
+            return ("unknown_response", f"Unparseable status: {status!r}", "")
+        # Provider hint from response headers (best-effort).
+        provider = ""
+        try:
+            server = (headers.get("Server") or "").lower() if headers else ""
+            cf_ray = (headers.get("CF-RAY") or "") if headers else ""
+            via = (headers.get("Via") or "").lower() if headers else ""
+            x_amz = (headers.get("X-Amz-Cf-Id") or headers.get("X-Amzn-RequestId") or "") if headers else ""
+            x_azure = (headers.get("X-Azure-Ref") or "") if headers else ""
+            x_iinfo = (headers.get("X-Iinfo") or headers.get("X-CDN") or "") if headers else ""
+        except Exception:
+            server = ""; cf_ray = ""; via = ""; x_amz = ""; x_azure = ""; x_iinfo = ""
+        if cf_ray or "cloudflare" in server:
+            provider = "cloudflare"
+        elif "cloudfront" in server or "cloudfront" in via or x_amz:
+            provider = "cloudfront"
+        elif "akamai" in server or "akamai" in via:
+            provider = "akamai"
+        elif "fastly" in server or "fastly" in via:
+            provider = "fastly"
+        elif x_azure or "microsoft-azure" in server:
+            provider = "azure_fd"
+        elif "incapsula" in (x_iinfo or "").lower() or "imperva" in server:
+            provider = "imperva"
+        # Status classification.
+        body_low = (body_excerpt or "").lower()
+        if 200 <= s < 400:
+            return ("passed",
+                    f"Asset responded {s} with the X-SiteWatch-Auth header attached.",
+                    provider)
+        if s == 429:
+            return ("likely_rate_limited",
+                    "Asset returned 429 Too Many Requests. Rate-limiting controls may still be active for scanner traffic.",
+                    provider)
+        if s in (401, 403, 503):
+            if any(tok in body_low for tok in ("captcha", "challenge", "checking your browser", "just a moment")):
+                return ("challenge_detected",
+                        f"Asset returned {s} and the body looks like a JS challenge / interstitial.",
+                        provider)
+            evidence = evaluate_waf_block(s, headers)
+            if evidence or provider:
+                return ("likely_blocked_by_waf",
+                        f"Asset returned {s}. WAF/CDN signature suggests scanner traffic is still being filtered.",
+                        provider)
+            return ("likely_blocked_by_waf",
+                    f"Asset returned {s}. Authorized scanner traffic may still be restricted.",
+                    provider)
+        if s in (404, 410):
+            return ("access_not_configured",
+                    f"Asset returned {s}. The probe URL does not exist; cannot conclude whether scanner traffic is allowlisted.",
+                    provider)
+        return ("unknown_response",
+                f"Asset returned {s}. Unable to classify automatically.",
+                provider)
+
+    def _assessment_access_get(self, params: dict[str, list[str]]) -> None:
+        asset_id = self._qs_int(params, "asset_id")
+        if not asset_id:
+            self._json_error("invalid", "asset_id is required",
+                             category="validation", phase="request")
+            return
+        asset = self._assessment_access_resolve_asset(asset_id)
+        if not asset:
+            return
+        user = self._current_user or {}
+        uid = int(user.get("user_id") or 0)
+        db = self.server.state.database
+        secret = db.get_or_create_scan_bypass_secret(uid)
+        if not secret:
+            self._json_error("not_found", "User not found",
+                             category="not_found", phase="request",
+                             status=HTTPStatus.NOT_FOUND)
+            return
+        latest = db.get_latest_assessment_access_test(int(asset_id))
+        signals = db.detect_protection_signals(int(asset_id))
+        self._json_response({
+            "ok": True,
+            "asset": {
+                "id": asset["id"], "name": asset.get("name"),
+                "base_url": asset.get("base_url"),
+                "verification_status": asset.get("verification_status"),
+            },
+            "header_name": self._SCAN_ACCESS_HEADER,
+            "secret": secret,
+            "snippets": self._scan_access_snippets(secret),
+            "protection": signals,
+            "latest_test": latest,
+        })
+
+    def _assessment_access_list(self, params: dict[str, list[str]]) -> None:
+        asset_id = self._qs_int(params, "asset_id")
+        if not asset_id:
+            self._json_error("invalid", "asset_id is required",
+                             category="validation", phase="request")
+            return
+        asset = self._assessment_access_resolve_asset(asset_id)
+        if not asset:
+            return
+        limit = self._qs_int(params, "limit") or 25
+        rows = self.server.state.database.list_assessment_access_tests(int(asset_id), limit=limit)
+        self._json_response({"ok": True, "tests": rows})
+
+    def _assessment_access_test(self) -> None:
+        body = self._read_json_body() or {}
+        try:
+            asset_id = int(body.get("asset_id") or 0)
+        except Exception:
+            asset_id = 0
+        if not asset_id:
+            self._json_error("invalid", "asset_id is required",
+                             category="validation", phase="request")
+            return
+        asset = self._assessment_access_resolve_asset(asset_id)
+        if not asset:
+            return
+        # Only verified assets may be probed. The probe is exactly one
+        # GET; we still want the asset's owner to have proven control.
+        if (asset.get("verification_status") or "") != "verified":
+            self._json_error("verification_required",
+                             "Asset must be verified before running an Assessment Access test.",
+                             category="validation", phase="request",
+                             status=HTTPStatus.PRECONDITION_FAILED)
+            return
+        user = self._current_user or {}
+        uid = int(user.get("user_id") or 0)
+        db = self.server.state.database
+        secret = db.get_or_create_scan_bypass_secret(uid) or ""
+        target = (asset.get("base_url") or "").strip()
+        if not target:
+            self._json_error("invalid", "Asset has no base URL.",
+                             category="validation", phase="request")
+            return
+        # Single safe probe: GET /, scanner UA, X-SiteWatch-Auth header,
+        # short timeout, body excerpt only. Never burns a scan slot.
+        # Phase 5 hardening: redirects are *not* followed automatically
+        # by `urlopen` because we install a no-redirect handler. We do
+        # not want the per-tenant secret silently re-sent to a third-
+        # party host that the asset's origin chooses to redirect to.
+        # We also want a single observable HTTP exchange so the
+        # classifier sees the asset's first response, not a downstream
+        # one.
+        status_code: int | None = None
+        headers_obj = None
+        body_excerpt = ""
+        err_msg = ""
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                # Surface the redirect status to the classifier instead
+                # of following it. Returning None makes urlopen raise
+                # the original HTTPError (3xx), which is what we want.
+                return None
+
+        opener = urllib.request.build_opener(_NoRedirect())
+        try:
+            req = urllib.request.Request(
+                target,
+                headers={
+                    self._SCAN_ACCESS_HEADER: secret,
+                    "User-Agent": "SiteWatch-AssessmentAccess/1.0 (+authorized-access-test)",
+                    "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+                },
+                method="GET",
+            )
+            with opener.open(req, timeout=self._ASSESSMENT_PROBE_TIMEOUT) as resp:
+                status_code = int(resp.status)
+                headers_obj = resp.headers
+                body_excerpt = resp.read(2048).decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            status_code = int(e.code)
+            headers_obj = e.headers
+            try:
+                body_excerpt = e.read(2048).decode("utf-8", errors="replace")
+            except Exception:
+                body_excerpt = ""
+        except urllib.error.URLError as e:
+            err_msg = str(e.reason or e)
+        except TimeoutError:
+            err_msg = "timeout"
+        except Exception as e:  # noqa: BLE001
+            err_msg = str(e)
+
+        if status_code is None and err_msg:
+            status_label, message, provider = (
+                "timed_out" if "time" in err_msg.lower() else "unknown_response",
+                f"Probe failed: {err_msg[:200]}",
+                "",
+            )
+        else:
+            status_label, message, provider = self._classify_assessment_probe(
+                status_code, headers_obj, body_excerpt,
+            )
+        rec = db.record_assessment_access_test(
+            asset_id=int(asset_id), status=status_label, message=message,
+            provider_hint=provider, http_status=status_code,
+            requested_by=uid,
+        )
+        # Audit (no secret in payload).
+        self._audit("assessment_access.test", "asset", str(asset_id), {
+            "status": status_label, "http_status": status_code,
+            "provider_hint": provider,
+        })
+        self._json_response({"ok": True, "test": rec})
 
     # ── Platform admin (super_admin only) ─────────────────────────────
     # Lets the platform operator (us) onboard, suspend, reactivate and

@@ -3,6 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Phase 13 — build identity. Server substitutes __SW_BUILD__ with
+         e.g. "Phase 13 / a33b7d4" when serving index.html so the JS can
+         read the commit a browser is actually running. -->
+    <meta name="sw-build" content="__SW_BUILD__" />
     <title>SiteWatch</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>

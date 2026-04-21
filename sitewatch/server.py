@@ -4,8 +4,10 @@ import hashlib
 import hmac
 import json
 import mimetypes
+import os
 import re
 import secrets
+import subprocess
 import threading
 import uuid
 import time
@@ -14,6 +16,30 @@ from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+
+# Phase 13 — surface the build identity in the rendered HTML so an
+# operator can confirm which commit they are looking at without
+# opening DevTools. Computed once at import time; falls back to
+# "unknown" when git is not available (e.g. some deployment
+# environments strip the .git directory).
+def _compute_build_label() -> str:
+    label_phase = os.environ.get("SW_BUILD_PHASE", "Phase 13")
+    sha = os.environ.get("SW_BUILD_COMMIT", "")
+    if not sha:
+        try:
+            sha = subprocess.check_output(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=Path(__file__).resolve().parent.parent,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            ).decode("utf-8").strip()
+        except Exception:
+            sha = "unknown"
+    return f"{label_phase} / {sha}"
+
+
+SW_BUILD_LABEL = _compute_build_label()
 from typing import Any
 import urllib.error
 import urllib.request
@@ -7035,6 +7061,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
         mime_type, _ = mimetypes.guess_type(target.name)
         content = target.read_bytes()
+        # Phase 13 — substitute the build marker into the served HTML so
+        # the rendered Admin Console can show "Build: Phase 13 / <hash>"
+        # and prove which commit a browser is actually running.
+        if target.name == "index.html":
+            content = content.replace(b"__SW_BUILD__", SW_BUILD_LABEL.encode("utf-8"))
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime_type or "application/octet-stream")
         self.send_header("Content-Length", str(len(content)))

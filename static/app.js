@@ -60,8 +60,26 @@ const DASHBOARD_NODES = [
 ];
 let _currentView = "section-welcome";
 
+// Phase 13 — for super_admin, the Dashboard and Scans tabs in the
+// main workspace nav must always land in the Admin Console (the
+// `#/dashboard` and `#/scans` hash routes), never on the legacy
+// `section-welcome` / `section-findings` cards. Intercept at the
+// single navigateTo() chokepoint so every entry path is covered.
+const _SUPER_ADMIN_ROUTE_REDIRECT = {
+  "section-welcome": "#/dashboard",
+  "section-findings": "#/scans",
+};
 function navigateTo(sectionId) {
   if (!sectionId) return;
+  try {
+    const u = (typeof state !== "undefined" && state && state.currentUser) || null;
+    if (u && String(u.role || "") === "super_admin"
+        && _SUPER_ADMIN_ROUTE_REDIRECT[sectionId]) {
+      const target = _SUPER_ADMIN_ROUTE_REDIRECT[sectionId];
+      if (window.location.hash !== target) window.location.hash = target;
+      return;
+    }
+  } catch (_) { /* fall through to legacy nav */ }
   const isDashboard = sectionId === "section-welcome";
   PAGE_SECTIONS.forEach((id) => {
     const el = document.getElementById(id);
@@ -15325,6 +15343,43 @@ function showOnboardResult(res) {
     });
   }
 
+  // Phase 13 — build/route identity banner shown at the top of every
+  // Admin Console view. Reads the `<meta name="sw-build">` tag the
+  // server populates in index.html (e.g. "Phase 13 / a33b7d4") so an
+  // operator can confirm at a glance which commit the browser is
+  // actually running, and which hash route mounted the view. The
+  // banner also prints "Admin Console" so this surface cannot be
+  // visually confused with the legacy section shell.
+  function _swBuildLabel() {
+    try {
+      const m = document.querySelector('meta[name="sw-build"]');
+      const v = m ? (m.getAttribute("content") || "") : "";
+      // Server replaces __SW_BUILD__; if it didn't (e.g. opened from
+      // disk), fall back to a generic label rather than leaking the
+      // placeholder.
+      return v && v !== "__SW_BUILD__" ? v : "dev";
+    } catch (_) { return "dev"; }
+  }
+  function _bannerEsc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[c]));
+  }
+  function _adminConsoleBanner(routeHash) {
+    const build = _swBuildLabel();
+    return `
+      <div id="admin-console-banner" class="admin-console-banner"
+           style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;padding:0.55rem 0.85rem;margin:0 0 0.85rem;border:1px solid #f0a060;border-left:4px solid #f0a060;border-radius:6px;background:rgba(240,160,96,0.08);font-size:0.82rem">
+        <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap">
+          <strong style="color:#f0a060;letter-spacing:0.04em;text-transform:uppercase;font-size:0.78rem">Admin Console</strong>
+          <span style="color:#9aa0a6">Build: <code style="color:#d8dde3">${_bannerEsc(build)}</code></span>
+          <span style="color:#9aa0a6">Route: <code style="color:#d8dde3">${_bannerEsc(routeHash)}</code></span>
+        </div>
+        <a class="admin-topbar-btn" href="#section-welcome" id="admin-console-exit-banner"
+           title="Return to the standard tenant view">Exit Admin Console</a>
+      </div>`;
+  }
+
   async function mountDashboard() {
     showOnlyView("admin-view-dashboard");
     const root = document.getElementById("admin-view-dashboard");
@@ -15437,6 +15492,9 @@ function showOnboardResult(res) {
         </div>`;
 
     root.innerHTML = `
+      ${_adminConsoleBanner("#/dashboard")}
+      <h1 style="margin:0 0 0.25rem;font-size:1.4rem">Admin Console Dashboard</h1>
+      <p style="margin:0 0 1rem;color:#9aa0a6;font-size:0.85rem">Operator view across all tenants. The "Top Priorities" panel below lists what needs attention right now.</p>
       ${priorityHtml}
       <div class="admin-kpi-grid">
         <div class="admin-kpi"><div class="admin-kpi-label">Total scans</div>
@@ -15631,7 +15689,10 @@ function showOnboardResult(res) {
     if ("q" in (_parseRouteQuery())) SCANS_STATE.filters.q = SCANS_STATE.filters.q || "";
     _hydrateFiltersFromUrl(SCANS_STATE, SCANS_FILTER_KEYS);
     root.innerHTML = `
+      ${_adminConsoleBanner("#/scans")}
+      <h1 style="margin:0 0 0.25rem;font-size:1.4rem">Admin Console Scans</h1>
       ${_renderHeader("Scans", "Browse, filter, and inspect every scan across tenants.", "")}
+      <label for="scans-f-q" style="display:block;font-size:0.78rem;color:#9aa0a6;margin:0 0 0.25rem">Search scans</label>
       ${renderScansToolbar()}
       ${_renderBulkBar("scans")}
       <div style="overflow-x:auto">

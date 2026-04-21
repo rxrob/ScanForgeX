@@ -1,0 +1,283 @@
+Use the attached UX review findings as an audit input, but do NOT assume every issue still exists exactly as written.
+
+Important:
+We have already completed major shell migration, role cleanup, monitoring, assessment access, audience modes, and calm theme work.
+Do NOT redo completed phases.
+Instead, audit the current build against these review findings and fix what still remains.
+
+Goal:
+Finish the remaining UX/product gaps for:
+1. Platform Owner (super admin)
+2. Company Admin (client/company workspace)
+
+Focus on:
+- scans page scale-readiness
+- clearer scans vs findings separation
+- dashboard prioritization
+- safer destructive actions
+- terminology consistency
+- company admin simplification
+- reducing clutter in high-use workflows
+
+==================================================
+PART 1 — Audit current build against the review
+==================================================
+
+Before making changes:
+1. Compare the current implementation to the review findings
+2. Identify which issues are:
+- already fixed
+- partially fixed
+- still present
+3. Only implement the still-present or partially fixed issues
+
+Return this briefly at the end:
+- fixed previously
+- still existed and was addressed now
+- no longer applicable
+
+Do NOT redo the whole shell just because the review mentioned old anchor navigation if that is already solved.
+
+==================================================
+PART 2 — Super-admin Scans page final cleanup
+==================================================
+
+The review correctly highlights that Scans must feel like a scan-operations page, not a findings wall.
+
+Requirements:
+1. Ensure the Scans page is scan-job-first
+Each row should clearly emphasize:
+- scan id
+- asset
+- client/company
+- scanner
+- mode
+- status
+- requested at
+- completed at
+- duration if available
+- findings count
+- error/partial error count
+- initiator if available
+
+2. Keep findings/remediation details out of the main scans list
+Do not dump long remediation text or detailed findings into the scans list view.
+
+3. Make filters explicit and readable
+Replace or clean up any cryptic labels.
+Scans page filters should clearly support:
+- asset
+- client/company
+- scanner
+- mode
+- status
+- date range
+- search by scan id / asset / scanner / user
+
+4. Improve sorting if still weak
+Support clearly visible sort choices such as:
+- newest
+- oldest
+- findings count
+- duration
+- status
+
+5. Add a clear search entry if not already obvious enough
+Search should feel native to scan operations, not hidden.
+
+6. Bulk action UX
+If bulk action structure exists, make it cleaner and more obvious.
+Do NOT add dangerous bulk destructive behavior unless fully guarded.
+
+7. Export/comparison visibility
+If export and compare capabilities already exist, make them easier to find from the scan row or scan detail.
+If they do not exist in the row UI yet, surface them more clearly.
+
+==================================================
+PART 3 — Dashboard prioritization
+==================================================
+
+The review is right that the dashboard must answer:
+“What needs attention now?”
+
+Refine the Dashboard so it prioritizes:
+- critical/high issues needing action
+- regressions
+- assets needing verification
+- stale/no-recent-scan assets
+- coverage-limited assessments
+- failed/restricted assessment access
+- overdue remediation items if available
+
+Requirements:
+1. At-a-glance attention area near top
+2. Reduce competing CTA noise
+3. Make primary actions obvious
+4. Keep the dashboard a command center, not a dense data dump
+
+==================================================
+PART 4 — Safer destructive actions
+==================================================
+
+The review flagged dangerous one-click actions.
+
+Audit and fix all risky destructive or high-impact actions, especially:
+- delete scan
+- remove asset
+- run validation
+- anything that could affect production or historical records
+
+Requirements:
+1. No unsafe one-click destructive actions
+2. Move risky actions into overflow/context menus where appropriate
+3. Require confirmation dialogs
+4. Use safer wording when possible:
+- Archive
+- Hide
+- Remove from view
+instead of hard delete, unless true deletion is intended
+
+If true delete exists:
+- require confirmation
+- make the impact explicit
+- avoid styling it as a casual primary action
+
+==================================================
+PART 5 — Terminology cleanup
+==================================================
+
+The review correctly noted terminology drift.
+
+Audit visible labels and standardize them.
+
+Examples to clean up:
+- Passive / Quick / Full should be used consistently only for scan modes
+- Assessment Access vs Scan Access should not feel like two random names
+- Validation vs verification vs assessment should be clearly distinguished
+- status labels should be consistent across pages
+- internal abbreviations like “All a” / “All st” should not remain
+
+Create one consistent visible vocabulary for:
+- scan modes
+- assessment access
+- verification
+- findings status
+- remediation status
+- company vs platform roles
+
+Use tooltips or help text where useful, but prefer clear labels first.
+
+==================================================
+PART 6 — Company Admin simplification
+==================================================
+
+The review correctly says the company admin workspace should feel safer and simpler than the Platform Owner console.
+
+Requirements:
+1. Audit current Company Admin experience
+2. Remove or hide any remaining platform/operator-heavy controls
+3. Make company admin primarily:
+- view reports
+- view vulnerabilities/findings
+- view assets
+- download/share reports
+- request help / request scans if supported
+
+Company admins should NOT feel like platform operators.
+
+Specifically:
+- hide platform-wide inventory
+- hide platform-only tabs
+- hide internal scanner names/modes where not necessary
+- hide destructive actions
+- hide internal workflow jargon like unassigned/stale if that is operator-only
+- simplify labels:
+  - Security Reports
+  - Vulnerabilities
+  - Assets
+  - Team / Account
+  - Request Scan (if applicable)
+
+4. Dashboard simplification for company admin
+Show:
+- total assets
+- critical/high/medium issues
+- top issues requiring action
+- download report / request help / request scan
+Do not show operator metrics like queue state or internal verification plumbing unless truly necessary.
+
+==================================================
+PART 7 — Clutter reduction in high-use pages
+==================================================
+
+Audit and reduce clutter in:
+- Assets
+- Scans
+- Findings
+- Tasks
+- Dashboard cards
+- Scan scheduling panel
+
+Examples from review to address where still present:
+- too many asset status badges
+- scan scheduling panel too crowded
+- too many equal-weight dashboard cards
+- nested scroll areas / multiple scrollbars
+- overly dense text on list pages
+
+Requirements:
+1. Improve visual hierarchy
+2. Consolidate repetitive badges/status indicators
+3. Use fewer, stronger calls to action
+4. Make dense forms more progressively disclosed
+5. Avoid nested scroll confusion
+
+==================================================
+PART 8 — Team / client management visibility
+==================================================
+
+The review flagged missing or unclear user/team/client management.
+
+If user/team/client management exists now:
+- make it easier to find
+- make it clearer who belongs to which company/client
+- show role, status, and company clearly
+
+Do not overbuild a new IAM system.
+Just improve discoverability and clarity in the existing product.
+
+==================================================
+PART 9 — Validation
+==================================================
+
+Add focused validation/tests for:
+- scans page remains scan-job-first
+- findings and remediation details are not dumped into the scans list
+- dangerous actions require confirmation
+- company admin cannot see platform-only views/actions/data
+- terminology/label cleanup does not break existing flows
+- dashboard prioritization still works
+- no tenant isolation regressions
+
+==================================================
+OUTPUT EXPECTATIONS
+==================================================
+
+Return:
+1. which review findings were already fixed
+2. which issues still existed and were fixed now
+3. what changed on the Scans page
+4. what changed for Dashboard prioritization
+5. what destructive actions were safeguarded
+6. what terminology was standardized
+7. what was simplified for Company Admin
+8. what clutter was reduced
+9. test/validation results
+
+The goal is:
+- a safer super-admin workflow
+- a cleaner, more scalable scans experience
+- a simpler company-admin workspace
+- less clutter
+- clearer terminology
+- fewer dangerous actions

@@ -587,19 +587,57 @@
         </article>
       </section>
 
+      <!--
+        Phase 9 — Scans tab is scan-job-first: the "Authorized Scans"
+        card is rendered above the findings search so the page matches
+        the "Scans" navigation label. Findings search stays available
+        below for mixed drill-down workflows. The section id is kept
+        as section-findings so existing deep links and JS bindings do
+        not break.
+      -->
       <section class="grid" id="section-findings">
         <article class="card">
           <header class="section-head">
             <div>
+              <p class="eyebrow">Authorized Scans</p>
+              <h2>Scan history &amp; status</h2>
+              <p class="section-why">Full operational audit trail of every scan job — status, runtime, findings count, and change-tracking across runs.</p>
+            </div>
+          </header>
+          <div class="filter-bar" id="scan-filter-bar">
+            <select id="scan-filter-status" aria-label="Filter scans by status">
+              <option value="">All statuses</option>
+              <option value="completed">Completed</option>
+              <option value="failed">Failed</option>
+              <option value="queued">Queued</option>
+              <option value="running">Running</option>
+            </select>
+            <select id="scan-filter-scanner" aria-label="Filter scans by scanner">
+              <option value="">All scanners</option>
+            </select>
+            <label class="filter-checkbox">
+              <input type="checkbox" id="scan-filter-actionable" />
+              <span>With findings</span>
+            </label>
+            <button type="button" id="scan-filter-clear" class="secondary btn-sm">Clear</button>
+          </div>
+          <p class="filter-result-hint" id="scan-filter-hint"></p>
+          <div id="scans-list" class="stack scan-list-col"></div>
+        </article>
+
+        <article class="card">
+          <header class="section-head">
+            <div>
               <p class="eyebrow">Search Findings</p>
-              <h2>Filter by asset, severity, or keyword</h2>
+              <h2>Drill into individual findings</h2>
+              <p class="section-why">Filter across every scan by asset, severity, remediation status, or keyword.</p>
             </div>
           </header>
           <form id="finding-filters" class="filters">
-            <select id="filter-asset">
+            <select id="filter-asset" aria-label="Filter findings by asset">
               <option value="">All assets</option>
             </select>
-            <select id="filter-severity">
+            <select id="filter-severity" aria-label="Filter findings by severity">
               <option value="">All severities</option>
               <option value="critical">Critical</option>
               <option value="high">High</option>
@@ -607,8 +645,8 @@
               <option value="low">Low</option>
               <option value="info">Info</option>
             </select>
-            <select id="filter-rem-status">
-              <option value="">All statuses</option>
+            <select id="filter-rem-status" aria-label="Filter findings by remediation status">
+              <option value="">All remediation statuses</option>
               <option value="open">Open</option>
               <option value="in_progress">In Progress</option>
               <option value="fixed">Fixed</option>
@@ -623,35 +661,6 @@
             <button type="submit">Apply</button>
           </form>
           <div id="findings-list" class="stack findings-list"></div>
-        </article>
-
-        <article class="card">
-          <header class="section-head">
-            <div>
-              <p class="eyebrow">Authorized Scans</p>
-              <h2>Assessment history and status</h2>
-              <p class="section-why">Full audit trail of all assessments — with status, findings, and change tracking across runs.</p>
-            </div>
-          </header>
-          <div class="filter-bar" id="scan-filter-bar">
-            <select id="scan-filter-status">
-              <option value="">All statuses</option>
-              <option value="completed">Completed</option>
-              <option value="failed">Failed</option>
-              <option value="queued">Queued</option>
-              <option value="running">Running</option>
-            </select>
-            <select id="scan-filter-scanner">
-              <option value="">All scanners</option>
-            </select>
-            <label class="filter-checkbox">
-              <input type="checkbox" id="scan-filter-actionable" />
-              <span>With findings</span>
-            </label>
-            <button type="button" id="scan-filter-clear" class="secondary btn-sm">Clear</button>
-          </div>
-          <p class="filter-result-hint" id="scan-filter-hint"></p>
-          <div id="scans-list" class="stack scan-list-col"></div>
         </article>
       </section>
 

@@ -15346,7 +15346,98 @@ function showOnboardResult(res) {
       api(`/api/scans/list?page=1&page_size=1&status=failed&date_from=${encodeURIComponent(since24h)}`).catch(() => ({ total: 0 })),
       api(`/api/scans/list?page=1&page_size=1&status=completed&date_from=${encodeURIComponent(since24h)}`).catch(() => ({ total: 0 })),
     ]);
+
+    // Phase 12 — Top Priorities on the Admin dashboard. The previous
+    // version rendered five flat KPIs and four "Quick actions" links;
+    // an operator landing here still had to click into Scans or
+    // Findings to see what actually needed attention. Fetch the most
+    // recent failed + partial scans and the top open critical/high
+    // findings and surface them above the KPIs so the dashboard
+    // answers "what needs attention now?" first.
+    const [recentFailed, recentPartial, topCritical, topHigh, unverifiedAssetsRes] = await Promise.all([
+      api("/api/scans/list?page=1&page_size=3&status=failed&sort=newest").catch(() => ({ scans: [] })),
+      api("/api/scans/list?page=1&page_size=3&status=partial_complete&sort=newest").catch(() => ({ scans: [] })),
+      api("/api/findings/list?page=1&page_size=3&severity=critical&remediation_status=open").catch(() => ({ findings: [] })),
+      api("/api/findings/list?page=1&page_size=3&severity=high&remediation_status=open").catch(() => ({ findings: [] })),
+      api("/api/assets").catch(() => ({ assets: [] })),
+    ]);
+    const priorityItems = [];
+    for (const f of (topCritical.findings || [])) {
+      if (priorityItems.length >= 6) break;
+      priorityItems.push({
+        tag: "Critical",
+        tagClass: "priority-critical",
+        label: f.title || "Critical finding",
+        sub: `${f.asset_name || f.scanner || ""}`.trim() || `finding #${f.id}`,
+        href: `#/findings?q=${encodeURIComponent(f.title || "")}`,
+      });
+    }
+    for (const s of (recentFailed.scans || [])) {
+      if (priorityItems.length >= 6) break;
+      priorityItems.push({
+        tag: "Failed scan",
+        tagClass: "priority-failed",
+        label: `Scan #${s.id} on ${s.asset_name || s.target || ""}`,
+        sub: `${s.scanner || ""} · ${fmtTime(s.completed_at || s.requested_at)}`,
+        href: `#/scans?status=failed`,
+      });
+    }
+    for (const f of (topHigh.findings || [])) {
+      if (priorityItems.length >= 6) break;
+      priorityItems.push({
+        tag: "High",
+        tagClass: "priority-high",
+        label: f.title || "High finding",
+        sub: `${f.asset_name || f.scanner || ""}`.trim() || `finding #${f.id}`,
+        href: `#/findings?q=${encodeURIComponent(f.title || "")}`,
+      });
+    }
+    for (const s of (recentPartial.scans || [])) {
+      if (priorityItems.length >= 6) break;
+      priorityItems.push({
+        tag: "Coverage limited",
+        tagClass: "priority-partial",
+        label: `Scan #${s.id} on ${s.asset_name || s.target || ""}`,
+        sub: `${s.scanner || ""} · some steps did not complete`,
+        href: `#/scans?status=partial_complete`,
+      });
+    }
+    const unverified = (Array.isArray(unverifiedAssetsRes.assets) ? unverifiedAssetsRes.assets : [])
+      .filter((a) => a.verification_status !== "verified")
+      .slice(0, 2);
+    for (const a of unverified) {
+      if (priorityItems.length >= 6) break;
+      priorityItems.push({
+        tag: "Verify asset",
+        tagClass: "priority-verify",
+        label: a.name || a.base_url || `Asset #${a.id}`,
+        sub: `verification: ${a.verification_status || "unverified"}`,
+        href: `#/assets?verification_status=${encodeURIComponent(a.verification_status || "unverified")}`,
+      });
+    }
+
+    const priorityHtml = priorityItems.length
+      ? `<div class="admin-card" id="admin-top-priorities" style="border-left:4px solid #b42318">
+          <h3 style="margin-top:0">Top Priorities <span style="font-size:0.72rem;color:#9aa0a6;font-weight:normal">— what needs attention now</span></h3>
+          <ul style="list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:0.5rem">
+            ${priorityItems.map((p) => `
+              <li style="display:flex;align-items:center;gap:0.75rem;padding:0.55rem 0.7rem;border:1px solid var(--border,#2a2f36);border-radius:6px;background:var(--bg-soft,#111418)">
+                <span class="admin-pill ${_esc(p.tagClass)}" style="min-width:110px;text-align:center">${_esc(p.tag)}</span>
+                <div style="flex:1;min-width:0">
+                  <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_esc(p.label)}</div>
+                  <div style="font-size:0.75rem;color:#9aa0a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_esc(p.sub)}</div>
+                </div>
+                <a class="admin-topbar-btn" href="${_esc(p.href)}">Open</a>
+              </li>`).join("")}
+          </ul>
+        </div>`
+      : `<div class="admin-card" id="admin-top-priorities" style="border-left:4px solid #1a7f37">
+          <h3 style="margin-top:0">Top Priorities</h3>
+          <p style="font-size:0.9rem;color:#9aa0a6;margin:0">All systems clear — no open critical/high findings, no failed or coverage-limited scans in view.</p>
+        </div>`;
+
     root.innerHTML = `
+      ${priorityHtml}
       <div class="admin-kpi-grid">
         <div class="admin-kpi"><div class="admin-kpi-label">Total scans</div>
           <div class="admin-kpi-value">${totalScans.toLocaleString()}</div>
@@ -15371,13 +15462,6 @@ function showOnboardResult(res) {
           <a class="admin-topbar-btn" href="#/findings">Open Findings</a>
           <a class="admin-topbar-btn" href="#/platform">Open Platform</a>
         </div>
-      </div>
-      <div class="admin-card">
-        <h3>About this view</h3>
-        <p style="font-size:0.82rem;color:#9aa0a6;margin:0">
-          Phase 1 — Admin Console shell. Dashboard and Scans are running in the new isolated view system.
-          Other sidebar links bridge back to the legacy view for now.
-        </p>
       </div>`;
   }
 
@@ -15432,24 +15516,31 @@ function showOnboardResult(res) {
     const f = SCANS_STATE.filters;
     return `
       <div class="admin-scans-toolbar">
-        <select id="scans-f-status">
+        <!-- Phase 12 — freetext search input. SCANS_STATE.filters.q
+             and the /api/scans/list q parameter already existed; the
+             toolbar just never exposed a UI control for it, so an
+             operator had no way to text-search scans from the admin
+             scans page. Placed first so the search entry point is the
+             most visible control in the toolbar. -->
+        <input id="scans-f-q" type="search" placeholder="Search scans (asset, URL, scanner)" value="${escapeHtml(f.q || "")}" style="min-width:240px" aria-label="Search scans" />
+        <select id="scans-f-status" aria-label="Filter by scan status">
           <option value="">All statuses</option>
           ${["completed","running","queued","requested","failed","cancelled","partial_complete"]
             .map(s => `<option value="${s}"${f.status===s?" selected":""}>${s}</option>`).join("")}
         </select>
-        <select id="scans-f-scanner">
+        <select id="scans-f-scanner" aria-label="Filter by scanner">
           <option value="">All scanners</option>
           ${["builtin-passive","nuclei","testssl","js_renderer"]
             .map(s => `<option value="${s}"${f.scanner===s?" selected":""}>${s}</option>`).join("")}
         </select>
-        <select id="scans-f-mode">
+        <select id="scans-f-mode" aria-label="Filter by scan mode">
           <option value="">All modes</option>
           ${["passive","quick","full","baseline"]
             .map(s => `<option value="${s}"${f.mode===s?" selected":""}>${s}</option>`).join("")}
         </select>
-        <input id="scans-f-owner" type="text" placeholder="Tenant email" value="${escapeHtml(f.owner_email || "")}" style="min-width:180px" />
-        <input id="scans-f-asset" type="number" min="1" placeholder="Asset ID" value="${escapeHtml(f.asset_id || "")}" style="width:110px" />
-        <input id="scans-f-client" type="number" min="1" placeholder="Client ID" value="${escapeHtml(f.client_id || "")}" style="width:110px" />
+        <input id="scans-f-owner" type="text" placeholder="Tenant email" value="${escapeHtml(f.owner_email || "")}" style="min-width:180px" aria-label="Filter by tenant email" />
+        <input id="scans-f-asset" type="number" min="1" placeholder="Asset ID" value="${escapeHtml(f.asset_id || "")}" style="width:110px" aria-label="Filter by asset ID" />
+        <input id="scans-f-client" type="number" min="1" placeholder="Client ID" value="${escapeHtml(f.client_id || "")}" style="width:110px" aria-label="Filter by client ID" />
         <input id="scans-f-from" type="date" value="${escapeHtml(f.date_from || "")}" title="From" />
         <input id="scans-f-to" type="date" value="${escapeHtml(f.date_to || "")}" title="To" />
         <select id="scans-f-sort">
@@ -15554,7 +15645,8 @@ function showOnboardResult(res) {
         </table>
       </div>
       <div class="admin-scans-pager" id="scans-pager"></div>`;
-    document.getElementById("scans-apply").onclick = () => {
+    const applyScansFilters = () => {
+      SCANS_STATE.filters.q = document.getElementById("scans-f-q").value.trim();
       SCANS_STATE.filters.status = document.getElementById("scans-f-status").value;
       SCANS_STATE.filters.scanner = document.getElementById("scans-f-scanner").value;
       SCANS_STATE.filters.mode = document.getElementById("scans-f-mode").value;
@@ -15569,6 +15661,17 @@ function showOnboardResult(res) {
       _syncScansUrl();
       loadScans();
     };
+    document.getElementById("scans-apply").onclick = applyScansFilters;
+    // Phase 12 — pressing Enter inside the search input applies the
+    // filter without forcing the operator to mouse over to Apply.
+    const qInput = document.getElementById("scans-f-q");
+    if (qInput) {
+      // Use .onkeydown (not addEventListener) so re-mounts do not
+      // stack listeners on recycled DOM references.
+      qInput.onkeydown = (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); applyScansFilters(); }
+      };
+    }
     document.getElementById("scans-reset").onclick = () => {
       SCANS_STATE.filters = { status: "", scanner: "", mode: "", asset_id: "", client_id: "", owner_email: "", date_from: "", date_to: "", q: "" };
       SCANS_STATE.sort = "newest"; SCANS_STATE.page = 1; SCANS_STATE.page_size = 50;

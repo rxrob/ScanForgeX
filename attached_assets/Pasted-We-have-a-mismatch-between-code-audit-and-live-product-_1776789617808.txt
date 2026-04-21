@@ -1,0 +1,69 @@
+We have a mismatch between code audit and live-product audit.
+
+Replit says these issues are fixed or partially fixed.
+ChatGPT Agent says they are still present in the live build.
+
+Do NOT assume the code state is enough.
+I need you to verify the ACTUAL currently rendered UI paths and fix any mismatch.
+
+Focus only on these issues:
+
+1. Cancel/Delete scan safety
+2. cryptic filters like “All a” / “All re”
+3. dashboard prioritization
+4. terminology inconsistency
+5. scans page search/pagination/metadata
+6. single-click validation actions on Platform
+7. company-admin exposure to operator-heavy controls/metrics
+8. scans/findings still feeling conflated
+
+Your tasks:
+A. Verify whether these issues still exist in the actual rendered current UI
+B. Identify whether the issue is:
+- fixed in code but not deployed
+- fixed in one view but still present in legacy view
+- only partially fixed
+- still fully present
+C. Fix only the real remaining issues
+D. Strengthen safeguards if the current fix is too weak in practice
+
+Specific implementation expectations:
+
+1. Scan safety
+- Cancel/Delete scan must require clear confirmation
+- if true delete exists, make it explicit and secondary
+- no casual one-click destructive buttons in the live scans list
+
+2. Cryptic filters
+- eliminate any remaining short labels like “All a”, “All re”, etc.
+- if these survive in legacy-rendered findings/tasks cards, fix them there too
+
+3. Dashboard
+- add a clear Top Priorities section if the current attention panel still feels too abstract
+- show the most important items first, not just counts
+
+4. Terminology
+- audit the live visible copy and standardize:
+  - Assessment Access
+  - Verification
+  - Validation
+  - Passive / Quick / Full
+- remove duplicated/conflicting names in old surfaces too
+
+5. Scans page
+- if pagination/search already exists in shell, make sure the visible scans entry point actually uses it
+- if Agent is still seeing the old single-column/legacy view, fix the route/entry path so the proper shell view is what users land on
+
+6. Validation buttons
+- any production-touching validation action should require context + confirmation
+- make asset/target explicit before execution
+
+7. Company Admin
+- verify company-admin navigation and dashboard in the live product
+- hide operator-heavy metrics/actions if still visible anywhere
+
+Output:
+1. which issues were actually still present in live UI
+2. whether they came from legacy paths, undeployed code, or weak UX
+3. exact fixes made
+4. tests/validation results

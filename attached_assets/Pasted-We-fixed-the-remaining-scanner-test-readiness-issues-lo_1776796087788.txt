@@ -1,0 +1,50 @@
+We fixed the remaining scanner/test-readiness issues locally in Codex. Please apply the equivalent changes to the live project and verify.
+
+Make these exact updates:
+
+1. Nuclei test updates
+Update the Nuclei tests so they match the current scanner behavior:
+- account for the template prerequisite/bootstrap path in the tests
+- create a minimal local nuclei-templates fixture in the temp test workspace
+- update the quick-run timeout expectation to match the current batched behavior
+- update the timeout/partial-result assertion so it expects the actual parsed rule_id from the salvaged partial output
+
+Target file:
+- tests/test_nuclei_scanner.py
+
+2. Scan manager test updates
+Update the scan manager tests to match the current report/error contract:
+- include top_actions in the normalized report schema assertions
+- relax the failed-scan error assertion so it matches the current structured error format instead of requiring the old exact plain string
+
+Target file:
+- tests/test_scan_manager.py
+
+3. Notifier teardown hardening
+Add a small defensive catch in the alert notifier so background alert-dispatch threads do not throw sqlite teardown errors during temp-db test cleanup.
+
+Behavior:
+- if dispatch_alert cannot open/read the database because the temp DB is already gone, log a warning and return cleanly
+- do not crash or emit noisy stack traces during passing test runs
+
+Target file:
+- sitewatch/notifier.py
+
+4. Validation
+After changes, run:
+- python3 -m unittest tests.test_nuclei_scanner
+- python3 -m unittest tests.test_scan_manager
+- python3 -m unittest tests.test_passive_scanner tests.test_testssl_scanner tests.test_zap_report tests.test_verification tests.test_assets tests.test_config
+- python3 -m unittest tests.test_threat_summary tests.test_executive_summary tests.test_fix_plan tests.test_attack_chains tests.test_security_regression
+
+Also rerun the HTTP integration suites if your environment allows:
+- tests.test_scan_access
+- tests.test_platform_admin
+- tests.test_http_tenant_isolation
+
+Expected output:
+1. files changed
+2. what test expectations were updated
+3. what notifier hardening was added
+4. full test results
+5. whether the app is ready for a controlled pilot

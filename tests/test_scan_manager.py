@@ -299,6 +299,11 @@ class ScanManagerTests(unittest.TestCase):
                 "remediation",
                 "comparison",
                 "events",
+                # `top_actions` was added to the normalized report so the
+                # UI can render the highest-priority remediation steps
+                # without a separate API call. It is part of the
+                # contract; lock it here.
+                "top_actions",
             },
         )
         self.assertEqual(report["contract_version"], CONTRACT_VERSION)
@@ -461,7 +466,12 @@ class ScanManagerTests(unittest.TestCase):
 
         self.assertIsNotNone(detail)
         self.assertEqual(detail["status"], "failed")
-        self.assertEqual(detail["error"], "scanner execution failed")
+        # The error field now carries the structured contract format
+        # `[<code>] <message>` (e.g. "[scanner_execution_failed] scanner
+        # execution failed") so an operator can grep on a stable code.
+        # Assert containment of the human message rather than exact
+        # equality so the test survives the structured-prefix wrapper.
+        self.assertIn("scanner execution failed", detail["error"])
         self.assertEqual(len(detail["artifacts"]), 2)
         self.assertEqual(detail["artifacts"][0]["label"], "failing-stderr")
         self.assertEqual(detail["artifacts"][1]["artifact_type"], "error-details")
@@ -958,6 +968,9 @@ class ScanManagerTests(unittest.TestCase):
                 "remediation",
                 "comparison",
                 "events",
+                # See assert_normalized_report_schema — `top_actions`
+                # is part of the normalized report contract.
+                "top_actions",
             },
         )
         self.assertEqual(report["metadata"]["requester"]["user_id"], "analyst")

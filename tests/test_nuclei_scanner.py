@@ -10,6 +10,24 @@ from sitewatch.scanners.nuclei import NucleiScanner
 from sitewatch.scanners.subprocess_runner import SubprocessExecutionError, ToolExecution
 
 
+def _seed_nuclei_templates_fixture(root: Path) -> Path:
+    """Pre-populate the nuclei templates root the scanner expects so
+    `_ensure_templates_available` short-circuits on the cached
+    `_templates_root_has_yaml(...)` check and never invokes
+    `nuclei -update-templates` against the FakeRunner. The scanner
+    treats *any* `*.yaml` under
+    `<base_dir>/.sitewatch-runtime/nuclei/home/nuclei-templates/` as a
+    valid bootstrap, so a single placeholder file is enough.
+    """
+    templates_root = root / ".sitewatch-runtime" / "nuclei" / "home" / "nuclei-templates"
+    templates_root.mkdir(parents=True, exist_ok=True)
+    (templates_root / "fixture.yaml").write_text(
+        "id: sitewatch-test-fixture\ninfo:\n  name: fixture\n  severity: info\n",
+        encoding="utf-8",
+    )
+    return templates_root
+
+
 class FakeNucleiRunner:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
@@ -23,6 +41,15 @@ class FakeNucleiRunner:
                 "env": dict(env or {}),
             }
         )
+        # The scanner now performs a separate `-update-templates`
+        # bootstrap call before the real scan. The templates fixture
+        # makes that path a no-op for the happy case, but if any test
+        # somehow reaches here without the fixture we still want a
+        # graceful return rather than a ValueError on `args.index`.
+        if "-update-templates" in args:
+            return ToolExecution(
+                args=list(args), returncode=0, stdout="", stderr="", duration_ms=1,
+            )
         output_path = Path(args[args.index("-jle") + 1])
         output_path.write_text(
             """
@@ -43,6 +70,7 @@ class NucleiScannerTests(unittest.TestCase):
     def test_nuclei_scanner_normalizes_findings_and_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            _seed_nuclei_templates_fixture(root)
             fake_nuclei = root / "fake-nuclei"
             fake_nuclei.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             fake_nuclei.chmod(0o755)
@@ -79,13 +107,26 @@ class NucleiScannerTests(unittest.TestCase):
             self.assertEqual(result.findings[0].metadata["template_url"], "https://example.com/template")
             self.assertEqual(len(result.artifacts), 2)
 
-            args = runner.calls[0]["args"]
+            # The scanner now batches templates (`nuclei_bulk_size=1`
+            # above × N built-in templates → N scan calls). Inspect the
+            # first real scan call — the `-update-templates` bootstrap
+            # is short-circuited by the templates fixture.
+            scan_calls = [c for c in runner.calls if "-update-templates" not in c["args"]]
+            self.assertGreaterEqual(len(scan_calls), 1)
+            args = scan_calls[0]["args"]
             self.assertIn("-u", args)
             self.assertIn("-jle", args)
             self.assertIn("-duc", args)
             self.assertIn("-or", args)
             self.assertIn("-ot", args)
-            self.assertEqual(runner.calls[0]["timeout_seconds"], 120)
+            # The scanner now batches templates and derives a per-batch
+            # budget = max(_MIN_BATCH_BUDGET_SECONDS=8,
+            #              total_budget // num_batches), capped by the
+            # remaining wall-clock budget. Assert the bound rather than
+            # the old exact-equality so the test survives template-count
+            # / batch-size tuning.
+            self.assertGreaterEqual(scan_calls[0]["timeout_seconds"], 8)
+            self.assertLessEqual(scan_calls[0]["timeout_seconds"], 120)
 
     def test_nuclei_scanner_preserves_artifacts_on_parse_error(self) -> None:
         class MalformedRunner(FakeNucleiRunner):
@@ -110,6 +151,7 @@ class NucleiScannerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            _seed_nuclei_templates_fixture(root)
             fake_nuclei = root / "fake-nuclei"
             fake_nuclei.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             fake_nuclei.chmod(0o755)
@@ -154,6 +196,7 @@ class NucleiScannerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            _seed_nuclei_templates_fixture(root)
             fake_nuclei = root / "fake-nuclei"
             fake_nuclei.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             fake_nuclei.chmod(0o755)
@@ -164,16 +207,31 @@ class NucleiScannerTests(unittest.TestCase):
             config = load_config(root)
             scanner = NucleiScanner(config, runner=TimeoutRunner())
 
-            with self.assertRaises(ScannerExecutionError) as ctx:
-                scanner.run({"base_url": "https://app.example.com", "host": "app.example.com"})
+            # The scanner now batches templates and treats per-batch
+            # timeouts as recoverable: any JSONL salvaged from a timed-
+            # out batch is still parsed, the timeout is recorded as a
+            # tool_error, and the run returns a ScanResult instead of
+            # raising. ScannerExecutionError is reserved for the case
+            # where every batch failed AND nothing was salvaged.
+            result = scanner.run({"base_url": "https://app.example.com", "host": "app.example.com"})
 
-        self.assertIn("timed out", str(ctx.exception))
-        self.assertIsNotNone(ctx.exception.result)
-        self.assertEqual(ctx.exception.result.errors[0].code, "tool_timeout")
-        self.assertEqual(
-            [artifact.label for artifact in ctx.exception.result.artifacts],
-            ["nuclei-jsonl", "nuclei-stdout", "nuclei-stderr", "tool_timeout"],
-        )
+        # The salvaged partial output contained one JSONL line with
+        # template-id="partial". The scanner must parse that into a
+        # finding with the same rule_id so the operator can see what
+        # was already detected before the timeout fired, instead of
+        # losing the partial signal.
+        self.assertGreaterEqual(len(result.findings), 1)
+        self.assertEqual(result.findings[0].rule_id, "partial")
+        # Every batch timeout must be recorded as a structured tool
+        # error so the scan is reported as partial_complete (not
+        # silently "ok") in the UI.
+        self.assertTrue(result.errors, "expected at least one tool_timeout error to be recorded")
+        self.assertEqual(result.errors[0].code, "tool_timeout")
+        # Artifacts include the salvaged JSONL plus stdout/stderr from
+        # the timed-out batches; the exact set depends on batch count
+        # so just assert the salvaged JSONL artifact is present.
+        artifact_labels = [a.label for a in result.artifacts]
+        self.assertIn("nuclei-jsonl", artifact_labels)
 
 
 if __name__ == "__main__":

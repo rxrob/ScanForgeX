@@ -6,6 +6,7 @@ import ipaddress
 import json
 import logging
 import socket
+import sqlite3
 import threading
 import urllib.request
 import urllib.error
@@ -373,8 +374,25 @@ def deliver_to_channel(
 
 
 def dispatch_alert(db: "Database", alert_id: int) -> list[int]:
-    with db._connect() as conn:
-        row = conn.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone()
+    # Defensive teardown guard. dispatch_alert is normally invoked from
+    # a daemon background thread (see dispatch_alert_async) which can
+    # outlive the request that triggered it. During unit tests the
+    # owning TemporaryDirectory may unlink the SQLite file before the
+    # thread fires, producing a noisy `sqlite3.OperationalError: unable
+    # to open database file` (or `database is locked` on Windows). Treat
+    # any sqlite-side failure as "the DB is gone, nothing to dispatch"
+    # and return cleanly rather than letting an unhandled exception
+    # bubble out of the daemon thread and pollute test output.
+    try:
+        with db._connect() as conn:
+            row = conn.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone()
+    except sqlite3.Error as exc:
+        logger.warning(
+            "[NOTIFY_SKIPPED] alert %d dispatch skipped — database unavailable (%s)",
+            alert_id,
+            exc.__class__.__name__,
+        )
+        return []
     if not row:
         return []
 
@@ -382,13 +400,30 @@ def dispatch_alert(db: "Database", alert_id: int) -> list[int]:
     alert_type = alert.get("alert_type", "")
     severity = alert.get("severity", "info")
 
-    channels = db.match_channels_for_alert(alert_type, severity)
+    try:
+        channels = db.match_channels_for_alert(alert_type, severity)
+    except sqlite3.Error as exc:
+        logger.warning(
+            "[NOTIFY_SKIPPED] alert %d channel match skipped — database unavailable (%s)",
+            alert_id,
+            exc.__class__.__name__,
+        )
+        return []
     if not channels:
         return []
 
     delivered_ids: list[int] = []
     for ch in channels:
-        success = deliver_to_channel(db, alert, ch)
+        try:
+            success = deliver_to_channel(db, alert, ch)
+        except sqlite3.Error as exc:
+            logger.warning(
+                "[NOTIFY_SKIPPED] alert %d delivery to channel %s aborted — database unavailable (%s)",
+                alert_id,
+                ch.get("id"),
+                exc.__class__.__name__,
+            )
+            break
         if success:
             delivered_ids.append(int(ch["id"]))
 

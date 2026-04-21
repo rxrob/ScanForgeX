@@ -125,7 +125,7 @@ class ScansPaginatedDbTests(unittest.TestCase):
     def test_client_id_filter(self) -> None:
         # Tag t1's asset with a client and verify the filter.
         client = self.db.create_client(name="Acme Corp")
-        self.db.update_asset(int(self.a1["id"]), client_id=int(client["id"]))
+        self.db.assign_asset_to_client(int(self.a1["id"]), int(client["id"]))
         # Trigger backfill: re-run the trigger by inserting a new scan.
         self.db.create_scan(asset_id=int(self.a1["id"]),
                             scanner="builtin-passive",

@@ -1512,6 +1512,288 @@ class Database:
             "has_more": (offset + len(scans)) < total,
         }
 
+    def list_assets_paginated(
+        self,
+        *,
+        viewer_user_id: int | None = None,
+        viewer_role: str | None = None,
+        q: str | None = None,
+        verification_status: str | None = None,
+        client_id: int | None = None,
+        environment: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        """Paginated, filterable asset list for the admin Assets view.
+
+        Returns lightweight rows (no detail / no findings list) plus the
+        latest scan summary, finding count, and joined client name.
+        Tenant isolation mirrors list_assets()."""
+        page = max(1, int(page or 1))
+        page_size = min(500, max(1, int(page_size or 50)))
+        offset = (page - 1) * page_size
+
+        where = ["1 = 1"]
+        params: list[Any] = []
+        if verification_status:
+            where.append("a.verification_status = ?")
+            params.append(str(verification_status))
+        if client_id is not None:
+            where.append("a.client_id = ?")
+            params.append(int(client_id))
+        if environment:
+            where.append("a.environment = ?")
+            params.append(str(environment))
+        if q:
+            term = f"%{q}%"
+            where.append("(a.name LIKE ? OR a.base_url LIKE ? OR a.host LIKE ?)")
+            params.extend([term, term, term])
+        clause, sp = self._tenant_clause(viewer_user_id, viewer_role, alias="a")
+        if clause.strip():
+            where.append(clause.lstrip(" AND ").strip() or "1=1")
+            params.extend(sp)
+
+        where_sql = " AND ".join(where)
+        base_from = f"FROM assets AS a WHERE {where_sql}"
+        with self._connect() as conn:
+            total = int(conn.execute(
+                f"SELECT COUNT(*) AS n {base_from}", params,
+            ).fetchone()["n"])
+            rows = conn.execute(
+                f"""SELECT a.id, a.name, a.base_url, a.host, a.root_hostname,
+                       a.environment, a.asset_type, a.verification_status,
+                       a.client_id, a.owner_user_id, a.created_at,
+                       (SELECT c.name FROM clients AS c WHERE c.id = a.client_id) AS client_name,
+                       (SELECT s.status FROM scans AS s WHERE s.asset_id = a.id
+                        ORDER BY s.id DESC LIMIT 1) AS latest_scan_status,
+                       (SELECT s.requested_at FROM scans AS s WHERE s.asset_id = a.id
+                        ORDER BY s.id DESC LIMIT 1) AS latest_scan_requested_at,
+                       (SELECT s.scanner FROM scans AS s WHERE s.asset_id = a.id
+                        ORDER BY s.id DESC LIMIT 1) AS latest_scan_scanner,
+                       (SELECT s.mode FROM scans AS s WHERE s.asset_id = a.id
+                        ORDER BY s.id DESC LIMIT 1) AS latest_scan_mode,
+                       (SELECT COUNT(*) FROM findings AS f WHERE f.asset_id = a.id) AS finding_count,
+                       (SELECT COUNT(*) FROM findings AS f WHERE f.asset_id = a.id
+                        AND f.severity IN ('critical','high')
+                        AND COALESCE(f.remediation_status,'open') NOT IN
+                            ('fixed','verified','false_positive','accepted_risk'))
+                        AS open_high_count
+                {base_from}
+                ORDER BY a.created_at DESC
+                LIMIT ? OFFSET ?""",
+                [*params, page_size, offset],
+            ).fetchall()
+            assets = [dict(r) for r in rows]
+
+        return {
+            "assets": assets,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": (offset + len(assets)) < total,
+        }
+
+    def list_findings_paginated(
+        self,
+        *,
+        viewer_user_id: int | None = None,
+        viewer_role: str | None = None,
+        severity: str | None = None,
+        remediation_status: str | None = None,
+        client_id: int | None = None,
+        asset_id: int | None = None,
+        assignee_user_id: int | None = None,
+        scanner: str | None = None,
+        q: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        """Paginated, filterable findings list for the admin Findings view.
+
+        Returns lightweight triage rows (no full description / evidence)
+        joined with asset name + base URL + client name + assignee email.
+        Tenant isolation via the owning asset (matches list_findings)."""
+        page = max(1, int(page or 1))
+        page_size = min(500, max(1, int(page_size or 50)))
+        offset = (page - 1) * page_size
+
+        where = ["1 = 1"]
+        params: list[Any] = []
+        if severity:
+            where.append("f.severity = ?")
+            params.append(str(severity))
+        if remediation_status:
+            where.append("COALESCE(f.remediation_status,'open') = ?")
+            params.append(str(remediation_status))
+        if client_id is not None:
+            where.append("a.client_id = ?")
+            params.append(int(client_id))
+        if asset_id is not None:
+            where.append("f.asset_id = ?")
+            params.append(int(asset_id))
+        if assignee_user_id is not None:
+            where.append("f.assignee_user_id = ?")
+            params.append(int(assignee_user_id))
+        if scanner:
+            where.append("f.scanner = ?")
+            params.append(str(scanner))
+        if q:
+            term = f"%{q}%"
+            where.append("(f.title LIKE ? OR f.url LIKE ? OR a.name LIKE ?)")
+            params.extend([term, term, term])
+        clause, sp = self._tenant_clause(viewer_user_id, viewer_role, alias="a")
+        if clause.strip():
+            where.append(clause.lstrip(" AND ").strip() or "1=1")
+            params.extend(sp)
+
+        where_sql = " AND ".join(where)
+        base_from = (
+            "FROM findings AS f "
+            "JOIN assets AS a ON a.id = f.asset_id "
+            f"WHERE {where_sql}"
+        )
+        # Severity-first triage order, newest within each band.
+        order = (
+            "CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
+            "WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, f.id DESC"
+        )
+        with self._connect() as conn:
+            total = int(conn.execute(
+                f"SELECT COUNT(*) AS n {base_from}", params,
+            ).fetchone()["n"])
+            rows = conn.execute(
+                f"""SELECT f.id, f.scan_id, f.asset_id, f.title, f.severity,
+                       f.url, f.scanner, f.created_at,
+                       COALESCE(f.remediation_status,'open') AS remediation_status,
+                       f.assignee_user_id,
+                       (SELECT u.email FROM users AS u WHERE u.id = f.assignee_user_id) AS assignee_email,
+                       f.ticket_status_cached AS ticket_state,
+                       f.ticket_provider, f.ticket_url,
+                       a.name AS asset_name, a.base_url AS asset_base_url,
+                       a.client_id AS client_id,
+                       (SELECT c.name FROM clients AS c WHERE c.id = a.client_id) AS client_name,
+                       (SELECT MIN(s2.requested_at) FROM scans AS s2
+                        JOIN findings AS f2 ON f2.scan_id = s2.id
+                        WHERE f2.fingerprint = f.fingerprint AND s2.asset_id = a.id) AS first_seen,
+                       (SELECT MAX(s2.requested_at) FROM scans AS s2
+                        JOIN findings AS f2 ON f2.scan_id = s2.id
+                        WHERE f2.fingerprint = f.fingerprint AND s2.asset_id = a.id) AS last_seen
+                {base_from}
+                ORDER BY {order}
+                LIMIT ? OFFSET ?""",
+                [*params, page_size, offset],
+            ).fetchall()
+            findings = [dict(r) for r in rows]
+
+        return {
+            "findings": findings,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": (offset + len(findings)) < total,
+        }
+
+    def list_reports_paginated(
+        self,
+        *,
+        viewer_user_id: int | None = None,
+        viewer_role: str | None = None,
+        client_id: int | None = None,
+        asset_id: int | None = None,
+        share_state: str | None = None,
+        q: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        """Paginated reports list (completed scans) for the admin Reports view.
+
+        Client-delivery mental model: returns each completed scan as a
+        report with asset/client info, share state, and branding state.
+        Tenant isolation via the owning asset.
+
+        share_state values: 'shared' (any active share), 'unshared'."""
+        page = max(1, int(page or 1))
+        page_size = min(500, max(1, int(page_size or 50)))
+        offset = (page - 1) * page_size
+
+        where = ["s.status = 'completed'"]
+        params: list[Any] = []
+        if client_id is not None:
+            where.append("a.client_id = ?")
+            params.append(int(client_id))
+        if asset_id is not None:
+            where.append("s.asset_id = ?")
+            params.append(int(asset_id))
+        if q:
+            term = f"%{q}%"
+            where.append("(a.name LIKE ? OR a.base_url LIKE ?)")
+            params.extend([term, term])
+        clause, sp = self._tenant_clause(viewer_user_id, viewer_role, alias="a")
+        if clause.strip():
+            where.append(clause.lstrip(" AND ").strip() or "1=1")
+            params.extend(sp)
+
+        # Share-state filter applied via EXISTS subquery on report_shares.
+        if share_state == "shared":
+            where.append(
+                "EXISTS (SELECT 1 FROM report_shares AS rs "
+                "WHERE rs.scope_type = 'scan' AND rs.scope_id = s.id "
+                "AND rs.revoked = 0)"
+            )
+        elif share_state == "unshared":
+            where.append(
+                "NOT EXISTS (SELECT 1 FROM report_shares AS rs "
+                "WHERE rs.scope_type = 'scan' AND rs.scope_id = s.id "
+                "AND rs.revoked = 0)"
+            )
+
+        where_sql = " AND ".join(where)
+        base_from = (
+            "FROM scans AS s "
+            "JOIN assets AS a ON a.id = s.asset_id "
+            f"WHERE {where_sql}"
+        )
+        with self._connect() as conn:
+            total = int(conn.execute(
+                f"SELECT COUNT(*) AS n {base_from}", params,
+            ).fetchone()["n"])
+            rows = conn.execute(
+                f"""SELECT s.id AS scan_id, s.asset_id, s.scanner, s.mode,
+                       s.requested_at, s.completed_at, s.status,
+                       a.name AS asset_name, a.base_url AS asset_base_url,
+                       a.client_id AS client_id,
+                       (SELECT c.name FROM clients AS c WHERE c.id = a.client_id) AS client_name,
+                       (SELECT COUNT(*) FROM findings AS f WHERE f.scan_id = s.id) AS finding_count,
+                       (SELECT COUNT(*) FROM report_shares AS rs
+                        WHERE rs.scope_type = 'scan' AND rs.scope_id = s.id
+                        AND rs.revoked = 0) AS active_share_count,
+                       (SELECT COUNT(*) FROM report_branding AS rb WHERE rb.scan_id = s.id) AS has_custom_branding,
+                       (SELECT COUNT(*) FROM client_branding AS cb WHERE cb.client_id = a.client_id) AS has_client_branding
+                {base_from}
+                ORDER BY COALESCE(s.completed_at, s.requested_at) DESC, s.id DESC
+                LIMIT ? OFFSET ?""",
+                [*params, page_size, offset],
+            ).fetchall()
+            reports = []
+            for r in rows:
+                row = dict(r)
+                row["share_state"] = "shared" if int(row.get("active_share_count") or 0) > 0 else "unshared"
+                row["branding_state"] = (
+                    "custom" if int(row.get("has_custom_branding") or 0) > 0
+                    else ("client" if int(row.get("has_client_branding") or 0) > 0 else "default")
+                )
+                # PDF availability: any completed scan can render a PDF.
+                row["pdf_available"] = (row.get("status") == "completed")
+                reports.append(row)
+
+        return {
+            "reports": reports,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": (offset + len(reports)) < total,
+        }
+
     def list_asset_scan_history(self, asset_id: int, limit: int = 12) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute(

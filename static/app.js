@@ -14422,12 +14422,14 @@ function showOnboardResult(res) {
     "team", "clients", "platform", "scan-access", "zap-import",
   ]);
   // Routes the shell renders itself. Everything else falls back to legacy.
-  const OWNED_ROUTES = new Set(["dashboard", "scans"]);
+  const OWNED_ROUTES = new Set([
+    "dashboard", "scans", "assets", "findings", "reports",
+  ]);
   // Bridge map: admin route -> legacy section id (used by navigateTo()).
+  // Owned routes are intentionally NOT in this map. The legacy sections
+  // for assets / findings / reports remain available for deep-link
+  // workflows (#section-…) but the shell now owns the top-level routes.
   const LEGACY_MAP = {
-    "assets": "section-assets",
-    "findings": "section-findings",
-    "reports": "section-detail",
     "tasks": "section-tasks",
     "auth-profiles": "section-auth",
     "schedules": "section-schedules",
@@ -14737,6 +14739,437 @@ function showOnboardResult(res) {
     loadScans();
   }
 
+  // ── Assets ─────────────────────────────────────────────────────────
+  const ASSETS_STATE = {
+    page: 1, page_size: 50,
+    filters: { q: "", verification_status: "", client_id: "", environment: "" },
+    loading: false,
+  };
+
+  function buildAssetsQuery() {
+    const p = new URLSearchParams();
+    p.set("page", ASSETS_STATE.page);
+    p.set("page_size", ASSETS_STATE.page_size);
+    Object.entries(ASSETS_STATE.filters).forEach(([k, v]) => {
+      if (v === "" || v == null) return;
+      p.set(k, v);
+    });
+    return p.toString();
+  }
+
+  function verificationPill(st) {
+    const s = String(st || "").toLowerCase();
+    let cls = "admin-pill";
+    if (s === "verified") cls += " is-ok";
+    else if (s === "failed" || s === "expired") cls += " is-bad";
+    else if (s === "pending" || s === "checking") cls += " is-warn";
+    else cls += " is-info";
+    return `<span class="${cls}">${escapeHtml(st || "—")}</span>`;
+  }
+
+  function renderAssetsToolbar() {
+    const f = ASSETS_STATE.filters;
+    return `
+      <div class="admin-scans-toolbar">
+        <input id="assets-f-q" type="text" placeholder="Search name / URL / host" value="${escapeHtml(f.q || "")}" style="min-width:220px" />
+        <select id="assets-f-vstatus">
+          <option value="">All verification</option>
+          ${["unverified","pending","checking","verified","failed","expired"]
+            .map(s => `<option value="${s}"${f.verification_status===s?" selected":""}>${s}</option>`).join("")}
+        </select>
+        <select id="assets-f-env">
+          <option value="">All environments</option>
+          ${["production","staging","development","test"]
+            .map(s => `<option value="${s}"${f.environment===s?" selected":""}>${s}</option>`).join("")}
+        </select>
+        <input id="assets-f-client" type="number" min="1" placeholder="Client ID" value="${escapeHtml(f.client_id || "")}" style="width:110px" />
+        <select id="assets-f-pagesize">
+          ${[25,50,100,200].map(n => `<option value="${n}"${ASSETS_STATE.page_size===n?" selected":""}>${n}/page</option>`).join("")}
+        </select>
+        <button class="admin-topbar-btn" id="assets-apply">Apply</button>
+        <button class="admin-topbar-btn" id="assets-reset">Reset</button>
+      </div>`;
+  }
+
+  async function loadAssets() {
+    if (ASSETS_STATE.loading) return;
+    ASSETS_STATE.loading = true;
+    const tbody = document.getElementById("assets-tbody");
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="color:#9aa0a6;padding:0.8rem">Loading…</td></tr>`;
+    try {
+      const res = await api(`/api/assets/list?${buildAssetsQuery()}`);
+      renderAssetsBody(res);
+    } catch (e) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="color:#d68a8a;padding:0.8rem">${escapeHtml(String(e?.message || e))}</td></tr>`;
+    } finally {
+      ASSETS_STATE.loading = false;
+    }
+  }
+
+  function renderAssetsBody(res) {
+    const assets = res.assets || [];
+    const tbody = document.getElementById("assets-tbody");
+    if (!tbody) return;
+    if (!assets.length) {
+      tbody.innerHTML = `<tr><td colspan="8" style="color:#9aa0a6;padding:0.8rem">No assets match these filters.</td></tr>`;
+    } else {
+      tbody.innerHTML = assets.map((a) => `
+        <tr>
+          <td style="color:#9aa0a6">#${a.id}</td>
+          <td>${escapeHtml(a.name || "—")}<div style="font-size:0.72rem;color:#6b7280">${escapeHtml(a.base_url || "")}</div></td>
+          <td>${escapeHtml(a.client_name || "—")}</td>
+          <td>${escapeHtml(a.environment || "—")}</td>
+          <td>${verificationPill(a.verification_status)}</td>
+          <td>${statusPill(a.latest_scan_status)}<div style="font-size:0.72rem;color:#6b7280">${fmtTime(a.latest_scan_requested_at)}</div></td>
+          <td style="text-align:right;color:#d8dde3">${a.finding_count ?? 0}<div style="font-size:0.72rem;color:#d68a8a">${a.open_high_count ? a.open_high_count + " high+ open" : ""}</div></td>
+          <td style="text-align:right">
+            <button class="admin-topbar-btn js-asset-open" data-id="${a.id}">Open</button>
+          </td>
+        </tr>`).join("");
+      tbody.querySelectorAll(".js-asset-open").forEach((b) => {
+        b.onclick = () => {
+          try { localStorage.setItem("sw_active_asset", String(b.dataset.id)); } catch (_) {}
+          window.location.hash = "#section-assets";
+          window.location.reload();
+        };
+      });
+    }
+    const pager = document.getElementById("assets-pager");
+    if (pager) {
+      const start = (res.page - 1) * res.page_size + (assets.length ? 1 : 0);
+      const end = (res.page - 1) * res.page_size + assets.length;
+      const totalPages = Math.max(1, Math.ceil((res.total || 0) / res.page_size));
+      pager.innerHTML = `
+        Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${(res.total || 0).toLocaleString()} ·
+        page ${res.page} / ${totalPages}
+        <button class="admin-topbar-btn" id="assets-prev" ${res.page <= 1 ? "disabled" : ""}>Prev</button>
+        <button class="admin-topbar-btn" id="assets-next" ${!res.has_more ? "disabled" : ""}>Next</button>`;
+      const prev = document.getElementById("assets-prev");
+      const next = document.getElementById("assets-next");
+      if (prev) prev.onclick = () => { ASSETS_STATE.page = Math.max(1, ASSETS_STATE.page - 1); loadAssets(); };
+      if (next) next.onclick = () => { ASSETS_STATE.page += 1; loadAssets(); };
+    }
+  }
+
+  function mountAssets() {
+    showOnlyView("admin-view-assets");
+    const root = document.getElementById("admin-view-assets");
+    if (!root) return;
+    root.innerHTML = `
+      ${renderAssetsToolbar()}
+      <div style="overflow-x:auto">
+        <table class="admin-scans-table">
+          <thead><tr>
+            <th>ID</th><th>Asset</th><th>Client</th><th>Env</th>
+            <th>Verification</th><th>Latest scan</th>
+            <th style="text-align:right">Findings</th><th></th>
+          </tr></thead>
+          <tbody id="assets-tbody"></tbody>
+        </table>
+      </div>
+      <div class="admin-scans-pager" id="assets-pager"></div>`;
+    document.getElementById("assets-apply").onclick = () => {
+      ASSETS_STATE.filters.q = document.getElementById("assets-f-q").value.trim();
+      ASSETS_STATE.filters.verification_status = document.getElementById("assets-f-vstatus").value;
+      ASSETS_STATE.filters.environment = document.getElementById("assets-f-env").value;
+      ASSETS_STATE.filters.client_id = document.getElementById("assets-f-client").value.trim();
+      ASSETS_STATE.page_size = parseInt(document.getElementById("assets-f-pagesize").value, 10) || 50;
+      ASSETS_STATE.page = 1;
+      loadAssets();
+    };
+    document.getElementById("assets-reset").onclick = () => {
+      ASSETS_STATE.filters = { q: "", verification_status: "", client_id: "", environment: "" };
+      ASSETS_STATE.page = 1; ASSETS_STATE.page_size = 50;
+      mountAssets();
+    };
+    loadAssets();
+  }
+
+  // ── Findings ───────────────────────────────────────────────────────
+  const FINDINGS_STATE = {
+    page: 1, page_size: 50,
+    filters: { q: "", severity: "", remediation_status: "", client_id: "", asset_id: "", scanner: "" },
+    loading: false,
+  };
+
+  function buildFindingsQuery() {
+    const p = new URLSearchParams();
+    p.set("page", FINDINGS_STATE.page);
+    p.set("page_size", FINDINGS_STATE.page_size);
+    Object.entries(FINDINGS_STATE.filters).forEach(([k, v]) => {
+      if (v === "" || v == null) return;
+      p.set(k, v);
+    });
+    return p.toString();
+  }
+
+  function severityPill(sev) {
+    const s = String(sev || "").toLowerCase();
+    let cls = "admin-pill";
+    if (s === "critical" || s === "high") cls += " is-bad";
+    else if (s === "medium") cls += " is-warn";
+    else if (s === "low") cls += " is-info";
+    else cls += " is-ok";
+    return `<span class="${cls}">${escapeHtml(sev || "—")}</span>`;
+  }
+
+  function renderFindingsToolbar() {
+    const f = FINDINGS_STATE.filters;
+    return `
+      <div class="admin-scans-toolbar">
+        <input id="findings-f-q" type="text" placeholder="Search title / URL / asset" value="${escapeHtml(f.q || "")}" style="min-width:220px" />
+        <select id="findings-f-sev">
+          <option value="">All severities</option>
+          ${["critical","high","medium","low","info"]
+            .map(s => `<option value="${s}"${f.severity===s?" selected":""}>${s}</option>`).join("")}
+        </select>
+        <select id="findings-f-status">
+          <option value="">All states</option>
+          ${["open","triaged","in_progress","fixed","verified","false_positive","accepted_risk"]
+            .map(s => `<option value="${s}"${f.remediation_status===s?" selected":""}>${s}</option>`).join("")}
+        </select>
+        <input id="findings-f-client" type="number" min="1" placeholder="Client ID" value="${escapeHtml(f.client_id || "")}" style="width:110px" />
+        <input id="findings-f-asset" type="number" min="1" placeholder="Asset ID" value="${escapeHtml(f.asset_id || "")}" style="width:110px" />
+        <select id="findings-f-scanner">
+          <option value="">All scanners</option>
+          ${["builtin-passive","nuclei","testssl","js_renderer"]
+            .map(s => `<option value="${s}"${f.scanner===s?" selected":""}>${s}</option>`).join("")}
+        </select>
+        <select id="findings-f-pagesize">
+          ${[25,50,100,200].map(n => `<option value="${n}"${FINDINGS_STATE.page_size===n?" selected":""}>${n}/page</option>`).join("")}
+        </select>
+        <button class="admin-topbar-btn" id="findings-apply">Apply</button>
+        <button class="admin-topbar-btn" id="findings-reset">Reset</button>
+      </div>`;
+  }
+
+  async function loadFindings() {
+    if (FINDINGS_STATE.loading) return;
+    FINDINGS_STATE.loading = true;
+    const tbody = document.getElementById("findings-tbody");
+    if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="color:#9aa0a6;padding:0.8rem">Loading…</td></tr>`;
+    try {
+      const res = await api(`/api/findings/list?${buildFindingsQuery()}`);
+      renderFindingsBody(res);
+    } catch (e) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="color:#d68a8a;padding:0.8rem">${escapeHtml(String(e?.message || e))}</td></tr>`;
+    } finally {
+      FINDINGS_STATE.loading = false;
+    }
+  }
+
+  function renderFindingsBody(res) {
+    const items = res.findings || [];
+    const tbody = document.getElementById("findings-tbody");
+    if (!tbody) return;
+    if (!items.length) {
+      tbody.innerHTML = `<tr><td colspan="9" style="color:#9aa0a6;padding:0.8rem">No findings match these filters.</td></tr>`;
+    } else {
+      tbody.innerHTML = items.map((f) => `
+        <tr>
+          <td style="color:#9aa0a6">#${f.id}</td>
+          <td>${severityPill(f.severity)}</td>
+          <td>${escapeHtml(f.title || "—")}<div style="font-size:0.72rem;color:#6b7280">${escapeHtml(f.url || "")}</div></td>
+          <td>${escapeHtml(f.asset_name || "—")}</td>
+          <td>${escapeHtml(f.client_name || "—")}</td>
+          <td>${escapeHtml(f.remediation_status || "open")}</td>
+          <td>${escapeHtml(f.assignee_email || "—")}</td>
+          <td>${escapeHtml(f.ticket_state || (f.ticket_provider ? f.ticket_provider : "—"))}</td>
+          <td style="text-align:right">
+            <button class="admin-topbar-btn js-finding-open" data-id="${f.id}" data-asset="${f.asset_id}" data-scan="${f.scan_id}">Open</button>
+          </td>
+        </tr>`).join("");
+      tbody.querySelectorAll(".js-finding-open").forEach((b) => {
+        b.onclick = () => {
+          try { localStorage.setItem("sw_active_asset", String(b.dataset.asset)); } catch (_) {}
+          window.location.hash = `#section-findings?scan=${encodeURIComponent(b.dataset.scan)}`;
+          window.location.reload();
+        };
+      });
+    }
+    const pager = document.getElementById("findings-pager");
+    if (pager) {
+      const start = (res.page - 1) * res.page_size + (items.length ? 1 : 0);
+      const end = (res.page - 1) * res.page_size + items.length;
+      const totalPages = Math.max(1, Math.ceil((res.total || 0) / res.page_size));
+      pager.innerHTML = `
+        Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${(res.total || 0).toLocaleString()} ·
+        page ${res.page} / ${totalPages}
+        <button class="admin-topbar-btn" id="findings-prev" ${res.page <= 1 ? "disabled" : ""}>Prev</button>
+        <button class="admin-topbar-btn" id="findings-next" ${!res.has_more ? "disabled" : ""}>Next</button>`;
+      const prev = document.getElementById("findings-prev");
+      const next = document.getElementById("findings-next");
+      if (prev) prev.onclick = () => { FINDINGS_STATE.page = Math.max(1, FINDINGS_STATE.page - 1); loadFindings(); };
+      if (next) next.onclick = () => { FINDINGS_STATE.page += 1; loadFindings(); };
+    }
+  }
+
+  function mountFindings() {
+    showOnlyView("admin-view-findings");
+    const root = document.getElementById("admin-view-findings");
+    if (!root) return;
+    root.innerHTML = `
+      ${renderFindingsToolbar()}
+      <div style="overflow-x:auto">
+        <table class="admin-scans-table">
+          <thead><tr>
+            <th>ID</th><th>Severity</th><th>Title</th><th>Asset</th><th>Client</th>
+            <th>State</th><th>Assignee</th><th>Ticket</th><th></th>
+          </tr></thead>
+          <tbody id="findings-tbody"></tbody>
+        </table>
+      </div>
+      <div class="admin-scans-pager" id="findings-pager"></div>`;
+    document.getElementById("findings-apply").onclick = () => {
+      FINDINGS_STATE.filters.q = document.getElementById("findings-f-q").value.trim();
+      FINDINGS_STATE.filters.severity = document.getElementById("findings-f-sev").value;
+      FINDINGS_STATE.filters.remediation_status = document.getElementById("findings-f-status").value;
+      FINDINGS_STATE.filters.client_id = document.getElementById("findings-f-client").value.trim();
+      FINDINGS_STATE.filters.asset_id = document.getElementById("findings-f-asset").value.trim();
+      FINDINGS_STATE.filters.scanner = document.getElementById("findings-f-scanner").value;
+      FINDINGS_STATE.page_size = parseInt(document.getElementById("findings-f-pagesize").value, 10) || 50;
+      FINDINGS_STATE.page = 1;
+      loadFindings();
+    };
+    document.getElementById("findings-reset").onclick = () => {
+      FINDINGS_STATE.filters = { q: "", severity: "", remediation_status: "", client_id: "", asset_id: "", scanner: "" };
+      FINDINGS_STATE.page = 1; FINDINGS_STATE.page_size = 50;
+      mountFindings();
+    };
+    loadFindings();
+  }
+
+  // ── Reports ────────────────────────────────────────────────────────
+  const REPORTS_STATE = {
+    page: 1, page_size: 50,
+    filters: { q: "", client_id: "", asset_id: "", share_state: "" },
+    loading: false,
+  };
+
+  function buildReportsQuery() {
+    const p = new URLSearchParams();
+    p.set("page", REPORTS_STATE.page);
+    p.set("page_size", REPORTS_STATE.page_size);
+    Object.entries(REPORTS_STATE.filters).forEach(([k, v]) => {
+      if (v === "" || v == null) return;
+      p.set(k, v);
+    });
+    return p.toString();
+  }
+
+  function renderReportsToolbar() {
+    const f = REPORTS_STATE.filters;
+    return `
+      <div class="admin-scans-toolbar">
+        <input id="reports-f-q" type="text" placeholder="Search asset / URL" value="${escapeHtml(f.q || "")}" style="min-width:220px" />
+        <input id="reports-f-client" type="number" min="1" placeholder="Client ID" value="${escapeHtml(f.client_id || "")}" style="width:110px" />
+        <input id="reports-f-asset" type="number" min="1" placeholder="Asset ID" value="${escapeHtml(f.asset_id || "")}" style="width:110px" />
+        <select id="reports-f-share">
+          <option value="">All share states</option>
+          <option value="shared"${f.share_state==="shared"?" selected":""}>Shared</option>
+          <option value="unshared"${f.share_state==="unshared"?" selected":""}>Unshared</option>
+        </select>
+        <select id="reports-f-pagesize">
+          ${[25,50,100,200].map(n => `<option value="${n}"${REPORTS_STATE.page_size===n?" selected":""}>${n}/page</option>`).join("")}
+        </select>
+        <button class="admin-topbar-btn" id="reports-apply">Apply</button>
+        <button class="admin-topbar-btn" id="reports-reset">Reset</button>
+      </div>`;
+  }
+
+  async function loadReports() {
+    if (REPORTS_STATE.loading) return;
+    REPORTS_STATE.loading = true;
+    const tbody = document.getElementById("reports-tbody");
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="color:#9aa0a6;padding:0.8rem">Loading…</td></tr>`;
+    try {
+      const res = await api(`/api/reports/list?${buildReportsQuery()}`);
+      renderReportsBody(res);
+    } catch (e) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="color:#d68a8a;padding:0.8rem">${escapeHtml(String(e?.message || e))}</td></tr>`;
+    } finally {
+      REPORTS_STATE.loading = false;
+    }
+  }
+
+  function renderReportsBody(res) {
+    const items = res.reports || [];
+    const tbody = document.getElementById("reports-tbody");
+    if (!tbody) return;
+    if (!items.length) {
+      tbody.innerHTML = `<tr><td colspan="8" style="color:#9aa0a6;padding:0.8rem">No reports match these filters.</td></tr>`;
+    } else {
+      tbody.innerHTML = items.map((r) => `
+        <tr>
+          <td style="color:#9aa0a6">#${r.scan_id}</td>
+          <td>${escapeHtml(r.asset_name || "—")}<div style="font-size:0.72rem;color:#6b7280">${escapeHtml(r.asset_base_url || "")}</div></td>
+          <td>${escapeHtml(r.client_name || "—")}</td>
+          <td style="font-size:0.78rem;color:#9aa0a6">${fmtTime(r.completed_at || r.requested_at)}</td>
+          <td style="text-align:right;color:#d8dde3">${r.finding_count ?? 0}</td>
+          <td><span class="admin-pill ${r.share_state==="shared"?"is-ok":"is-info"}">${escapeHtml(r.share_state || "—")}</span>${r.active_share_count>0?` <span style="font-size:0.72rem;color:#9aa0a6">${r.active_share_count} link(s)</span>`:""}</td>
+          <td>${escapeHtml(r.branding_state || "default")}</td>
+          <td style="text-align:right">
+            <button class="admin-topbar-btn js-report-open" data-scan="${r.scan_id}" data-asset="${r.asset_id}">Open</button>
+          </td>
+        </tr>`).join("");
+      tbody.querySelectorAll(".js-report-open").forEach((b) => {
+        b.onclick = () => {
+          try { localStorage.setItem("sw_active_asset", String(b.dataset.asset)); } catch (_) {}
+          window.location.hash = `#section-detail?scan=${encodeURIComponent(b.dataset.scan)}`;
+          window.location.reload();
+        };
+      });
+    }
+    const pager = document.getElementById("reports-pager");
+    if (pager) {
+      const start = (res.page - 1) * res.page_size + (items.length ? 1 : 0);
+      const end = (res.page - 1) * res.page_size + items.length;
+      const totalPages = Math.max(1, Math.ceil((res.total || 0) / res.page_size));
+      pager.innerHTML = `
+        Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${(res.total || 0).toLocaleString()} ·
+        page ${res.page} / ${totalPages}
+        <button class="admin-topbar-btn" id="reports-prev" ${res.page <= 1 ? "disabled" : ""}>Prev</button>
+        <button class="admin-topbar-btn" id="reports-next" ${!res.has_more ? "disabled" : ""}>Next</button>`;
+      const prev = document.getElementById("reports-prev");
+      const next = document.getElementById("reports-next");
+      if (prev) prev.onclick = () => { REPORTS_STATE.page = Math.max(1, REPORTS_STATE.page - 1); loadReports(); };
+      if (next) next.onclick = () => { REPORTS_STATE.page += 1; loadReports(); };
+    }
+  }
+
+  function mountReports() {
+    showOnlyView("admin-view-reports");
+    const root = document.getElementById("admin-view-reports");
+    if (!root) return;
+    root.innerHTML = `
+      ${renderReportsToolbar()}
+      <div style="overflow-x:auto">
+        <table class="admin-scans-table">
+          <thead><tr>
+            <th>Scan</th><th>Asset</th><th>Client</th><th>Completed</th>
+            <th style="text-align:right">Findings</th><th>Share</th><th>Branding</th><th></th>
+          </tr></thead>
+          <tbody id="reports-tbody"></tbody>
+        </table>
+      </div>
+      <div class="admin-scans-pager" id="reports-pager"></div>`;
+    document.getElementById("reports-apply").onclick = () => {
+      REPORTS_STATE.filters.q = document.getElementById("reports-f-q").value.trim();
+      REPORTS_STATE.filters.client_id = document.getElementById("reports-f-client").value.trim();
+      REPORTS_STATE.filters.asset_id = document.getElementById("reports-f-asset").value.trim();
+      REPORTS_STATE.filters.share_state = document.getElementById("reports-f-share").value;
+      REPORTS_STATE.page_size = parseInt(document.getElementById("reports-f-pagesize").value, 10) || 50;
+      REPORTS_STATE.page = 1;
+      loadReports();
+    };
+    document.getElementById("reports-reset").onclick = () => {
+      REPORTS_STATE.filters = { q: "", client_id: "", asset_id: "", share_state: "" };
+      REPORTS_STATE.page = 1; REPORTS_STATE.page_size = 50;
+      mountReports();
+    };
+    loadReports();
+  }
+
   function bridgeToLegacy(route) {
     // For routes not yet owned by the shell: turn the shell off and let the
     // existing single-page UI render the corresponding section.
@@ -14771,6 +15204,9 @@ function showOnboardResult(res) {
     if (OWNED_ROUTES.has(route)) {
       if (route === "dashboard") mountDashboard();
       else if (route === "scans") mountScans();
+      else if (route === "assets") mountAssets();
+      else if (route === "findings") mountFindings();
+      else if (route === "reports") mountReports();
     } else {
       bridgeToLegacy(route);
     }
@@ -14823,5 +15259,8 @@ function showOnboardResult(res) {
   }
 
   // Expose for debugging.
-  window._adminShell = { handleRouteChange, setShellMode, mountDashboard, mountScans };
+  window._adminShell = {
+    handleRouteChange, setShellMode,
+    mountDashboard, mountScans, mountAssets, mountFindings, mountReports,
+  };
 })();

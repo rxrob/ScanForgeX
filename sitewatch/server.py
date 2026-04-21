@@ -877,6 +877,16 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_response({"auth_profiles": self.server.state.database.list_auth_profiles()})
             return
 
+        if parsed_url.path == "/api/assets/list":
+            # Paginated, filterable asset list for the new admin Assets page.
+            # Distinct from /api/assets (which returns every row). Tenant
+            # isolation is enforced by list_assets_paginated.
+            user = self._require_permission("asset.view")
+            if not user:
+                return
+            self._assets_list_paginated(user, parse_qs(parsed_url.query))
+            return
+
         if parsed_url.path == "/api/assets":
             user = self._require_permission("asset.view")
             if not user:
@@ -885,6 +895,26 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 viewer_user_id=user.get("user_id"),
                 viewer_role=user.get("role"),
             )})
+            return
+
+        if parsed_url.path == "/api/findings/list":
+            # Paginated, filterable findings list for the new admin Findings
+            # page. Distinct from /api/findings (which has a hard LIMIT 250
+            # and no client filter). Tenant isolation via the owning asset.
+            user = self._require_permission("finding.view")
+            if not user:
+                return
+            self._findings_list_paginated(user, parse_qs(parsed_url.query))
+            return
+
+        if parsed_url.path == "/api/reports/list":
+            # Paginated reports list for the new admin Reports page. A
+            # "report" is a completed scan plus its share + branding state.
+            # Tenant isolation via the owning asset.
+            user = self._require_permission("scan.view")
+            if not user:
+                return
+            self._reports_list_paginated(user, parse_qs(parsed_url.query))
             return
 
         if parsed_url.path == "/api/clients":
@@ -5906,6 +5936,97 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             date_from=_q("date_from"),
             date_to=_q("date_to"),
             sort=sort,
+            page=page,
+            page_size=page_size,
+        )
+        self._json_response({"ok": True, **result})
+
+    @staticmethod
+    def _qs_str(params: dict[str, list[str]], key: str) -> str | None:
+        v = params.get(key)
+        if not v:
+            return None
+        s = str(v[0]).strip()
+        return s or None
+
+    @classmethod
+    def _qs_int(cls, params: dict[str, list[str]], key: str) -> int | None:
+        v = cls._qs_str(params, key)
+        if v is None:
+            return None
+        try:
+            return int(v)
+        except ValueError:
+            return None
+
+    def _assets_list_paginated(
+        self, user: dict[str, Any], params: dict[str, list[str]],
+    ) -> None:
+        """Handler for GET /api/assets/list. Tenant isolation lives in
+        list_assets_paginated; here we just translate query params."""
+        page = self._qs_int(params, "page") or 1
+        page_size = self._qs_int(params, "page_size") or 50
+        result = self.server.state.database.list_assets_paginated(
+            viewer_user_id=user.get("user_id") or user.get("id"),
+            viewer_role=user.get("role"),
+            q=self._qs_str(params, "q"),
+            verification_status=self._qs_str(params, "verification_status"),
+            client_id=self._qs_int(params, "client_id"),
+            environment=self._qs_str(params, "environment"),
+            page=page,
+            page_size=page_size,
+        )
+        self._json_response({"ok": True, **result})
+
+    def _findings_list_paginated(
+        self, user: dict[str, Any], params: dict[str, list[str]],
+    ) -> None:
+        """Handler for GET /api/findings/list. Per-asset access check for
+        non-admins mirrors the existing /api/findings semantics."""
+        page = self._qs_int(params, "page") or 1
+        page_size = self._qs_int(params, "page_size") or 50
+        asset_id = self._qs_int(params, "asset_id")
+        db = self.server.state.database
+        if asset_id is not None and (user.get("role") or "") not in (
+            "admin", "super_admin",
+        ):
+            if not db.user_can_access_asset(asset_id, user.get("user_id"), user.get("role")):
+                self._json_error("not_found", "Asset not found",
+                                 category="not_found", phase="request",
+                                 status=HTTPStatus.NOT_FOUND)
+                return
+        result = db.list_findings_paginated(
+            viewer_user_id=user.get("user_id") or user.get("id"),
+            viewer_role=user.get("role"),
+            severity=self._qs_str(params, "severity"),
+            remediation_status=self._qs_str(params, "remediation_status"),
+            client_id=self._qs_int(params, "client_id"),
+            asset_id=asset_id,
+            assignee_user_id=self._qs_int(params, "assignee_user_id"),
+            scanner=self._qs_str(params, "scanner"),
+            q=self._qs_str(params, "q"),
+            page=page,
+            page_size=page_size,
+        )
+        self._json_response({"ok": True, **result})
+
+    def _reports_list_paginated(
+        self, user: dict[str, Any], params: dict[str, list[str]],
+    ) -> None:
+        """Handler for GET /api/reports/list. Tenant isolation enforced by
+        list_reports_paginated via the owning asset."""
+        page = self._qs_int(params, "page") or 1
+        page_size = self._qs_int(params, "page_size") or 50
+        share_state = self._qs_str(params, "share_state")
+        if share_state not in (None, "shared", "unshared"):
+            share_state = None
+        result = self.server.state.database.list_reports_paginated(
+            viewer_user_id=user.get("user_id") or user.get("id"),
+            viewer_role=user.get("role"),
+            client_id=self._qs_int(params, "client_id"),
+            asset_id=self._qs_int(params, "asset_id"),
+            share_state=share_state,
+            q=self._qs_str(params, "q"),
             page=page,
             page_size=page_size,
         )

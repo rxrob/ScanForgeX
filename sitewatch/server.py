@@ -179,6 +179,13 @@ for _r in ("admin", "analyst", "developer"):
 ROLE_PERMISSIONS["admin"].add("integration.view")
 ROLE_PERMISSIONS["analyst"].add("integration.view")
 
+# super_admin (platform operator) is a strict superset of admin — it
+# inherits every admin permission and additionally bypasses tenant-scope
+# filters in the DB layer (see `_tenant_clause` / `user_can_access_asset`
+# in sitewatch/db.py). This must be wired here so `_require_permission`
+# does not 403 the operator on permission-guarded routes.
+ROLE_PERMISSIONS["super_admin"] = set(ROLE_PERMISSIONS["admin"])
+
 PUBLIC_PATHS = {
     "/api/auth/login", "/api/auth/register", "/api/auth/me",
 }
@@ -1858,9 +1865,28 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         if not user:
             self._log_auth_denied("admin", reason="unauthenticated")
             return None
-        if user.get("role") != "admin":
+        # super_admin is a strict superset of admin (platform operator).
+        if user.get("role") not in ("admin", "super_admin"):
             self._log_auth_denied("admin", reason="insufficient_role", user=user)
             self._json_error("forbidden", "Admin access required.", category="auth", phase="request", status=HTTPStatus.FORBIDDEN)
+            return None
+        return user
+
+    def _require_super_admin(self) -> dict[str, Any] | None:
+        """Platform-operator gate. Used by genuinely global / cross-tenant
+        operations (demo seed/unseed, system diagnostics, etc.). Per-tenant
+        admins are explicitly rejected so they cannot read or destroy
+        another customer's data.
+        """
+        user = self._require_auth()
+        if not user:
+            self._log_auth_denied("super_admin", reason="unauthenticated")
+            return None
+        if user.get("role") != "super_admin":
+            self._log_auth_denied("super_admin", reason="insufficient_role", user=user)
+            self._json_error("forbidden", "Platform-operator access required.",
+                             category="auth", phase="request",
+                             status=HTTPStatus.FORBIDDEN)
             return None
         return user
 
@@ -3411,11 +3437,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._json_error("invalid_scope", "scope_type must be one of scan|asset|client",
                              category="validation", phase="request")
             return
-        # Buyer-trial F-02: a non-admin must not enumerate every share on
-        # the platform. When a scope is supplied, gate by ownership;
-        # otherwise restrict the open-ended listing to admins.
+        # Buyer-trial F-02: a non-operator must not enumerate every share
+        # on the platform. When a scope is supplied, gate by ownership;
+        # otherwise restrict the open-ended listing to platform-operators
+        # (super_admin only — per-tenant admins must NOT see other
+        # customers' shares).
         user = self._current_user or {}
-        if (user.get("role") or "") != "admin":
+        if (user.get("role") or "") != "super_admin":
             if scope_type and scope_id is not None:
                 if not self._share_scope_authorized(scope_type, scope_id):
                     return
@@ -3491,11 +3519,12 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
 
         Idempotent: if a demo asset already exists, returns it unchanged. Only
         admins can trigger this so it can't be abused by lower-priv accounts.
-        Buyer-trial F-02: tightened to admin-only — `asset.manage` is held by
-        analysts, but the demo seed reads/writes globally and would let any
-        analyst observe (or destroy) another tenant's pre-existing demo data.
+        Buyer-trial F-02: tightened to platform-operator only. The seed
+        reads/writes globally (unscoped list_assets / delete) so even a
+        per-tenant admin must not be able to observe or destroy another
+        customer's demo data.
         """
-        if not self._require_admin():
+        if not self._require_super_admin():
             return
         db = self.server.state.database
         existing = next((a for a in db.list_assets()
@@ -3574,12 +3603,11 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
     def _unseed_demo_workspace(self) -> None:
         """Cascade-delete the seeded demo asset(s) plus any example.com
         sample data left behind from earlier sessions.  Admin-only.
-        Buyer-trial F-02: tightened to admin-only (was `asset.manage`,
-        which analysts hold) — delete_demo_workspace is unscoped and
-        would otherwise let any analyst destroy another tenant's demo
-        records.
+        Buyer-trial F-02: tightened to platform-operator only — the
+        underlying delete_demo_workspace() is unscoped, so a per-tenant
+        admin must not be able to destroy another customer's demo data.
         """
-        if not self._require_admin():
+        if not self._require_super_admin():
             return
         db = self.server.state.database
         counts = db.delete_demo_workspace()
@@ -4905,12 +4933,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         Trust/attack-chain/fix-plan/threat/exec-summary/protection
         endpoints accept an optional ``asset_id``. When omitted they
         synthesize over all findings — which leaks cross-tenant data
-        for non-admin callers. Require ``asset_id`` for non-admins;
-        admins keep the workspace view. Emits a 400 and returns False
-        on denial so callers can ``return``.
+        for non-operator callers. Require ``asset_id`` for everyone
+        except the platform-operator (super_admin); per-tenant admins
+        also need an explicit asset scope, otherwise the DB-layer
+        tenant filter is bypassed by the workspace aggregator.
+        Emits a 400 and returns False on denial so callers can ``return``.
         """
         user = self._current_user or {}
-        if (user.get("role") or "") == "admin":
+        if (user.get("role") or "") == "super_admin":
             return True
         if asset_id is None:
             self._json_error("asset_required",
@@ -4924,16 +4954,17 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         """Buyer-trial F-02 share-surface gatekeeper.
 
         Returns True when the current user owns the underlying asset
-        (admins always pass). Resolves scan/trust_asset → asset_id, treats
-        asset directly, and short-circuits unknown scopes / cross-tenant
-        client scopes to a uniform 404. The caller MUST bail out without
-        further work when this returns False.
+        (super_admin / platform operators always pass; per-tenant admins
+        do NOT — they must own the asset). Resolves scan/trust_asset →
+        asset_id, treats asset directly, and short-circuits unknown
+        scopes / cross-tenant client scopes to a uniform 404. The caller
+        MUST bail out without further work when this returns False.
         """
         user = self._current_user or {}
         role = user.get("role")
         uid = user.get("user_id")
         db = self.server.state.database
-        if (role or "") == "admin":
+        if (role or "") == "super_admin":
             return True
         asset_id: int | None = None
         if scope_type == "scan":

@@ -6,9 +6,10 @@ hermetic, and independent of the HTTP server. They prove that:
 * Two non-admin users cannot see each other's assets, scans, or
   findings via list_assets / list_scans / list_findings /
   dashboard_summary / user_can_access_asset.
-* Admins keep full visibility.
-* Newly registered users default to viewer (F-03) — the bootstrap
-  safety net still mints the very first user as admin.
+* Per-tenant ``admin`` is owner-scoped (no cross-customer leakage);
+  only the platform-operator role ``super_admin`` keeps full visibility.
+* Newly registered users default to analyst (F-03) — the bootstrap
+  safety net still mints the very first user as super_admin.
 * dashboard_summary applies the rule-level dedup for F-07.
 """
 from __future__ import annotations
@@ -48,10 +49,14 @@ class TenantIsolationTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.db = Database(Path(self._tmp.name) / "sitewatch.db")
-        # First user becomes admin via bootstrap safety-net even when a
-        # lower role is requested (covers F-03 admin-bootstrap branch).
-        self.admin = self.db.create_user("Admin", "admin@example.com", "secret123", role="analyst")
-        self.assertEqual(self.admin["role"], "admin")
+        # First user becomes super_admin via bootstrap safety-net even
+        # when a lower role is requested (platform-operator bootstrap).
+        self.platform = self.db.create_user("Platform", "ops@example.com", "secret123", role="analyst")
+        self.assertEqual(self.platform["role"], "super_admin")
+        # Per-tenant admin: explicitly created with role="admin" so we
+        # can prove tenant admins are owner-scoped (not cross-tenant).
+        self.tenant_admin = self.db.create_user("TenantAdmin", "ta@acme.com", "secret123", role="admin")
+        self.assertEqual(self.tenant_admin["role"], "admin")
         # Subsequent registrations land as analyst (F-03 main path) — high
         # enough to onboard their own tenant, low enough to keep admin-only
         # surfaces (user.manage / integration.manage / scanner-diagnostics)
@@ -98,12 +103,21 @@ class TenantIsolationTests(unittest.TestCase):
                                        viewer_role="viewer")
         self.assertEqual([a["id"] for a in bob_view], [int(self.bob_asset["id"])])
 
-    def test_list_assets_admin_sees_all(self) -> None:
-        admin_view = self.db.list_assets(viewer_user_id=int(self.admin["id"]),
-                                         viewer_role="admin")
-        ids = sorted(a["id"] for a in admin_view)
+    def test_list_assets_super_admin_sees_all(self) -> None:
+        platform_view = self.db.list_assets(viewer_user_id=int(self.platform["id"]),
+                                            viewer_role="super_admin")
+        ids = sorted(a["id"] for a in platform_view)
         self.assertEqual(ids, sorted([int(self.alice_asset["id"]),
                                        int(self.bob_asset["id"])]))
+
+    def test_list_assets_tenant_admin_is_owner_scoped(self) -> None:
+        # A per-tenant admin who owns no assets must see nothing — they
+        # do NOT inherit cross-customer visibility just because their
+        # role string is 'admin'. This is the regression that prevented
+        # rob@peptivafit.com from seeing other customers' websites.
+        ta_view = self.db.list_assets(viewer_user_id=int(self.tenant_admin["id"]),
+                                      viewer_role="admin")
+        self.assertEqual(ta_view, [])
 
     def test_list_scans_scoped_to_owner(self) -> None:
         alice_scans = self.db.list_scans(viewer_user_id=int(self.alice["id"]),
@@ -125,9 +139,10 @@ class TenantIsolationTests(unittest.TestCase):
 
     # ---- F-02: detail-route isolation via user_can_access_asset --------
 
-    def test_null_owner_asset_is_admin_only(self) -> None:
-        """Round-3 hardening: NULL-owner rows must NOT be visible to any
-        signed-in non-admin (the previous "legacy bypass" branch is gone).
+    def test_null_owner_asset_is_super_admin_only(self) -> None:
+        """NULL-owner rows must NOT be visible to per-tenant admins or
+        any other role; only the platform-operator (super_admin) sees
+        them so legacy/seed data stays safely scoped.
         """
         legacy = self.db.create_asset(
             name="Legacy", base_url="https://legacy.example",
@@ -140,17 +155,23 @@ class TenantIsolationTests(unittest.TestCase):
             legacy_id, int(self.alice["id"]), "analyst"))
         self.assertFalse(self.db.user_can_access_asset(
             legacy_id, int(self.bob["id"]), "viewer"))
+        # Per-tenant admin must NOT see foreign / NULL-owner data.
+        self.assertFalse(self.db.user_can_access_asset(
+            legacy_id, int(self.tenant_admin["id"]), "admin"))
         self.assertTrue(self.db.user_can_access_asset(
-            legacy_id, int(self.admin["id"]), "admin"))
+            legacy_id, int(self.platform["id"]), "super_admin"))
 
     def test_user_can_access_asset_blocks_cross_tenant(self) -> None:
         self.assertTrue(self.db.user_can_access_asset(
             int(self.alice_asset["id"]), int(self.alice["id"]), "viewer"))
         self.assertFalse(self.db.user_can_access_asset(
             int(self.bob_asset["id"]), int(self.alice["id"]), "viewer"))
-        # Admin bypass.
+        # Per-tenant admin who doesn't own the asset is also blocked.
+        self.assertFalse(self.db.user_can_access_asset(
+            int(self.bob_asset["id"]), int(self.tenant_admin["id"]), "admin"))
+        # Platform-operator bypass.
         self.assertTrue(self.db.user_can_access_asset(
-            int(self.bob_asset["id"]), int(self.admin["id"]), "admin"))
+            int(self.bob_asset["id"]), int(self.platform["id"]), "super_admin"))
         # Unknown id => False (used for uniform 404).
         self.assertFalse(self.db.user_can_access_asset(
             999_999, int(self.alice["id"]), "viewer"))

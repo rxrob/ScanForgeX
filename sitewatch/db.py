@@ -667,7 +667,76 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_report_shares_scope "
                 "ON report_shares(scope_type, scope_id)"
             )
+            self._migrate_super_admin_and_owner_backfill(connection)
             connection.commit()
+
+    def _migrate_super_admin_and_owner_backfill(self, connection: sqlite3.Connection) -> None:
+        """Tenant-isolation migration.
+
+        1. Promote the platform bootstrap account ``admin@sitewatch.local``
+           (or, if missing, the lowest-id existing admin) to ``super_admin``
+           so cross-tenant visibility remains available to the operator.
+        2. For every NULL-owner asset, attempt to assign ownership to a
+           user whose email domain matches the asset's host root domain
+           (e.g. ``peptivafit.com`` → ``rob@peptivafit.com``). Assets that
+           don't match any user stay NULL-owner — only super_admin will
+           see them, which is the safe default for legacy/seed data.
+        """
+        # 1) Bootstrap super_admin.
+        sa = connection.execute(
+            "SELECT id FROM users WHERE role='super_admin' LIMIT 1"
+        ).fetchone()
+        if not sa:
+            promote = connection.execute(
+                "SELECT id FROM users WHERE lower(email)='admin@sitewatch.local' LIMIT 1"
+            ).fetchone()
+            if not promote:
+                promote = connection.execute(
+                    "SELECT id FROM users WHERE role='admin' ORDER BY id ASC LIMIT 1"
+                ).fetchone()
+            if promote:
+                connection.execute(
+                    "UPDATE users SET role='super_admin', updated_at=? WHERE id=?",
+                    (utc_now(), int(promote["id"])),
+                )
+
+        # 2) Backfill NULL-owner assets via host-domain → email-domain match.
+        null_assets = connection.execute(
+            "SELECT id, host, root_hostname FROM assets WHERE owner_user_id IS NULL"
+        ).fetchall()
+        if not null_assets:
+            return
+        # Build a {domain: user_id} map. Prefer the lowest-id match per
+        # domain so behavior is deterministic when several accounts share
+        # the same email domain.
+        users = connection.execute(
+            "SELECT id, lower(email) AS email FROM users ORDER BY id ASC"
+        ).fetchall()
+        domain_to_user: dict[str, int] = {}
+        for u in users:
+            email = u["email"] or ""
+            if "@" not in email:
+                continue
+            dom = email.split("@", 1)[1].strip().lower()
+            if dom and dom not in domain_to_user:
+                domain_to_user[dom] = int(u["id"])
+        for a in null_assets:
+            for candidate in (a["root_hostname"] or "", a["host"] or ""):
+                cand = (candidate or "").strip().lower().lstrip(".")
+                # Walk parent domains so api.acme.com still maps to acme.com.
+                while cand and "." in cand:
+                    if cand in domain_to_user:
+                        connection.execute(
+                            "UPDATE assets SET owner_user_id=? "
+                            "WHERE id=? AND owner_user_id IS NULL",
+                            (domain_to_user[cand], int(a["id"])),
+                        )
+                        break
+                    cand = cand.split(".", 1)[1]
+                if connection.execute(
+                    "SELECT owner_user_id FROM assets WHERE id=?", (int(a["id"]),)
+                ).fetchone()["owner_user_id"] is not None:
+                    break
 
     def create_asset(
         self,
@@ -824,15 +893,16 @@ class Database:
     @staticmethod
     def _tenant_clause(viewer_user_id: int | None, viewer_role: str | None,
                        alias: str = "a") -> tuple[str, list[Any]]:
-        """Buyer-trial F-01/F-02 helper.
+        """Tenant-isolation helper.
 
-        Returns ("", []) for admin callers (full visibility) and for
-        unauthenticated/legacy callers (back-compat with internal helpers
-        that pre-date tenant scoping). Returns a parameterized AND clause
-        for every other role so list/detail/dashboard helpers can reuse a
-        single ownership filter without duplicating SQL.
+        Cross-customer visibility is reserved for the platform operator
+        role ``super_admin``. Every other role — including per-tenant
+        ``admin`` — is scoped to assets they own. ``("", [])`` is also
+        returned when no viewer is supplied (back-compat with internal
+        helpers that pre-date tenant scoping); HTTP routes always pass a
+        viewer so the bypass is unreachable from the public surface.
         """
-        if not viewer_user_id or (viewer_role or "") == "admin":
+        if not viewer_user_id or (viewer_role or "") == "super_admin":
             return "", []
         return f" AND {alias}.owner_user_id = ? ", [int(viewer_user_id)]
 
@@ -860,7 +930,10 @@ class Database:
         """
         if self.get_asset(asset_id) is None:
             return False
-        if (viewer_role or "") == "admin":
+        # Cross-customer visibility is reserved for the platform operator
+        # role ``super_admin``. Per-tenant ``admin`` is owner-scoped just
+        # like analyst/viewer.
+        if (viewer_role or "") == "super_admin":
             return True
         owner = self.get_asset_owner(asset_id)
         if owner is None:
@@ -5308,7 +5381,10 @@ class Database:
             ).fetchone()
             return dict(row) if row else {"total": 0, "unread": 0, "new_findings": 0, "resolved_findings": 0}
 
-    VALID_ROLES = ("admin", "analyst", "developer", "viewer")
+    # ``super_admin`` is the platform-operator role with cross-tenant
+    # visibility (one or two internal accounts). Per-tenant ``admin`` can
+    # manage *their own* workspace but never sees other customers' data.
+    VALID_ROLES = ("super_admin", "admin", "analyst", "developer", "viewer")
     SESSION_DURATION_HOURS = 72
 
     @staticmethod
@@ -5333,14 +5409,16 @@ class Database:
         pw_hash = self._hash_password(password)
         with self._lock, self._connect() as conn:
             try:
-                # Safety net: if there are no admins in the system, the new user
-                # becomes admin regardless of the requested role. Prevents the
-                # platform from getting stuck with no one able to manage it.
-                admin_row = conn.execute(
-                    "SELECT COUNT(*) AS n FROM users WHERE role = 'admin'"
+                # Safety net: if there are no super-admins in the system,
+                # the new user becomes super_admin regardless of the
+                # requested role. Prevents the platform from getting stuck
+                # with no operator able to manage it. NB: this is a
+                # platform-operator bootstrap, not a per-tenant promotion.
+                sa_row = conn.execute(
+                    "SELECT COUNT(*) AS n FROM users WHERE role = 'super_admin'"
                 ).fetchone()
-                if admin_row and int(admin_row["n"] or 0) == 0:
-                    role = "admin"
+                if sa_row and int(sa_row["n"] or 0) == 0:
+                    role = "super_admin"
                 conn.execute(
                     "INSERT INTO users (name, email, password_hash, role, created_at, updated_at) VALUES (?,?,?,?,?,?)",
                     (name.strip(), email.strip().lower(), pw_hash, role, now, now),
@@ -5463,7 +5541,10 @@ class Database:
         existing = self.get_user_by_email("admin@sitewatch.local")
         if existing:
             return existing
-        return self.create_user("Admin", "admin@sitewatch.local", "admin", role="admin")
+        # Platform-operator bootstrap account: super_admin sees across
+        # tenants; per-tenant admins are owner-scoped (see _tenant_clause).
+        return self.create_user("Admin", "admin@sitewatch.local", "admin",
+                                role="super_admin")
 
     def seed_workspace_user(
         self,

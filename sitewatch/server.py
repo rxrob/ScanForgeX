@@ -782,6 +782,10 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._platform_tenants_list()
             return
 
+        if parsed_url.path == "/api/platform/scans":
+            self._platform_scans_list()
+            return
+
         if parsed_url.path == "/api/auth/me":
             user = self._current_user
             if user:
@@ -5820,6 +5824,35 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             return
         rows = self.server.state.database.list_tenants_with_stats()
         self._json_response({"ok": True, "tenants": rows})
+
+    def _platform_scans_list(self) -> None:
+        """Cross-tenant scan inventory for the super_admin Platform page.
+        list_scans() with viewer_role='super_admin' bypasses the tenant
+        clause so we get every row. We enrich with the owner's email so
+        the operator can see at a glance whose scan it is."""
+        user = self._require_super_admin()
+        if not user:
+            return
+        db = self.server.state.database
+        scans = db.list_scans(viewer_user_id=user.get("user_id") or user.get("id"),
+                              viewer_role="super_admin")
+        # Build a {asset_id -> owner_email} map so we don't N+1 the DB.
+        owner_by_asset: dict[int, str] = {}
+        try:
+            with db._lock, db._connect() as conn:
+                rows = conn.execute(
+                    "SELECT a.id AS aid, u.email AS email "
+                    "FROM assets a LEFT JOIN users u ON u.id = a.owner_user_id"
+                ).fetchall()
+                for r in rows:
+                    owner_by_asset[int(r["aid"])] = r["email"] or ""
+        except Exception:
+            pass
+        for s in scans:
+            s["owner_email"] = owner_by_asset.get(int(s.get("asset_id") or 0), "")
+        # Cap to most-recent 500 so the page stays snappy.
+        scans = scans[:500]
+        self._json_response({"ok": True, "scans": scans})
 
     def _platform_onboard(self) -> None:
         if not self._require_super_admin():

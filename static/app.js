@@ -13953,11 +13953,122 @@ async function loadPlatformSection() {
   wrap.innerHTML = `<p class="muted" style="font-size:0.8rem">Loading tenants…</p>`;
   document.getElementById("platform-refresh-btn").onclick = loadPlatformSection;
   document.getElementById("platform-onboard-btn").onclick = openOnboardDialog;
+  const refreshScansBtn = document.getElementById("platform-scans-refresh-btn");
+  if (refreshScansBtn) refreshScansBtn.onclick = loadPlatformScans;
+  const filterEl = document.getElementById("platform-scan-filter");
+  if (filterEl) filterEl.oninput = () => renderPlatformScans(window._platformScansCache || []);
   try {
     const res = await api("/api/platform/tenants");
     renderPlatformTenants(res.tenants || []);
   } catch (e) {
     wrap.innerHTML = `<p style="color:#f88;font-size:0.85rem">Failed to load tenants: ${escapeHtml(String(e?.message || e))}</p>`;
+  }
+  loadPlatformScans();
+}
+
+async function loadPlatformScans() {
+  const wrap = document.getElementById("platform-scans-table");
+  const msg = document.getElementById("platform-scans-msg");
+  if (!wrap) return;
+  if (msg) msg.textContent = "";
+  wrap.innerHTML = `<p class="muted" style="font-size:0.8rem">Loading scans…</p>`;
+  try {
+    const res = await api("/api/platform/scans");
+    window._platformScansCache = res.scans || [];
+    renderPlatformScans(window._platformScansCache);
+  } catch (e) {
+    wrap.innerHTML = `<p style="color:#f88;font-size:0.85rem">Failed to load scans: ${escapeHtml(String(e?.message || e))}</p>`;
+  }
+}
+
+function renderPlatformScans(scans) {
+  const wrap = document.getElementById("platform-scans-table");
+  if (!wrap) return;
+  const filterEl = document.getElementById("platform-scan-filter");
+  const q = (filterEl?.value || "").trim().toLowerCase();
+  const filtered = q
+    ? scans.filter((s) =>
+        (s.owner_email || "").toLowerCase().includes(q) ||
+        (s.asset_name || "").toLowerCase().includes(q) ||
+        (s.scanner || "").toLowerCase().includes(q) ||
+        (s.status || "").toLowerCase().includes(q))
+    : scans;
+  if (!filtered.length) {
+    wrap.innerHTML = `<p class="muted" style="font-size:0.85rem">${scans.length ? "No scans match that filter." : "No scans on the platform yet."}</p>`;
+    return;
+  }
+  const fmt = (ts) => ts ? new Date(ts * 1000).toLocaleString() : "—";
+  const statusColor = (st) => ({
+    completed: "#7ec97e", failed: "#f88", running: "#f0a060",
+    queued: "#9ad", requested: "#9ad", cancelled: "#aaa",
+    partial_complete: "#f0a060", skipped: "#aaa",
+  })[String(st || "").toLowerCase()] || "#ccc";
+  const inFlight = (st) => ["running", "queued", "requested", "cancelling"].includes(String(st || "").toLowerCase());
+  const rows = filtered.map((s) => `
+    <tr style="border-bottom:1px solid #222">
+      <td style="padding:0.5rem;font-size:0.78rem">#${s.id}</td>
+      <td style="padding:0.5rem">
+        <div style="font-weight:600;font-size:0.82rem">${escapeHtml(s.owner_email || "—")}</div>
+        <div class="muted" style="font-size:0.72rem">${escapeHtml(s.asset_name || "—")}</div>
+      </td>
+      <td style="padding:0.5rem;font-size:0.78rem">${escapeHtml(s.scanner || "—")}</td>
+      <td style="padding:0.5rem;font-size:0.78rem;color:${statusColor(s.status)}">${escapeHtml(s.status || "—")}</td>
+      <td style="padding:0.5rem;font-size:0.78rem;text-align:right">${s.finding_count ?? 0}</td>
+      <td style="padding:0.5rem;font-size:0.72rem">${fmt(s.completed_at || s.created_at)}</td>
+      <td style="padding:0.5rem;text-align:right;white-space:nowrap">
+        <button class="btn-sm js-platform-open-scan" data-id="${s.id}" data-asset="${s.asset_id}">Open report</button>
+        <button class="btn-sm js-platform-delete-scan" data-id="${s.id}" data-status="${escapeHtml(s.status || "")}" style="color:#f88;border-color:#a44"${inFlight(s.status) ? ' title="Cancel this scan first, then delete"' : ""}>Delete</button>
+      </td>
+    </tr>`).join("");
+  wrap.innerHTML = `
+    <p class="muted" style="font-size:0.75rem;margin:0 0 0.4rem">Showing ${filtered.length} of ${scans.length} scan(s).</p>
+    <div style="overflow-x:auto">
+      <table style="width:100%;border-collapse:collapse;font-size:0.85rem">
+        <thead><tr style="text-align:left;border-bottom:1px solid #333">
+          <th style="padding:0.4rem 0.5rem">Scan</th>
+          <th style="padding:0.4rem 0.5rem">Tenant / Asset</th>
+          <th style="padding:0.4rem 0.5rem">Scanner</th>
+          <th style="padding:0.4rem 0.5rem">Status</th>
+          <th style="padding:0.4rem 0.5rem;text-align:right">Findings</th>
+          <th style="padding:0.4rem 0.5rem">When</th>
+          <th></th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+  wrap.querySelectorAll(".js-platform-open-scan").forEach((b) => {
+    b.onclick = () => {
+      const sid = b.dataset.id;
+      const aid = b.dataset.asset;
+      try { localStorage.setItem("sw_active_asset", String(aid)); } catch (_) {}
+      window.location.hash = `#section-findings?scan=${encodeURIComponent(sid)}`;
+      window.location.reload();
+    };
+  });
+  wrap.querySelectorAll(".js-platform-delete-scan").forEach((b) => {
+    b.onclick = () => platformDeleteScan(b.dataset.id, b.dataset.status);
+  });
+}
+
+async function platformDeleteScan(scanId, status) {
+  const msg = document.getElementById("platform-scans-msg");
+  const inFlight = ["running", "queued", "requested", "cancelling"].includes(String(status || "").toLowerCase());
+  if (inFlight) {
+    if (msg) { msg.style.color = "#f0a060"; msg.textContent = `Scan #${scanId} is ${status} — cancel it first, then delete.`; }
+    return;
+  }
+  const typed = window.prompt(
+    `Permanently delete scan #${scanId} and ALL of its findings? This cannot be undone.\n\nType DELETE to confirm:`);
+  if (typed !== "DELETE") return;
+  try {
+    await api(`/api/scans/${scanId}/delete`, {
+      method: "POST",
+      body: JSON.stringify({ confirm: true }),
+    });
+    if (msg) { msg.style.color = "#7ec97e"; msg.textContent = `Scan #${scanId} deleted.`; }
+    loadPlatformScans();
+  } catch (e) {
+    if (msg) { msg.style.color = "#f88"; msg.textContent = String(e?.message || e); }
   }
 }
 

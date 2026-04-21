@@ -818,6 +818,22 @@
         </p>
         <div id="platform-msg" style="font-size:0.8rem;margin:0.5rem 0;min-height:1em"></div>
         <div id="platform-tenants-table" class="stack"></div>
+
+        <header class="section-head" style="margin-top:1.5rem">
+          <div>
+            <p class="eyebrow">Scans</p>
+            <h2>All scans across every tenant</h2>
+          </div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+            <input type="search" id="platform-scan-filter" placeholder="Filter by tenant, asset, or scanner…" style="padding:0.35rem 0.55rem;font-size:0.82rem;min-width:240px" />
+            <button class="btn-sm" id="platform-scans-refresh-btn" type="button">Refresh</button>
+          </div>
+        </header>
+        <p class="muted" style="font-size:0.85rem;margin:0.25rem 0 0.75rem">
+          Click <strong>Open report</strong> to view a scan, or <strong>Delete</strong> to permanently remove it (and all its findings). Scans currently running must be cancelled before deletion.
+        </p>
+        <div id="platform-scans-msg" style="font-size:0.8rem;margin:0.5rem 0;min-height:1em"></div>
+        <div id="platform-scans-table" class="stack"></div>
       </section>
 
       <section class="card" id="section-scan-access" style="display:none">

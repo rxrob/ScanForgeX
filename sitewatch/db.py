@@ -1794,6 +1794,223 @@ class Database:
             "has_more": (offset + len(reports)) < total,
         }
 
+    def list_clients_paginated(
+        self,
+        *,
+        q: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        """Paginated client list for the admin Clients view.
+
+        Returns lightweight rows: client metadata + member/asset/scan
+        counts (already cheap subqueries) + a 'has_branding' flag and
+        the most-recent scan timestamp so the operator sees activity
+        without a second round-trip per row.
+
+        No tenant clause: super_admin-only page (UI gates this), and
+        clients are not owned by tenant users in the same shape as
+        assets — they're cross-cutting customer records."""
+        page = max(1, int(page or 1))
+        page_size = min(500, max(1, int(page_size or 50)))
+        offset = (page - 1) * page_size
+
+        where = ["1 = 1"]
+        params: list[Any] = []
+        if q:
+            term = f"%{q}%"
+            where.append("c.name LIKE ?")
+            params.append(term)
+        where_sql = " AND ".join(where)
+        base_from = f"FROM clients AS c WHERE {where_sql}"
+        with self._lock, self._connect() as conn:
+            total = int(conn.execute(
+                f"SELECT COUNT(*) AS n {base_from}", params,
+            ).fetchone()["n"])
+            rows = conn.execute(
+                f"""SELECT c.id, c.name, c.owner_user_id, c.created_at,
+                       (SELECT COUNT(*) FROM assets a WHERE a.client_id = c.id) AS asset_count,
+                       (SELECT COUNT(*) FROM client_members m WHERE m.client_id = c.id AND m.revoked = 0) AS member_count,
+                       (SELECT COUNT(*) FROM scans s WHERE s.client_id = c.id) AS scan_count,
+                       (SELECT MAX(s.requested_at) FROM scans s WHERE s.client_id = c.id) AS last_scan_at,
+                       (SELECT COUNT(*) FROM client_branding cb WHERE cb.client_id = c.id) AS has_branding
+                {base_from}
+                ORDER BY c.created_at DESC
+                LIMIT ? OFFSET ?""",
+                [*params, page_size, offset],
+            ).fetchall()
+            clients = []
+            for r in rows:
+                d = dict(r)
+                d["has_branding"] = bool(int(d.get("has_branding") or 0))
+                clients.append(d)
+        return {
+            "clients": clients,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": (offset + len(clients)) < total,
+        }
+
+    def list_users_paginated(
+        self,
+        *,
+        q: str | None = None,
+        role: str | None = None,
+        is_active: bool | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        """Paginated user list for the admin Team view.
+
+        Returns lightweight rows + 'last_session_at' (most recent
+        sessions.created_at) so the operator can see who's been
+        active without per-row queries.
+
+        super_admin-only page (UI gates this); no tenant clause."""
+        page = max(1, int(page or 1))
+        page_size = min(500, max(1, int(page_size or 50)))
+        offset = (page - 1) * page_size
+
+        where = ["1 = 1"]
+        params: list[Any] = []
+        if q:
+            term = f"%{q}%"
+            where.append("(u.name LIKE ? OR u.email LIKE ?)")
+            params.extend([term, term])
+        if role:
+            where.append("u.role = ?")
+            params.append(str(role))
+        if is_active is not None:
+            where.append("COALESCE(u.is_active, 1) = ?")
+            params.append(1 if is_active else 0)
+        where_sql = " AND ".join(where)
+        base_from = f"FROM users AS u WHERE {where_sql}"
+        with self._lock, self._connect() as conn:
+            total = int(conn.execute(
+                f"SELECT COUNT(*) AS n {base_from}", params,
+            ).fetchone()["n"])
+            rows = conn.execute(
+                f"""SELECT u.id, u.name, u.email, u.role,
+                       COALESCE(u.is_active, 1) AS is_active,
+                       u.created_at, u.updated_at,
+                       (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_session_at,
+                       (SELECT COUNT(*) FROM assets a WHERE a.owner_user_id = u.id) AS asset_count
+                {base_from}
+                ORDER BY u.created_at DESC
+                LIMIT ? OFFSET ?""",
+                [*params, page_size, offset],
+            ).fetchall()
+            users = []
+            for r in rows:
+                d = dict(r)
+                d["is_active"] = bool(int(d.get("is_active") or 0))
+                users.append(d)
+        return {
+            "users": users,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": (offset + len(users)) < total,
+        }
+
+    def list_alerts_paginated(
+        self,
+        *,
+        viewer_user_id: int | None = None,
+        viewer_role: str | None = None,
+        severity: str | None = None,
+        alert_type: str | None = None,
+        include_dismissed: bool = False,
+        q: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        """Paginated cross-asset alerts for the admin Alerts view.
+
+        Joins asset name + owning client; tenant-isolated via the
+        owning asset (so a tenant admin only sees their own alerts).
+
+        Distinct from list_alerts() which is per-asset and capped at
+        a hard LIMIT with no pagination math."""
+        page = max(1, int(page or 1))
+        page_size = min(500, max(1, int(page_size or 50)))
+        offset = (page - 1) * page_size
+
+        where = ["1 = 1"]
+        params: list[Any] = []
+        if not include_dismissed:
+            where.append("al.dismissed = 0")
+        if severity:
+            where.append("al.severity = ?")
+            params.append(str(severity))
+        if alert_type:
+            where.append("al.alert_type = ?")
+            params.append(str(alert_type))
+        if q:
+            term = f"%{q}%"
+            where.append("(al.title LIKE ? OR al.message LIKE ? OR a.name LIKE ?)")
+            params.extend([term, term, term])
+        clause, sp = self._tenant_clause(viewer_user_id, viewer_role, alias="a")
+        if clause.strip():
+            where.append(clause.lstrip(" AND ").strip() or "1=1")
+            params.extend(sp)
+
+        where_sql = " AND ".join(where)
+        base_from = (
+            "FROM alerts AS al "
+            "JOIN assets AS a ON a.id = al.asset_id "
+            f"WHERE {where_sql}"
+        )
+        with self._connect() as conn:
+            total = int(conn.execute(
+                f"SELECT COUNT(*) AS n {base_from}", params,
+            ).fetchone()["n"])
+            rows = conn.execute(
+                f"""SELECT al.id, al.scan_id, al.asset_id, al.alert_type,
+                       al.severity, al.title, al.message, al.read,
+                       al.dismissed, al.created_at,
+                       a.name AS asset_name,
+                       (SELECT c.name FROM clients c WHERE c.id = a.client_id) AS client_name
+                {base_from}
+                ORDER BY al.created_at DESC, al.id DESC
+                LIMIT ? OFFSET ?""",
+                [*params, page_size, offset],
+            ).fetchall()
+            alerts = []
+            for r in rows:
+                d = dict(r)
+                d["read"] = bool(int(d.get("read") or 0))
+                d["dismissed"] = bool(int(d.get("dismissed") or 0))
+                alerts.append(d)
+        return {
+            "alerts": alerts,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": (offset + len(alerts)) < total,
+        }
+
+    def platform_totals(self) -> dict[str, Any]:
+        """Cross-tenant counts for the admin Platform page header."""
+        with self._connect() as conn:
+            def _n(sql: str) -> int:
+                return int(conn.execute(sql).fetchone()["n"])
+            return {
+                "users_total": _n("SELECT COUNT(*) AS n FROM users WHERE role != 'super_admin'"),
+                "users_active": _n(
+                    "SELECT COUNT(*) AS n FROM users "
+                    "WHERE role != 'super_admin' AND COALESCE(is_active, 1) = 1"
+                ),
+                "assets_total": _n("SELECT COUNT(*) AS n FROM assets"),
+                "scans_total": _n("SELECT COUNT(*) AS n FROM scans"),
+                "scans_running": _n("SELECT COUNT(*) AS n FROM scans WHERE status = 'running'"),
+                "clients_total": _n("SELECT COUNT(*) AS n FROM clients"),
+                "alerts_unread": _n(
+                    "SELECT COUNT(*) AS n FROM alerts WHERE read = 0 AND dismissed = 0"
+                ),
+            }
+
     def list_asset_scan_history(self, asset_id: int, limit: int = 12) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute(

@@ -786,6 +786,13 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             self._platform_scans_list()
             return
 
+        if parsed_url.path == "/api/platform/health":
+            # Aggregated platform-ops payload for the admin Platform page:
+            # cross-tenant counts, scanner readiness, and job-queue stats
+            # in a single round-trip. super_admin only.
+            self._platform_health()
+            return
+
         if parsed_url.path == "/api/auth/me":
             user = self._current_user
             if user:
@@ -814,6 +821,14 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 "step": int((full or {}).get("onboarding_step") or 0),
                 "complete": bool((full or {}).get("onboarding_complete") or False),
             })
+            return
+
+        if parsed_url.path == "/api/users/list":
+            # Paginated, filterable user list for the admin Team view.
+            # Distinct from /api/users (which returns every row).
+            if not self._require_permission("user.manage"):
+                return
+            self._users_list_paginated(parse_qs(parsed_url.query))
             return
 
         if parsed_url.path == "/api/users":
@@ -915,6 +930,17 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
             if not user:
                 return
             self._reports_list_paginated(user, parse_qs(parsed_url.query))
+            return
+
+        if parsed_url.path == "/api/clients/list":
+            # Paginated client list for the admin Clients view. Lighter
+            # than /api/clients (which returns every row) and includes a
+            # has_branding flag + last_scan_at so the row renders without
+            # extra fetches.
+            user = self._require_permission("client.manage")
+            if not user:
+                return
+            self._clients_list_paginated(parse_qs(parsed_url.query))
             return
 
         if parsed_url.path == "/api/clients":
@@ -1565,6 +1591,17 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 return
             schedules = self.server.state.database.list_schedules(asset_id)
             self._json_response({"schedules": schedules})
+            return
+
+        if parsed_url.path == "/api/alerts/list":
+            # Paginated, filterable cross-asset alerts list for the
+            # admin Alerts view. Distinct from /api/alerts (which is
+            # asset-scoped and capped). Tenant isolation via the
+            # owning asset.
+            user = self._require_permission("alert.view")
+            if not user:
+                return
+            self._alerts_list_paginated(user, parse_qs(parsed_url.query))
             return
 
         if parsed_url.path == "/api/alerts":
@@ -6060,6 +6097,82 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         # Cap to most-recent 500 so the page stays snappy.
         scans = scans[:500]
         self._json_response({"ok": True, "scans": scans})
+
+    def _platform_health(self) -> None:
+        """Aggregated platform-ops payload: cross-tenant counts +
+        scanner readiness + job-queue stats. One round-trip so the
+        Platform header renders without N follow-up calls."""
+        if not self._require_super_admin():
+            return
+        db = self.server.state.database
+        sm = self.server.state.scan_manager
+        try:
+            scanners = sm.list_scanners() if sm else []
+        except Exception:
+            scanners = []
+        try:
+            jobs_by_status = db.count_jobs_by_status()
+        except Exception:
+            jobs_by_status = {}
+        self._json_response({
+            "ok": True,
+            "totals": db.platform_totals(),
+            "scanners": scanners,
+            "jobs": jobs_by_status,
+        })
+
+    def _clients_list_paginated(self, params: dict[str, list[str]]) -> None:
+        """Handler for GET /api/clients/list."""
+        page = self._qs_int(params, "page") or 1
+        page_size = self._qs_int(params, "page_size") or 50
+        result = self.server.state.database.list_clients_paginated(
+            q=self._qs_str(params, "q"),
+            page=page,
+            page_size=page_size,
+        )
+        self._json_response({"ok": True, **result})
+
+    def _users_list_paginated(self, params: dict[str, list[str]]) -> None:
+        """Handler for GET /api/users/list."""
+        page = self._qs_int(params, "page") or 1
+        page_size = self._qs_int(params, "page_size") or 50
+        active_raw = self._qs_str(params, "is_active")
+        is_active: bool | None
+        if active_raw in ("1", "true", "yes"):
+            is_active = True
+        elif active_raw in ("0", "false", "no"):
+            is_active = False
+        else:
+            is_active = None
+        result = self.server.state.database.list_users_paginated(
+            q=self._qs_str(params, "q"),
+            role=self._qs_str(params, "role"),
+            is_active=is_active,
+            page=page,
+            page_size=page_size,
+        )
+        self._json_response({"ok": True, **result})
+
+    def _alerts_list_paginated(
+        self, user: dict[str, Any], params: dict[str, list[str]],
+    ) -> None:
+        """Handler for GET /api/alerts/list. Cross-asset, paginated.
+        Tenant isolation enforced by list_alerts_paginated via the
+        owning asset."""
+        page = self._qs_int(params, "page") or 1
+        page_size = self._qs_int(params, "page_size") or 50
+        include_dismissed = (self._qs_str(params, "include_dismissed") or "0") == "1"
+        result = self.server.state.database.list_alerts_paginated(
+            viewer_user_id=user.get("user_id") or user.get("id"),
+            viewer_role=user.get("role"),
+            severity=self._qs_str(params, "severity"),
+            alert_type=self._qs_str(params, "alert_type"),
+            include_dismissed=include_dismissed,
+            q=self._qs_str(params, "q"),
+            page=page,
+            page_size=page_size,
+        )
+        self._json_response({"ok": True, **result})
 
     def _platform_onboard(self) -> None:
         if not self._require_super_admin():

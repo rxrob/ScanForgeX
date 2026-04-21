@@ -14424,6 +14424,7 @@ function showOnboardResult(res) {
   // Routes the shell renders itself. Everything else falls back to legacy.
   const OWNED_ROUTES = new Set([
     "dashboard", "scans", "assets", "findings", "reports",
+    "platform", "clients", "team", "alerts", "integrations",
   ]);
   // Bridge map: admin route -> legacy section id (used by navigateTo()).
   // Owned routes are intentionally NOT in this map. The legacy sections
@@ -14433,15 +14434,20 @@ function showOnboardResult(res) {
     "tasks": "section-tasks",
     "auth-profiles": "section-auth",
     "schedules": "section-schedules",
-    "alerts": "section-alerts",
-    "integrations": "section-integrations",
     "protection": "section-protection",
     "trust": "section-trust",
-    "team": "section-team",
-    "clients": "section-clients",
-    "platform": "section-platform",
     "scan-access": "section-scan-access",
     "zap-import": "section-zap",
+  };
+  // For owned routes that still benefit from a legacy detail screen
+  // (e.g. open a tenant's scan history), this map is consulted by the
+  // "Open" buttons rendered inside each owned view.
+  const LEGACY_DETAIL_MAP = {
+    "platform": "section-platform",
+    "clients": "section-clients",
+    "team": "section-team",
+    "alerts": "section-alerts",
+    "integrations": "section-integrations",
   };
   const TITLES = {
     "dashboard": "Dashboard", "assets": "Assets", "scans": "Scans",
@@ -15207,6 +15213,11 @@ function showOnboardResult(res) {
       else if (route === "assets") mountAssets();
       else if (route === "findings") mountFindings();
       else if (route === "reports") mountReports();
+      else if (route === "platform") mountPlatform();
+      else if (route === "clients") mountClients();
+      else if (route === "team") mountTeam();
+      else if (route === "alerts") mountAlerts();
+      else if (route === "integrations") mountIntegrations();
     } else {
       bridgeToLegacy(route);
     }
@@ -15258,9 +15269,352 @@ function showOnboardResult(res) {
     init();
   }
 
+  // ---- Phase 3: Platform / Clients / Team / Alerts / Integrations ----
+  // Each view follows the same pattern: showOnlyView(), render a small
+  // toolbar + table + pager, fetch the lightweight /list endpoint, render
+  // rows. "Open" buttons bridge to the legacy detail screens via
+  // LEGACY_DETAIL_MAP so we don't rebuild settings/edit forms here.
+
+  const _esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+  const _fmtTime = (s) => {
+    if (!s) return "—";
+    try { return new Date(s).toLocaleString(); } catch (e) { return String(s); }
+  };
+
+  function _bridgeOpen(route) {
+    // Switch back to the legacy SPA on the matching section so the user
+    // gets the existing settings / detail UI (not rebuilt in this phase).
+    const legacyId = LEGACY_DETAIL_MAP[route];
+    setShellMode(false);
+    if (legacyId && typeof navigateTo === "function") navigateTo(legacyId);
+  }
+
+  function _renderPager(elId, state, reload) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    const totalPages = Math.max(1, Math.ceil((state.total || 0) / (state.page_size || 50)));
+    el.innerHTML = `
+      <button type="button" class="btn-secondary" id="${elId}-prev"${state.page <= 1 ? " disabled" : ""}>← Prev</button>
+      <span style="margin:0 0.75rem">Page ${state.page} of ${totalPages} — ${state.total || 0} total</span>
+      <button type="button" class="btn-secondary" id="${elId}-next"${!state.has_more ? " disabled" : ""}>Next →</button>`;
+    document.getElementById(`${elId}-prev`).onclick = () => { if (state.page > 1) { state.page--; reload(); } };
+    document.getElementById(`${elId}-next`).onclick = () => { if (state.has_more) { state.page++; reload(); } };
+  }
+
+  // ---- Platform ------------------------------------------------------
+  const PLATFORM_STATE = { totals: null, scanners: [], jobs: {}, tenants: [] };
+  async function mountPlatform() {
+    showOnlyView("admin-view-platform");
+    const root = document.getElementById("admin-view-platform");
+    if (!root) return;
+    root.innerHTML = `<p class="admin-view-loading">Loading platform…</p>`;
+    let health = {}, tenants = [];
+    try {
+      const [hRes, tRes] = await Promise.allSettled([
+        fetch("/api/platform/health", { credentials: "include" }).then((r) => r.json()),
+        fetch("/api/platform/tenants", { credentials: "include" }).then((r) => r.json()),
+      ]);
+      if (hRes.status === "fulfilled" && hRes.value && hRes.value.ok) health = hRes.value;
+      if (tRes.status === "fulfilled" && tRes.value && tRes.value.tenants) tenants = tRes.value.tenants;
+    } catch (e) { /* render with what we have */ }
+    PLATFORM_STATE.totals = health.totals || {};
+    PLATFORM_STATE.scanners = health.scanners || [];
+    PLATFORM_STATE.jobs = health.jobs || {};
+    PLATFORM_STATE.tenants = tenants;
+
+    const t = PLATFORM_STATE.totals;
+    const kpis = `
+      <div class="admin-kpi-row" style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:1rem">
+        ${[
+          ["Tenants", `${t.users_active || 0} / ${t.users_total || 0}`],
+          ["Clients", t.clients_total || 0],
+          ["Assets", t.assets_total || 0],
+          ["Scans", `${t.scans_running || 0} running / ${t.scans_total || 0}`],
+          ["Unread alerts", t.alerts_unread || 0],
+        ].map(([k, v]) => `<div class="admin-kpi"><div class="admin-kpi-label">${_esc(k)}</div><div class="admin-kpi-value">${_esc(String(v))}</div></div>`).join("")}
+      </div>`;
+    const scannerRows = (PLATFORM_STATE.scanners || []).map((s) => `
+      <tr>
+        <td>${_esc(s.id || "")}</td>
+        <td>${s.available ? '<span style="color:#1a7f37">available</span>' : '<span style="color:#b42318">unavailable</span>'}</td>
+        <td><code>${_esc(s.installed_path || s.path_hint || "")}</code></td>
+      </tr>`).join("") || `<tr><td colspan="3">No scanners registered.</td></tr>`;
+    const j = PLATFORM_STATE.jobs;
+    const jobRow = `
+      <div style="display:flex;gap:1.5rem;flex-wrap:wrap;margin-bottom:1rem">
+        ${["queued", "running", "completed", "failed", "cancelled"].map((s) =>
+          `<span><strong>${_esc(s)}</strong>: ${_esc(String(j[s] || 0))}</span>`).join("")}
+      </div>`;
+    const tenantRows = tenants.map((u) => `
+      <tr>
+        <td>${_esc(u.name || "")}</td><td>${_esc(u.email || "")}</td>
+        <td>${_esc(u.role || "")}</td>
+        <td style="text-align:right">${_esc(String(u.asset_count || 0))}</td>
+        <td style="text-align:right">${_esc(String(u.scan_count || 0))}</td>
+        <td>${_fmtTime(u.last_session_at)}</td>
+        <td>${u.is_active ? "active" : '<span style="color:#b42318">suspended</span>'}</td>
+      </tr>`).join("") || `<tr><td colspan="7">No tenants yet.</td></tr>`;
+    root.innerHTML = `
+      ${kpis}
+      <h3 style="margin-top:0">Scanner readiness</h3>
+      <div style="overflow-x:auto;margin-bottom:1.5rem">
+        <table class="admin-scans-table"><thead><tr><th>Scanner</th><th>Status</th><th>Path</th></tr></thead><tbody>${scannerRows}</tbody></table>
+      </div>
+      <h3>Job queue</h3>
+      ${jobRow}
+      <h3>Tenants <button type="button" class="btn-secondary" id="platform-open-legacy" style="float:right">Manage in legacy →</button></h3>
+      <div style="overflow-x:auto">
+        <table class="admin-scans-table">
+          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th style="text-align:right">Assets</th><th style="text-align:right">Scans</th><th>Last session</th><th>State</th></tr></thead>
+          <tbody>${tenantRows}</tbody>
+        </table>
+      </div>`;
+    const legacyBtn = document.getElementById("platform-open-legacy");
+    if (legacyBtn) legacyBtn.onclick = () => _bridgeOpen("platform");
+  }
+
+  // ---- Clients -------------------------------------------------------
+  const CLIENTS_STATE = { page: 1, page_size: 50, total: 0, has_more: false, q: "" };
+  async function loadClients() {
+    const tbody = document.getElementById("clients-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = `<tr><td colspan="7">Loading…</td></tr>`;
+    const qs = new URLSearchParams({
+      page: String(CLIENTS_STATE.page), page_size: String(CLIENTS_STATE.page_size),
+    });
+    if (CLIENTS_STATE.q) qs.set("q", CLIENTS_STATE.q);
+    let data = {};
+    try {
+      data = await fetch(`/api/clients/list?${qs.toString()}`, { credentials: "include" }).then((r) => r.json());
+    } catch (e) { tbody.innerHTML = `<tr><td colspan="7">Failed to load.</td></tr>`; return; }
+    if (!data.ok) { tbody.innerHTML = `<tr><td colspan="7">${_esc(data.message || "Failed to load.")}</td></tr>`; return; }
+    CLIENTS_STATE.total = data.total || 0;
+    CLIENTS_STATE.has_more = !!data.has_more;
+    const rows = (data.clients || []).map((c) => `
+      <tr>
+        <td>${_esc(c.name || "")}</td>
+        <td style="text-align:right">${_esc(String(c.member_count || 0))}</td>
+        <td style="text-align:right">${_esc(String(c.asset_count || 0))}</td>
+        <td style="text-align:right">${_esc(String(c.scan_count || 0))}</td>
+        <td>${c.has_branding ? "yes" : "—"}</td>
+        <td>${_fmtTime(c.last_scan_at)}</td>
+        <td><button type="button" class="btn-secondary" data-open-client="${_esc(String(c.id))}">Open</button></td>
+      </tr>`).join("") || `<tr><td colspan="7">No clients.</td></tr>`;
+    tbody.innerHTML = rows;
+    tbody.querySelectorAll("[data-open-client]").forEach((btn) => {
+      btn.onclick = () => _bridgeOpen("clients");
+    });
+    _renderPager("clients-pager", CLIENTS_STATE, loadClients);
+  }
+  function mountClients() {
+    showOnlyView("admin-view-clients");
+    const root = document.getElementById("admin-view-clients");
+    if (!root) return;
+    root.innerHTML = `
+      <div style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem">
+        <input type="text" id="clients-q" placeholder="Search by name…" value="${_esc(CLIENTS_STATE.q)}" style="flex:1;padding:0.4rem"/>
+        <button type="button" class="btn-secondary" id="clients-apply">Apply</button>
+        <button type="button" class="btn-secondary" id="clients-reset">Reset</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="admin-scans-table">
+          <thead><tr><th>Name</th><th style="text-align:right">Members</th><th style="text-align:right">Assets</th><th style="text-align:right">Scans</th><th>Branding</th><th>Last scan</th><th></th></tr></thead>
+          <tbody id="clients-tbody"></tbody>
+        </table>
+      </div>
+      <div class="admin-scans-pager" id="clients-pager"></div>`;
+    document.getElementById("clients-apply").onclick = () => {
+      CLIENTS_STATE.q = document.getElementById("clients-q").value.trim();
+      CLIENTS_STATE.page = 1; loadClients();
+    };
+    document.getElementById("clients-reset").onclick = () => {
+      CLIENTS_STATE.q = ""; CLIENTS_STATE.page = 1; mountClients();
+    };
+    loadClients();
+  }
+
+  // ---- Team ----------------------------------------------------------
+  const TEAM_STATE = { page: 1, page_size: 50, total: 0, has_more: false, q: "", role: "", is_active: "" };
+  async function loadTeam() {
+    const tbody = document.getElementById("team-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = `<tr><td colspan="7">Loading…</td></tr>`;
+    const qs = new URLSearchParams({
+      page: String(TEAM_STATE.page), page_size: String(TEAM_STATE.page_size),
+    });
+    if (TEAM_STATE.q) qs.set("q", TEAM_STATE.q);
+    if (TEAM_STATE.role) qs.set("role", TEAM_STATE.role);
+    if (TEAM_STATE.is_active) qs.set("is_active", TEAM_STATE.is_active);
+    let data = {};
+    try {
+      data = await fetch(`/api/users/list?${qs.toString()}`, { credentials: "include" }).then((r) => r.json());
+    } catch (e) { tbody.innerHTML = `<tr><td colspan="7">Failed to load.</td></tr>`; return; }
+    if (!data.ok) { tbody.innerHTML = `<tr><td colspan="7">${_esc(data.message || "Failed to load.")}</td></tr>`; return; }
+    TEAM_STATE.total = data.total || 0;
+    TEAM_STATE.has_more = !!data.has_more;
+    const rows = (data.users || []).map((u) => `
+      <tr>
+        <td>${_esc(u.name || "")}</td><td>${_esc(u.email || "")}</td>
+        <td>${_esc(u.role || "")}</td>
+        <td>${u.is_active ? "active" : '<span style="color:#b42318">suspended</span>'}</td>
+        <td style="text-align:right">${_esc(String(u.asset_count || 0))}</td>
+        <td>${_fmtTime(u.last_session_at)}</td>
+        <td><button type="button" class="btn-secondary" data-open-team="${_esc(String(u.id))}">Open</button></td>
+      </tr>`).join("") || `<tr><td colspan="7">No users.</td></tr>`;
+    tbody.innerHTML = rows;
+    tbody.querySelectorAll("[data-open-team]").forEach((btn) => {
+      btn.onclick = () => _bridgeOpen("team");
+    });
+    _renderPager("team-pager", TEAM_STATE, loadTeam);
+  }
+  function mountTeam() {
+    showOnlyView("admin-view-team");
+    const root = document.getElementById("admin-view-team");
+    if (!root) return;
+    const roleOpts = ["", "super_admin", "admin", "analyst", "developer", "viewer"]
+      .map((r) => `<option value="${_esc(r)}"${TEAM_STATE.role === r ? " selected" : ""}>${_esc(r || "Any role")}</option>`).join("");
+    root.innerHTML = `
+      <div style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap">
+        <input type="text" id="team-q" placeholder="Search name or email…" value="${_esc(TEAM_STATE.q)}" style="flex:1;min-width:14rem;padding:0.4rem"/>
+        <select id="team-role">${roleOpts}</select>
+        <select id="team-active">
+          <option value=""${TEAM_STATE.is_active === "" ? " selected" : ""}>Any state</option>
+          <option value="1"${TEAM_STATE.is_active === "1" ? " selected" : ""}>Active</option>
+          <option value="0"${TEAM_STATE.is_active === "0" ? " selected" : ""}>Suspended</option>
+        </select>
+        <button type="button" class="btn-secondary" id="team-apply">Apply</button>
+        <button type="button" class="btn-secondary" id="team-reset">Reset</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="admin-scans-table">
+          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>State</th><th style="text-align:right">Assets</th><th>Last session</th><th></th></tr></thead>
+          <tbody id="team-tbody"></tbody>
+        </table>
+      </div>
+      <div class="admin-scans-pager" id="team-pager"></div>`;
+    document.getElementById("team-apply").onclick = () => {
+      TEAM_STATE.q = document.getElementById("team-q").value.trim();
+      TEAM_STATE.role = document.getElementById("team-role").value;
+      TEAM_STATE.is_active = document.getElementById("team-active").value;
+      TEAM_STATE.page = 1; loadTeam();
+    };
+    document.getElementById("team-reset").onclick = () => {
+      TEAM_STATE.q = ""; TEAM_STATE.role = ""; TEAM_STATE.is_active = "";
+      TEAM_STATE.page = 1; mountTeam();
+    };
+    loadTeam();
+  }
+
+  // ---- Alerts --------------------------------------------------------
+  const ALERTS_STATE = { page: 1, page_size: 50, total: 0, has_more: false, q: "", severity: "", alert_type: "", include_dismissed: "0" };
+  async function loadAlerts() {
+    const tbody = document.getElementById("alerts-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = `<tr><td colspan="7">Loading…</td></tr>`;
+    const qs = new URLSearchParams({
+      page: String(ALERTS_STATE.page), page_size: String(ALERTS_STATE.page_size),
+      include_dismissed: ALERTS_STATE.include_dismissed || "0",
+    });
+    if (ALERTS_STATE.q) qs.set("q", ALERTS_STATE.q);
+    if (ALERTS_STATE.severity) qs.set("severity", ALERTS_STATE.severity);
+    if (ALERTS_STATE.alert_type) qs.set("alert_type", ALERTS_STATE.alert_type);
+    let data = {};
+    try {
+      data = await fetch(`/api/alerts/list?${qs.toString()}`, { credentials: "include" }).then((r) => r.json());
+    } catch (e) { tbody.innerHTML = `<tr><td colspan="7">Failed to load.</td></tr>`; return; }
+    if (!data.ok) { tbody.innerHTML = `<tr><td colspan="7">${_esc(data.message || "Failed to load.")}</td></tr>`; return; }
+    ALERTS_STATE.total = data.total || 0;
+    ALERTS_STATE.has_more = !!data.has_more;
+    const rows = (data.alerts || []).map((a) => `
+      <tr${a.read ? "" : ' style="font-weight:600"'}>
+        <td>${_esc(a.severity || "")}</td>
+        <td>${_esc(a.alert_type || "")}</td>
+        <td>${_esc(a.title || "")}</td>
+        <td>${_esc(a.asset_name || "")}</td>
+        <td>${_esc(a.client_name || "—")}</td>
+        <td>${_fmtTime(a.created_at)}</td>
+        <td>${a.dismissed ? "dismissed" : (a.read ? "read" : "unread")}</td>
+      </tr>`).join("") || `<tr><td colspan="7">No alerts.</td></tr>`;
+    tbody.innerHTML = rows;
+    _renderPager("alerts-pager", ALERTS_STATE, loadAlerts);
+  }
+  function mountAlerts() {
+    showOnlyView("admin-view-alerts");
+    const root = document.getElementById("admin-view-alerts");
+    if (!root) return;
+    const sevOpts = ["", "critical", "high", "medium", "low", "info"]
+      .map((s) => `<option value="${_esc(s)}"${ALERTS_STATE.severity === s ? " selected" : ""}>${_esc(s || "Any severity")}</option>`).join("");
+    root.innerHTML = `
+      <div style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap">
+        <input type="text" id="alerts-q" placeholder="Search title / message / asset…" value="${_esc(ALERTS_STATE.q)}" style="flex:1;min-width:14rem;padding:0.4rem"/>
+        <select id="alerts-sev">${sevOpts}</select>
+        <input type="text" id="alerts-type" placeholder="Type (e.g. new_findings)" value="${_esc(ALERTS_STATE.alert_type)}" style="padding:0.4rem"/>
+        <label><input type="checkbox" id="alerts-dismissed"${ALERTS_STATE.include_dismissed === "1" ? " checked" : ""}/> Include dismissed</label>
+        <button type="button" class="btn-secondary" id="alerts-apply">Apply</button>
+        <button type="button" class="btn-secondary" id="alerts-reset">Reset</button>
+        <button type="button" class="btn-secondary" id="alerts-channels">Channels →</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="admin-scans-table">
+          <thead><tr><th>Severity</th><th>Type</th><th>Title</th><th>Asset</th><th>Client</th><th>Created</th><th>State</th></tr></thead>
+          <tbody id="alerts-tbody"></tbody>
+        </table>
+      </div>
+      <div class="admin-scans-pager" id="alerts-pager"></div>`;
+    document.getElementById("alerts-apply").onclick = () => {
+      ALERTS_STATE.q = document.getElementById("alerts-q").value.trim();
+      ALERTS_STATE.severity = document.getElementById("alerts-sev").value;
+      ALERTS_STATE.alert_type = document.getElementById("alerts-type").value.trim();
+      ALERTS_STATE.include_dismissed = document.getElementById("alerts-dismissed").checked ? "1" : "0";
+      ALERTS_STATE.page = 1; loadAlerts();
+    };
+    document.getElementById("alerts-reset").onclick = () => {
+      ALERTS_STATE.q = ""; ALERTS_STATE.severity = ""; ALERTS_STATE.alert_type = "";
+      ALERTS_STATE.include_dismissed = "0"; ALERTS_STATE.page = 1; mountAlerts();
+    };
+    document.getElementById("alerts-channels").onclick = () => _bridgeOpen("alerts");
+    loadAlerts();
+  }
+
+  // ---- Integrations --------------------------------------------------
+  async function mountIntegrations() {
+    showOnlyView("admin-view-integrations");
+    const root = document.getElementById("admin-view-integrations");
+    if (!root) return;
+    root.innerHTML = `<p class="admin-view-loading">Loading integrations…</p>`;
+    let data = {};
+    try {
+      data = await fetch("/api/integrations", { credentials: "include" }).then((r) => r.json());
+    } catch (e) { root.innerHTML = `<p>Failed to load integrations.</p>`; return; }
+    const items = (data.integrations || data.configs || []);
+    const rows = items.map((i) => `
+      <tr>
+        <td>${_esc(i.provider || "")}</td>
+        <td>${i.enabled ? "enabled" : "disabled"}</td>
+        <td>${i.configured ? '<span style="color:#1a7f37">configured</span>' : '<span style="color:#b42318">missing token</span>'}</td>
+        <td><code>${_esc(i.base_url || "")}</code></td>
+        <td>${_esc(i.project_key || i.repo || "")}</td>
+        <td>${_fmtTime(i.updated_at)}</td>
+      </tr>`).join("") || `<tr><td colspan="6">No integrations registered.</td></tr>`;
+    root.innerHTML = `
+      <div style="display:flex;gap:0.5rem;margin-bottom:0.75rem">
+        <button type="button" class="btn-secondary" id="integrations-open-legacy">Configure in legacy →</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="admin-scans-table">
+          <thead><tr><th>Provider</th><th>Enabled</th><th>Token</th><th>Base URL</th><th>Scope</th><th>Updated</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+    document.getElementById("integrations-open-legacy").onclick = () => _bridgeOpen("integrations");
+  }
+
   // Expose for debugging.
   window._adminShell = {
     handleRouteChange, setShellMode,
     mountDashboard, mountScans, mountAssets, mountFindings, mountReports,
+    mountPlatform, mountClients, mountTeam, mountAlerts, mountIntegrations,
   };
 })();

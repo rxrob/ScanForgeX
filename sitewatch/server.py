@@ -15,9 +15,45 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+import urllib.error
+import urllib.request
 from urllib.parse import parse_qs, urlparse
 
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
+
+# Status codes + Server/Via signatures that indicate a WAF/CDN is blocking us.
+# Used by the /api/scans pre-flight to bail out with a friendly advisory
+# before burning a scan slot on a request the origin will refuse.
+WAF_BLOCK_SIGNATURES = ("cloudflare", "akamai", "sucuri", "imperva",
+                        "cloudfront", "fastly", "barracuda")
+WAF_BLOCK_STATUS = (401, 403, 406, 409, 429, 451, 503)
+
+
+def evaluate_waf_block(status: int, headers) -> dict | None:
+    """Return an evidence dict when the (status, headers) pair looks like a
+    WAF/CDN block; return None otherwise. Pure function so it can be unit
+    tested without spinning up the HTTP server."""
+    try:
+        status_i = int(status)
+    except Exception:
+        return None
+    if status_i not in WAF_BLOCK_STATUS:
+        return None
+    try:
+        server = (headers.get("Server") or "").lower() if headers else ""
+        cf_ray = (headers.get("CF-RAY") or "") if headers else ""
+        via = (headers.get("Via") or "").lower() if headers else ""
+    except Exception:
+        server, cf_ray, via = "", "", ""
+    if cf_ray or any(sig in server for sig in WAF_BLOCK_SIGNATURES) \
+            or any(sig in via for sig in WAF_BLOCK_SIGNATURES):
+        evidence = {"status_code": status_i}
+        if server:
+            evidence["server"] = server[:120]
+        if cf_ray:
+            evidence["cf_ray"] = cf_ray[:80]
+        return evidence
+    return None
 
 
 def _short_text(text: str, max_len: int = 280) -> str:
@@ -2193,6 +2229,49 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
         self._audit("scan.retry_group", "scan_group", group_id, metadata={"retried_count": len(retried)})
         self._json_response({"ok": True, "scan_group_id": group_id, "scans": retried, "errors": errors}, HTTPStatus.CREATED)
 
+    # ----- Pre-flight: detect WAF/CDN blocking before queueing a scan -----
+
+    def _looks_waf_blocked(self, status: int, headers) -> dict | None:
+        return evaluate_waf_block(status, headers)
+
+    def _preflight_scanner_access(self, asset: dict, secret: str | None) -> dict | None:
+        """Quick HEAD against the asset's base URL (with the bypass header
+        attached, when available) so we can detect WAF/CDN gating before
+        spending a scan slot. Returns evidence dict on suspected block, or
+        None when the request looks clear OR when we can't tell (we never
+        block scans on inconclusive checks)."""
+        base = (asset.get("base_url") or "").strip()
+        if not base or not base.lower().startswith(("http://", "https://")):
+            return None
+        headers = {
+            "User-Agent": "SiteWatch-Preflight/1.0 (+https://scanforgex.com)",
+            "Accept": "*/*",
+        }
+        if secret:
+            headers["X-SiteWatch-Auth"] = secret
+        # HEAD first (cheap); some origins disallow HEAD, so fall back to GET.
+        for method in ("HEAD", "GET"):
+            try:
+                req = urllib.request.Request(base, method=method, headers=headers)
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    ev = self._looks_waf_blocked(resp.status, resp.headers)
+                    if ev:
+                        return ev
+                    return None
+            except urllib.error.HTTPError as exc:
+                ev = self._looks_waf_blocked(exc.code, exc.headers)
+                if ev:
+                    return ev
+                # Some sites 405 HEAD; retry with GET.
+                if exc.code == 405 and method == "HEAD":
+                    continue
+                return None
+            except Exception:
+                # DNS failures, TLS errors, timeouts: don't block — let the
+                # actual scanner produce its own diagnostic.
+                return None
+        return None
+
     def _queue_scan(self) -> None:
         if not self._require_permission("scan.create"):
             return
@@ -2237,6 +2316,64 @@ class SiteWatchHandler(BaseHTTPRequestHandler):
                 phase="request",
             )
             return
+
+        # Pre-flight: if the asset is verified and the user is asking for a
+        # quick/full mode (i.e. an active assessment), check whether the
+        # origin's WAF/CDN is blocking us before we burn a scan slot. If so,
+        # surface a professional advisory pointing them at the Scan Access
+        # panel rather than letting the scan run and "fail". The caller can
+        # opt out by setting `acknowledge_waf_block: true` (used by the
+        # frontend's "Continue anyway" button after the user reads the
+        # advisory).
+        ack_waf_block = bool(payload.get("acknowledge_waf_block"))
+        verification_status = (asset.get("verification_status") or "").lower()
+        requested_mode = str(payload.get("mode") or "").lower()
+        active_modes = {"quick", "full"}
+        scanner_hint = payload.get("scanner")
+        scanner_is_http = True
+        if isinstance(scanner_hint, str) and scanner_hint.strip().lower() == "zap-report":
+            scanner_is_http = False
+        if (not ack_waf_block
+                and verification_status == "verified"
+                and (requested_mode in active_modes or requested_mode == "")
+                and scanner_is_http):
+            owner_id = (
+                asset.get("owner_user_id")
+                or (self._current_user or {}).get("user_id")
+                or (self._current_user or {}).get("id")
+            )
+            try:
+                secret = (self.server.state.database
+                          .get_or_create_scan_bypass_secret(int(owner_id))
+                          if owner_id else None)
+            except Exception:
+                secret = None
+            evidence = self._preflight_scanner_access(asset, secret)
+            if evidence:
+                msg = ("Your site is protected by a WAF or CDN that is "
+                       "currently blocking our scanner. To produce an "
+                       "accurate assessment we need authorized access — "
+                       "please add the ScanForgeX header rule to your WAF "
+                       "(it takes about 60 seconds), then run the scan again.")
+                err = {
+                    "code": "scanner_access_required",
+                    "message": msg,
+                    "category": "gating",
+                    "phase": "preflight",
+                    "retryable": True,
+                    "details": {
+                        "header_name": "X-SiteWatch-Auth",
+                        "evidence": evidence,
+                        "next_action": "open_scan_access",
+                    },
+                }
+                self._audit("scan.preflight_waf_blocked", "asset",
+                            str(asset.get("id") or ""), {"evidence": evidence})
+                self._json_response(
+                    {"ok": False, "error": err},
+                    response_status_for_error(err),
+                )
+                return
 
         scanner_field = payload.get("scanner")
         # Fan-out: scanner can be "all" (every available scanner), a list of

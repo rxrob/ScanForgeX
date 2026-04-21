@@ -167,5 +167,56 @@ class ScanAccessApiTests(unittest.TestCase):
         self.assertTrue(body["secret"])
 
 
+class WafBlockHeuristicTests(unittest.TestCase):
+    """Pre-flight WAF/CDN block detection heuristic.
+
+    The /api/scans endpoint runs `evaluate_waf_block` against a HEAD
+    response to the asset's base URL. If it looks blocked we surface a
+    professional `scanner_access_required` advisory instead of letting
+    the scan run and produce a misleading "scan failed" result.
+    """
+
+    def setUp(self) -> None:
+        from sitewatch.server import evaluate_waf_block
+        self._eval = evaluate_waf_block
+
+    def test_cloudflare_403_with_cf_ray_is_blocked(self) -> None:
+        ev = self._eval(403, {"Server": "cloudflare", "CF-RAY": "8a1b2c3d4e-LAX"})
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["status_code"], 403)
+        self.assertIn("cloudflare", ev["server"])
+        self.assertTrue(ev.get("cf_ray"))
+
+    def test_akamai_503_is_blocked(self) -> None:
+        ev = self._eval(503, {"Server": "AkamaiGHost"})
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["status_code"], 503)
+
+    def test_cloudfront_via_header_is_blocked(self) -> None:
+        ev = self._eval(403, {"Server": "nginx", "Via": "1.1 abc.cloudfront.net"})
+        self.assertIsNotNone(ev)
+
+    def test_clean_200_is_not_blocked(self) -> None:
+        self.assertIsNone(self._eval(200, {"Server": "cloudflare"}))
+
+    def test_403_without_waf_signature_is_not_blocked(self) -> None:
+        # A plain 403 from origin nginx is "auth required", not a WAF block.
+        self.assertIsNone(self._eval(403, {"Server": "nginx/1.18"}))
+
+    def test_404_is_never_blocked(self) -> None:
+        self.assertIsNone(self._eval(404, {"Server": "cloudflare"}))
+
+    def test_missing_headers_dont_crash(self) -> None:
+        self.assertIsNone(self._eval(403, None))
+        self.assertIsNone(self._eval(403, {}))
+
+    def test_status_codes_that_qualify_as_blocks(self) -> None:
+        for code in (401, 403, 406, 409, 429, 451, 503):
+            self.assertIsNotNone(
+                self._eval(code, {"Server": "cloudflare"}),
+                f"expected status {code} to qualify as a WAF block",
+            )
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

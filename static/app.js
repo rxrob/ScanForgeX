@@ -263,6 +263,77 @@ function flash(message, isError = false) {
   }, 4000);
 }
 
+// ─── Scanner Access advisory modal ──────────────────────────────────────
+// When the backend pre-flight detects a WAF/CDN blocking us, /api/scans
+// returns a structured `scanner_access_required` error instead of running
+// a doomed scan. We catch it here and show a calm, professional advisory
+// with a one-click jump to the Scan Access setup panel and an opt-in
+// "Continue anyway" path that re-submits with `acknowledge_waf_block`.
+function isScannerAccessAdvisory(error) {
+  return !!(error && error.structured
+            && error.structured.code === "scanner_access_required");
+}
+
+function showScannerAccessAdvisory(error, retryFn) {
+  const details = (error && error.structured && error.structured.details) || {};
+  const evidence = details.evidence || {};
+  const msg = (error && error.structured && error.structured.message)
+    || "Your site appears to be protecting itself from automated scanners. Authorize ScanForgeX through your WAF, then try again.";
+  const ev = [];
+  if (evidence.status_code) ev.push("HTTP " + evidence.status_code);
+  if (evidence.server) ev.push(evidence.server);
+  if (evidence.cf_ray) ev.push("CF-RAY " + evidence.cf_ray);
+  const evidenceLine = ev.length
+    ? '<div class="scanner-access-modal__evidence">Detected: ' + escapeHtml(ev.join(" · ")) + '</div>'
+    : "";
+  // Tear down any prior advisory so re-submits don't stack.
+  const existing = document.getElementById("scanner-access-advisory");
+  if (existing) existing.remove();
+  const wrap = document.createElement("div");
+  wrap.id = "scanner-access-advisory";
+  wrap.setAttribute("role", "dialog");
+  wrap.setAttribute("aria-modal", "true");
+  wrap.setAttribute("aria-labelledby", "scanner-access-advisory-title");
+  wrap.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,0.55);padding:1rem";
+  wrap.innerHTML =
+    '<div class="card" style="max-width:560px;width:100%;padding:1.25rem 1.4rem;border-radius:10px;background:var(--bg);border:1px solid var(--border);box-shadow:0 12px 40px rgba(0,0,0,0.25)">' +
+      '<h3 id="scanner-access-advisory-title" style="margin:0 0 0.5rem;font-size:1.05rem">Scanner access needed</h3>' +
+      '<p style="margin:0 0 0.6rem;font-size:0.9rem;line-height:1.5">' + escapeHtml(msg) + '</p>' +
+      evidenceLine +
+      '<p style="margin:0.6rem 0 0;font-size:0.8rem;color:var(--muted);line-height:1.5">Add the <code>X-SiteWatch-Auth</code> header rule to your WAF — we have one-click instructions for Cloudflare, AWS WAF, Azure Front Door, Nginx, and HAProxy.</p>' +
+      '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:1rem;justify-content:flex-end">' +
+        '<button class="btn-sm" type="button" data-sa-cancel>Cancel</button>' +
+        '<button class="btn-sm" type="button" data-sa-continue>Continue anyway</button>' +
+        '<button class="btn-sm btn-primary" type="button" data-sa-open>Set up scanner access</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(wrap);
+  const close = () => { wrap.remove(); };
+  wrap.addEventListener("click", (e) => { if (e.target === wrap) close(); });
+  wrap.querySelector("[data-sa-cancel]").addEventListener("click", close);
+  wrap.querySelector("[data-sa-open]").addEventListener("click", () => {
+    close();
+    window.location.hash = "#section-scan-access";
+  });
+  const contBtn = wrap.querySelector("[data-sa-continue]");
+  if (typeof retryFn === "function") {
+    contBtn.addEventListener("click", () => {
+      close();
+      try { retryFn(); } catch (e) { flash(String(e && e.message || e), true); }
+    });
+  } else {
+    contBtn.style.display = "none";
+  }
+}
+
+function handleScanSubmitError(error, retryFn) {
+  if (isScannerAccessAdvisory(error)) {
+    showScannerAccessAdvisory(error, retryFn);
+    return true;
+  }
+  return false;
+}
+
 async function api(path, options = {}) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 30000);
@@ -5054,7 +5125,26 @@ function renderAssetDetail() {
         await loadData();
         queued.forEach((s) => startScanPoll(s.id));
       } catch (error) {
-        flash(error.message, true);
+        const retry = async () => {
+          const result = await api("/api/scans", {
+            method: "POST",
+            body: JSON.stringify({
+              asset_id: assetId,
+              scanner: "all",
+              scan_reason: getCurrentScanReason() || "Parallel multi-scanner run from asset controls.",
+              acknowledge_waf_block: true,
+            }),
+          });
+          const queued = Array.isArray(result?.scans) ? result.scans : [];
+          if (queued.length) {
+            state.selectedScanId = queued[0].id;
+            const names = queued.map((s) => getScanner(s.scanner)?.name || s.scanner).join(", ");
+            flash(`Queued ${queued.length} scanner${queued.length > 1 ? "s" : ""} in parallel: ${names}.`);
+          }
+          await loadData();
+          queued.forEach((s) => startScanPoll(s.id));
+        };
+        if (!handleScanSubmitError(error, retry)) flash(error.message, true);
       } finally {
         button.disabled = false;
         button.textContent = originalText;
@@ -5082,7 +5172,23 @@ function renderAssetDetail() {
         await loadData();
         startScanPoll(scan.id);
       } catch (error) {
-        flash(error.message, true);
+        const retry = async () => {
+          const scan = await api("/api/scans", {
+            method: "POST",
+            body: JSON.stringify({
+              asset_id: Number(asset.id),
+              scanner: scannerId,
+              mode,
+              scan_reason: getCurrentScanReason() || "Requested from the Authorized Scan controls.",
+              acknowledge_waf_block: true,
+            }),
+          });
+          state.selectedScanId = scan.id;
+          flash(`Scan #${scan.id} queued — ${escapeHtml(getScanner(scannerId)?.name || scannerId)} ${modeLabel(mode, scannerId)} assessment.`);
+          await loadData();
+          startScanPoll(scan.id);
+        };
+        if (!handleScanSubmitError(error, retry)) flash(error.message, true);
       } finally {
         button.disabled = false;
       }
@@ -9803,7 +9909,26 @@ scanForm.addEventListener("submit", async (event) => {
     navigateTo("section-findings");
     startScanPoll(scan.id);
   } catch (error) {
-    flash(error.message, true);
+    const retry = async () => {
+      const scan = await api("/api/scans", {
+        method: "POST",
+        body: JSON.stringify({
+          asset_id: Number(assetId),
+          scanner: scannerId,
+          mode,
+          scan_reason: scanReason || "Requested from the SiteWatch interface.",
+          acknowledge_waf_block: true,
+        }),
+      });
+      state.selectedAssetId = Number(assetId);
+      state.selectedScanId = scan.id;
+      const scannerName = getScanner(scannerId)?.name || scannerId;
+      flash(`Scan #${scan.id} queued — ${escapeHtml(scannerName)} ${modeLabel(mode, scannerId)} on ${escapeHtml(getAssetById(assetId)?.name || "asset")}.`);
+      await loadData();
+      navigateTo("section-findings");
+      startScanPoll(scan.id);
+    };
+    if (!handleScanSubmitError(error, retry)) flash(error.message, true);
   } finally {
     updateScannerNote();
   }
@@ -11661,7 +11786,26 @@ function renderOnbScan(body) {
       status.textContent = `Scan #${scan.id} queued — waiting for results…`;
       pollOnbScan(scan.id, status);
     } catch (err) {
-      status.textContent = `Couldn't start the scan: ${err.message}`;
+      const retry = async () => {
+        const scan = await api("/api/scans", {
+          method: "POST",
+          body: JSON.stringify({
+            asset_id: Number(asset.id),
+            scanner: "builtin-passive",
+            mode: "quick",
+            scan_reason: "First scan from onboarding wizard.",
+            acknowledge_waf_block: true,
+          }),
+        });
+        _onboardingState.scan = scan;
+        status.textContent = `Scan #${scan.id} queued — waiting for results…`;
+        pollOnbScan(scan.id, status);
+      };
+      if (handleScanSubmitError(err, retry)) {
+        status.textContent = "Scanner access needs to be authorized — see the dialog for next steps.";
+      } else {
+        status.textContent = `Couldn't start the scan: ${err.message}`;
+      }
       btn.disabled = false;
     }
   });

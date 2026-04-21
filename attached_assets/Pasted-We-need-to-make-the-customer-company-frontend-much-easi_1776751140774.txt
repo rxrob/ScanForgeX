@@ -1,0 +1,240 @@
+We need to make the customer/company frontend much easier to use.
+
+Focus only on the customer-facing UI:
+- /client
+- /share/{token}
+- shared report pages
+- client report viewing flow
+
+Do NOT change:
+- scanner logic
+- scoring logic
+- threat summary logic
+- executive summary logic
+- fix-plan logic
+- database schema unless absolutely required
+- authorization/security model
+
+Goal:
+A real company should be able to log in, understand their reports quickly, download/share what they need, and navigate without feeling lost.
+
+Build the following:
+
+1. Customer Portal Navigation
+
+Add a sticky top navigation bar on /client that stays visible while scrolling.
+
+Tabs:
+- Overview
+- Reports
+- Assets
+
+Behavior:
+- Overview shows the latest report and high-level status
+- Reports shows all available reports/scans
+- Assets shows assigned assets
+- Switching tabs should not reload the page
+- Must work on mobile
+
+Use clear labels:
+- Security Overview
+- Reports
+- Assets
+- Latest Report
+- Download PDF
+- View Report
+- Hide from Portal
+- Restore
+
+2. Simplify /client Overview
+
+Create a simple overview section above the tables.
+
+Show:
+- total assets
+- visible reports
+- latest report status
+- hidden reports count
+
+Add a short buyer-friendly line:
+“Your security reports, simplified. Start with the latest assessment, download a PDF, and use the action list to understand what needs attention next.”
+
+Add a “Latest Report” card:
+- asset name
+- scan/mode
+- completed/requested timestamp
+- status
+- View Report button
+- Download PDF button
+- Hide from Portal button
+
+3. Reports Page Improvements
+
+On the Reports tab:
+
+Add:
+- search input to filter by asset name, scanner, mode, status
+- Show hidden reports / Hide hidden reports toggle
+- table columns:
+  - Asset
+  - Assessment
+  - Completed
+  - Status
+  - Actions
+
+Actions:
+- View
+- PDF
+- Hide from Portal / Restore
+
+Important:
+Do NOT permanently delete scans from the database from the customer UI.
+Use client-side hiding first with localStorage.
+
+Reason:
+Scans and reports are audit records. A customer can hide clutter, but the platform should keep evidence/history.
+
+Use localStorage key:
+scanforgex.client.hiddenReports
+
+4. Assets Page Improvements
+
+On Assets tab:
+
+Show assigned assets clearly:
+- name
+- URL
+- verification status
+
+Use friendly language:
+- Verified
+- Pending
+- Unverified
+
+Add helper text:
+“These are the websites or systems your organization has authorized for review.”
+
+5. Report Detail View
+
+When a customer clicks a report:
+
+Make the report detail easier to scan.
+
+Top area:
+- report title
+- target
+- completed timestamp
+- Download PDF button
+- Hide from Portal / Restore button
+- Back to Reports link
+
+Then show:
+- risk badge
+- total findings
+- confirmed findings
+- severity summary
+- What this means
+- Recommended next steps
+- What changed since last scan
+- Findings
+
+Keep language buyer-friendly.
+Avoid internal/operator language.
+
+6. Shared Report Navigation
+
+On /share/{token} pages:
+
+Add a sticky section nav near the top.
+
+Links:
+- Summary
+- Next Steps
+- Progress
+- Trend
+- Evidence
+- Close
+
+Behavior:
+- Sticky while scrolling
+- Hidden in print/PDF
+- Smooth enough to help long reports feel navigable
+- Do not change the report data contract
+
+7. Mobile Polish
+
+Make /client usable on mobile.
+
+Requirements:
+- sticky nav stacks cleanly
+- tables become card-like rows on small screens
+- report actions wrap instead of overflowing
+- severity grid adapts
+- no horizontal scrolling
+
+8. Visual Direction
+
+Make the customer portal feel clean and trustworthy.
+
+Use:
+- light background
+- white cards
+- soft borders
+- clear spacing
+- readable typography
+- blue as primary action color
+- green for verified/success
+- amber for pending/warning
+- red only for risk/destructive actions
+
+Avoid:
+- dark operator-dashboard feel
+- too many dense tables on first screen
+- technical scanner jargon above the fold
+
+9. Safety / Trust
+
+Do not add permanent delete yet.
+
+If adding “delete” language, use:
+- Hide from Portal
+- Restore
+
+Reason:
+Reports are audit records and should not disappear from the system without admin controls.
+
+If a future backend delete is added, it must:
+- require confirmation
+- be admin-only or client-policy controlled
+- write audit logs
+- preserve raw scan history unless explicitly purged by authorized admin
+
+For now, implement client-side hiding only.
+
+10. Validation
+
+After changes:
+
+Run:
+- JS syntax check for modified scripts
+- Python compile if backend files are touched
+- existing threat summary / fix plan tests if available
+
+Confirm:
+- /client loads
+- tabs switch without reload
+- reports search works
+- hide/restore works
+- report detail opens
+- PDF links still work
+- /share/{token} sticky nav appears
+- sticky nav is hidden in print/PDF
+
+Expected output:
+- Summary of changed files
+- Confirmation that no scanner/scoring/report contract logic changed
+- Test results
+- Any known limitations
+
+Important:
+Keep it simple. This is a customer usability pass, not a new backend feature pass.

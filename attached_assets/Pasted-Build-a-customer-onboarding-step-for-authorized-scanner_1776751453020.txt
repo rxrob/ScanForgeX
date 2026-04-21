@@ -1,0 +1,165 @@
+Build a customer onboarding step for authorized scanner access through Cloudflare/WAF.
+
+Important language:
+Do NOT say “bypass Cloudflare.”
+Use:
+- Authorize Scanner Access
+- Allow ScanForgeX through your WAF
+- Scanner Access Rule
+- Authorized assessment traffic
+
+Existing backend:
+- Use /api/scan-access
+- Use /api/scan-access/regenerate
+- Header name is X-SiteWatch-Auth
+- Secret is per user / tenant
+- Existing snippets include Cloudflare, AWS WAF, Azure, Nginx, HAProxy
+
+Goal:
+During onboarding, after asset verification, show a Scanner Access step that helps clients allow scanner traffic through Cloudflare or another WAF.
+
+UI requirements:
+
+1. Add onboarding step:
+Title:
+“Authorize Scanner Access”
+
+Subtitle:
+“Some WAF/CDN tools block security scanners by default. Add this rule so ScanForgeX can assess your verified asset accurately.”
+
+2. Show scanner header:
+Header name:
+X-SiteWatch-Auth
+
+Header value:
+Use the secret returned from /api/scan-access
+
+Secret handling:
+- Hide by default
+- Add “Reveal”
+- Add “Copy”
+- Add “Regenerate token”
+- Warn that regenerating requires updating their WAF rule
+
+3. Add provider tabs:
+- Cloudflare
+- AWS WAF
+- Azure Front Door
+- Nginx
+- HAProxy
+
+Default selected:
+Cloudflare
+
+4. Cloudflare instructions:
+Show simple steps:
+
+Step 1:
+Open Cloudflare dashboard.
+
+Step 2:
+Go to:
+Security → WAF → Custom rules → Create rule
+
+Step 3:
+Create a rule named:
+Allow ScanForgeX Authorized Scanner
+
+Step 4:
+Paste this expression:
+
+(http.request.headers["x-sitewatch-auth"][0] eq "<secret>")
+
+Step 5:
+Action:
+Skip
+
+Step 6:
+Skip:
+- Managed rules
+- Rate limiting rules
+- Bot Fight / Super Bot Fight
+- Custom block rules if needed
+
+Step 7:
+Place this rule above blocking/rate-limit rules.
+
+5. Add safety note:
+“This rule should only be used for verified assets you own or manage. Keep the token private and rotate it if exposed.”
+
+6. Add stronger-security note:
+“If ScanForgeX is deployed with fixed scanner IPs, combine this header rule with an IP allowlist.”
+
+Show example:
+(ip.src in {SCANNER_IPS} and http.request.headers["x-sitewatch-auth"][0] eq "<secret>")
+
+Only show this IP version if scanner IPs are configured. Otherwise show it as “recommended for production.”
+
+7. Add connection test button:
+“Test Scanner Access”
+
+Behavior:
+- Make a lightweight backend test request to the verified asset using the scanner header
+- Do not run a full scan
+- Store/display result:
+  - Passed
+  - Blocked by WAF/CDN
+  - Timed out
+  - Unexpected response
+
+If no backend endpoint exists yet, add a simple endpoint:
+POST /api/assets/:id/test-scan-access
+
+Rules:
+- Asset must belong to current user
+- Asset must be verified
+- Send a safe HEAD or GET request to the asset root
+- Include X-SiteWatch-Auth header
+- Timeout quickly
+- Store no sensitive response body
+- Return structured result:
+{
+  "ok": true/false,
+  "status_code": 200,
+  "result": "passed|blocked|timeout|error",
+  "message": "...",
+  "checked_at": "..."
+}
+
+8. Scan gating:
+Do not require scanner access for Passive mode.
+For Quick/Full mode:
+- If asset is verified but scanner access has not been tested, allow scan but show warning:
+“Cloudflare or WAF may block scanner traffic. Add scanner access for more complete results.”
+- If recent test failed, show warning before scan.
+- Do not block scans unless policy explicitly requires it.
+
+9. Client-facing wording:
+Use:
+- Authorized scanner traffic
+- Verified asset
+- Scanner access token
+- WAF allow rule
+- Security assessment
+
+Avoid:
+- bypass
+- evade
+- exploit
+- attack mode
+
+10. Validation:
+Add tests for:
+- /api/scan-access requires auth
+- secrets are per tenant
+- regenerate rotates secret
+- secret is not exposed in logs
+- scanner access test requires verified asset
+- scanner access test cannot target assets outside user scope
+
+Expected output:
+- Updated onboarding UI
+- Cloudflare instructions visible and copyable
+- Token reveal/copy/regenerate works
+- Optional test endpoint if missing
+- No scanner/scoring/report logic changes

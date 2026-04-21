@@ -184,12 +184,33 @@
   #aud-simple-card dt { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #6b7280; margin-bottom: 4px; }
   #aud-simple-card dd { margin: 0; font-size: 15px; line-height: 1.6; color: #1f2937; }
 
+  /* In-page section nav — sticky while scrolling, hidden in print/PDF.
+     Helps long shared reports feel navigable without changing the
+     report data contract. */
+  .share-secnav {
+    position: sticky; top: 0; z-index: 40;
+    background: #ffffffee; backdrop-filter: saturate(160%) blur(6px);
+    border: 1px solid #e5e7eb; border-radius: 999px;
+    padding: 6px; margin: 0 0 14px;
+    display: flex; gap: 4px; overflow-x: auto;
+    box-shadow: 0 1px 3px rgba(15,23,42,0.06);
+  }
+  .share-secnav a {
+    flex: 0 0 auto; text-decoration: none; color: #374151;
+    font-size: 12px; font-weight: 600; padding: 8px 14px;
+    border-radius: 999px; white-space: nowrap;
+  }
+  .share-secnav a:hover { background: #f1f5f9; color: #0f172a; }
+  .share-secnav a.is-active { background: #2563eb; color: #fff; }
+  html { scroll-behavior: smooth; scroll-padding-top: 64px; }
+  @media (max-width: 560px) { .share-secnav { padding: 4px; } .share-secnav a { padding: 6px 10px; font-size: 11px; } }
+
   /* Print rules — File → Print or Save as PDF stays section-clean. */
   @media print {
     body { background: #ffffff; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .share-shell { max-width: none; }
     .cover { page-break-after: always; border: none; box-shadow: none; padding: 0 0 16px; }
-    .cover .actions, .no-print, .aud-switcher { display: none !important; }
+    .cover .actions, .no-print, .aud-switcher, .share-secnav { display: none !important; }
     .panel, .risk-card { page-break-inside: avoid; break-inside: avoid; box-shadow: none; }
     .finding { page-break-inside: avoid; break-inside: avoid; }
   }
@@ -237,6 +258,18 @@
         <button type="button" data-share-audience="simple" role="tab" aria-pressed="false">Simple</button>
       </div>
     </section>
+
+    <!-- In-page section nav. Anchor links — no JS required, but a small
+         IntersectionObserver below keeps the active pill in sync as the
+         reader scrolls. Hidden in print via .share-secnav rule above. -->
+    <nav class="share-secnav no-print" aria-label="Report sections">
+      <a href="#exec-summary"     data-secnav>Summary</a>
+      <a href="#next-steps-panel" data-secnav>Next Steps</a>
+      <a href="#rem-panel"        data-secnav>Progress</a>
+      <a href="#trend-panel"      data-secnav>Trend</a>
+      <a href="#evidence-panel"   data-secnav>Evidence</a>
+      <a href="#closing-panel"    data-secnav>Close</a>
+    </nav>
 
     <!-- 1c. Plain-language Simple-mode card. Shown only when the recipient
          picks "Simple" (or when ?view=simple is in the URL). All values
@@ -1044,6 +1077,35 @@
   _bindShareAudience();
   _applyShareAudience(_shareAudience());
   loadData();
+
+  // Section nav scroll-spy. Marks the nav pill whose target section is
+  // most prominent in the viewport. Pure UI sugar — no data contract
+  // changes. Falls back silently on browsers without IntersectionObserver.
+  if (typeof IntersectionObserver === "function") {
+    var navLinks = Array.prototype.slice.call(document.querySelectorAll(".share-secnav a[data-secnav]"));
+    var byId = {};
+    navLinks.forEach(function (a) {
+      var id = (a.getAttribute("href") || "").replace("#", "");
+      if (id) byId[id] = a;
+    });
+    var io = new IntersectionObserver(function (entries) {
+      // Pick the most-visible intersecting section and mark its pill.
+      var best = null;
+      entries.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        if (!best || e.intersectionRatio > best.intersectionRatio) best = e;
+      });
+      if (!best) return;
+      var id = best.target.id;
+      if (!byId[id]) return;
+      navLinks.forEach(function (a) { a.classList.remove("is-active"); });
+      byId[id].classList.add("is-active");
+    }, { rootMargin: "-40% 0px -50% 0px", threshold: [0, 0.25, 0.5, 1] });
+    Object.keys(byId).forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) io.observe(el);
+    });
+  }
 })();
 </script>
 <script>

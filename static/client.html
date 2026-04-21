@@ -6,63 +6,217 @@
   <title>Client Portal — SiteWatch</title>
   <link rel="stylesheet" href="/styles.css" />
   <style>
-    :root { --brand-primary: #2563eb; --brand-accent: #60a5fa; }
-    body { background:#0f172a; color:#e2e8f0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin:0; }
-    .cp-brand { display:flex; align-items:center; gap:12px; }
-    .cp-brand img { max-height:40px; max-width:160px; display:block; }
-    .cp-footer { text-align:center; color:#64748b; font-size:12px; padding:24px 0 8px; }
-    .cp-wrap { max-width: 1080px; margin: 0 auto; padding: 24px; }
-    .cp-header { display:flex; justify-content:space-between; align-items:center; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid #1e293b; }
-    .cp-header h1 { margin:0; font-size: 22px; font-weight: 600; }
-    .cp-header .meta { color:#94a3b8; font-size: 13px; }
-    .cp-card { background:#111827; border:1px solid #1f2937; border-radius: 8px; padding: 18px; margin-bottom: 16px; }
-    .cp-card h2 { margin: 0 0 12px; font-size: 15px; color:#cbd5e1; font-weight: 600; }
-    .cp-empty { color:#64748b; font-size: 14px; padding: 12px 0; }
+    /* ────────────────────────────────────────────────────────────────
+       Customer Portal — clean, light, trustworthy. Operator-grade
+       darkness deliberately avoided. Colors:
+         blue   = primary / action
+         green  = verified / success
+         amber  = pending / warning
+         red    = risk / destructive
+       ──────────────────────────────────────────────────────────── */
+    :root {
+      --brand-primary: #2563eb;
+      --brand-accent:  #60a5fa;
+      --bg:            #f8fafc;
+      --card:          #ffffff;
+      --border:        #e5e7eb;
+      --text:          #0f172a;
+      --muted:         #64748b;
+      --green:         #15803d;
+      --green-soft:    #dcfce7;
+      --amber:         #b45309;
+      --amber-soft:    #fef3c7;
+      --red:           #b91c1c;
+      --red-soft:      #fee2e2;
+      --blue-soft:     #dbeafe;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--brand-primary); }
+
+    /* Sticky top bar (header + tabs) — visible while scrolling. */
+    .cp-topbar {
+      position: sticky; top: 0; z-index: 50;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .cp-topbar-inner {
+      max-width: 1080px; margin: 0 auto;
+      padding: 14px 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      flex-wrap: wrap;
+    }
+    .cp-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .cp-brand img { max-height: 36px; max-width: 140px; display: block; }
+    .cp-brand h1 { margin: 0; font-size: 17px; font-weight: 600; color: var(--text); }
+    .cp-brand .meta { color: var(--muted); font-size: 12px; }
+    .cp-tabs {
+      max-width: 1080px; margin: 0 auto;
+      padding: 0 12px;
+      display: flex; gap: 2px; overflow-x: auto;
+    }
+    .cp-tab {
+      appearance: none; background: transparent; border: none;
+      padding: 12px 16px; font-size: 14px; font-weight: 600; color: var(--muted);
+      cursor: pointer; border-bottom: 2px solid transparent;
+      white-space: nowrap; font-family: inherit;
+    }
+    .cp-tab:hover { color: var(--text); }
+    .cp-tab[aria-selected="true"] { color: var(--brand-primary); border-bottom-color: var(--brand-primary); }
+
+    .cp-wrap { max-width: 1080px; margin: 0 auto; padding: 24px 20px 56px; }
+    .cp-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 20px; margin-bottom: 16px;
+    }
+    .cp-card h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
+    .cp-empty { color: var(--muted); font-size: 14px; padding: 12px 0; }
+    .cp-lead {
+      color: var(--muted); font-size: 14px; line-height: 1.5; margin: 0 0 16px;
+    }
+
+    /* Stats row */
+    .cp-stats {
+      display: grid; gap: 12px; grid-template-columns: repeat(4, minmax(0, 1fr));
+      margin-bottom: 16px;
+    }
+    .cp-stat {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .cp-stat .l { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; }
+    .cp-stat .n { font-size: 22px; font-weight: 700; margin-top: 4px; }
+    @media (max-width: 760px) { .cp-stats { grid-template-columns: repeat(2, 1fr); } }
+
+    /* Latest report card */
+    .latest {
+      display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center;
+    }
+    .latest .info h3 { margin: 0 0 4px; font-size: 16px; }
+    .latest .info .meta { color: var(--muted); font-size: 13px; }
+    .latest .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+    @media (max-width: 640px) { .latest { grid-template-columns: 1fr; } .latest .acts { width: 100%; } }
+
+    /* Tables → cards on small screens */
     table.cp-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    table.cp-table th, table.cp-table td { text-align:left; padding: 10px 8px; border-bottom: 1px solid #1f2937; }
-    table.cp-table th { color:#94a3b8; font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
-    table.cp-table tr:hover td { background:#0b1220; }
-    .badge { display:inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-    .b-ok { background:#064e3b; color:#6ee7b7; }
-    .b-warn { background:#78350f; color:#fcd34d; }
-    .b-pending { background:#1e3a8a; color:#93c5fd; }
-    .btn { background:var(--brand-primary); color:#fff; border:none; padding: 8px 14px; border-radius: 6px; font-size: 13px; cursor:pointer; }
-    .btn:hover { filter: brightness(0.92); }
-    .btn.ghost { background:transparent; border:1px solid #334155; color:#cbd5e1; }
-    .btn.ghost:hover { background:#1e293b; }
-    .login-wrap { max-width: 420px; margin: 80px auto; padding: 32px; background:#111827; border:1px solid #1f2937; border-radius: 10px; }
+    table.cp-table th, table.cp-table td { text-align: left; padding: 12px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    table.cp-table th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; background: #f8fafc; }
+    table.cp-table tr:hover td { background: #f8fafc; }
+    .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    @media (max-width: 720px) {
+      table.cp-table, table.cp-table thead, table.cp-table tbody, table.cp-table tr, table.cp-table th, table.cp-table td { display: block; }
+      table.cp-table thead { display: none; }
+      table.cp-table tr {
+        background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+        margin-bottom: 10px; padding: 10px 12px;
+      }
+      table.cp-table td { border-bottom: none; padding: 6px 0; }
+      table.cp-table td::before {
+        content: attr(data-label);
+        display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
+        color: var(--muted); font-weight: 600; margin-bottom: 2px;
+      }
+      .row-actions { margin-top: 8px; }
+    }
+
+    /* Badges */
+    .badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .b-ok      { background: var(--green-soft); color: var(--green); }
+    .b-pending { background: var(--blue-soft);  color: #1e40af; }
+    .b-warn    { background: var(--amber-soft); color: var(--amber); }
+    .b-hidden  { background: #e5e7eb;           color: #475569; }
+
+    /* Buttons */
+    .btn {
+      appearance: none; cursor: pointer; font-family: inherit; font-size: 13px; font-weight: 600;
+      padding: 8px 14px; border-radius: 8px; border: 1px solid transparent;
+      background: var(--brand-primary); color: #fff; text-decoration: none; display: inline-block;
+    }
+    .btn:hover { filter: brightness(.94); }
+    .btn.ghost { background: transparent; border-color: #cbd5e1; color: var(--text); }
+    .btn.ghost:hover { background: #f1f5f9; }
+    .btn.danger-ghost { background: transparent; border-color: #fecaca; color: var(--red); }
+    .btn.danger-ghost:hover { background: var(--red-soft); }
+    .btn.sm { padding: 6px 10px; font-size: 12px; }
+
+    /* Search input */
+    .cp-search {
+      display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap;
+    }
+    .cp-search input {
+      flex: 1 1 240px; min-width: 0;
+      padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+      font-size: 14px; background: var(--card); color: var(--text); font-family: inherit;
+    }
+    .cp-search label { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+
+    /* Login screen */
+    .login-wrap {
+      max-width: 420px; margin: 80px auto; padding: 32px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+    }
     .login-wrap h1 { margin: 0 0 6px; font-size: 22px; }
-    .login-wrap p { color:#94a3b8; font-size: 14px; margin: 0 0 18px; }
-    .login-wrap input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 6px; border:1px solid #334155; background:#0b1220; color:#e2e8f0; margin-bottom: 12px; font-size: 14px; }
-    .notice { padding: 10px 12px; border-radius: 6px; font-size: 13px; margin-bottom: 12px; }
-    .notice.error { background:#7f1d1d; color:#fecaca; }
-    .notice.info { background:#1e3a8a; color:#bfdbfe; }
-    .notice.ok { background:#064e3b; color:#a7f3d0; }
-    .dev-link { background:#0b1220; border:1px dashed #334155; border-radius: 6px; padding: 10px; margin-top: 10px; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color:#7dd3fc; }
-    a.scan-link { color:#60a5fa; text-decoration:none; }
-    a.scan-link:hover { text-decoration: underline; }
-    .row-actions { display:flex; gap:8px; }
-    #scan-detail { display:none; }
-    .back-link { color:#94a3b8; text-decoration:none; font-size: 13px; }
-    .back-link:hover { color:#e2e8f0; }
-    .risk { display:inline-block; padding: 4px 12px; border-radius: 999px; font-weight:600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
-    .risk.critical { background:#7f1d1d; color:#fecaca; }
-    .risk.high { background:#9a3412; color:#fed7aa; }
-    .risk.medium { background:#78350f; color:#fde68a; }
-    .risk.low { background:#365314; color:#d9f99d; }
-    .risk.info, .risk.minimal { background:#1e3a8a; color:#bfdbfe; }
-    .sev-grid { display:grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 14px 0; }
-    .sev-cell { background:#0b1220; border:1px solid #1f2937; border-radius: 6px; padding: 10px; text-align:center; }
+    .login-wrap p { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
+    .login-wrap input {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: #fff; color: var(--text);
+      margin-bottom: 12px; font-size: 14px; font-family: inherit;
+    }
+    .notice { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
+    .notice.error { background: var(--red-soft);   color: var(--red); }
+    .notice.info  { background: var(--blue-soft);  color: #1e40af; }
+    .notice.ok    { background: var(--green-soft); color: var(--green); }
+    .dev-link {
+      background: #f1f5f9; border: 1px dashed #cbd5e1; border-radius: 6px;
+      padding: 10px; margin-top: 10px; word-break: break-all;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    }
+    .dev-link a { color: var(--brand-primary); }
+
+    /* Report detail */
+    .back-link { color: var(--muted); text-decoration: none; font-size: 13px; }
+    .back-link:hover { color: var(--text); }
+    .risk { display: inline-block; padding: 4px 12px; border-radius: 999px; font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    .risk.critical { background: var(--red-soft);   color: var(--red); }
+    .risk.high     { background: #ffedd5;           color: #c2410c; }
+    .risk.medium   { background: var(--amber-soft); color: var(--amber); }
+    .risk.low      { background: var(--green-soft); color: var(--green); }
+    .risk.info, .risk.minimal { background: var(--blue-soft); color: #1e40af; }
+
+    .sev-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 14px 0; }
+    .sev-cell { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 12px; text-align: center; }
     .sev-cell .n { font-size: 22px; font-weight: 700; }
-    .sev-cell .l { color:#94a3b8; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; margin-top: 4px; }
-    .finding { background:#0b1220; border:1px solid #1f2937; border-radius: 6px; padding: 12px; margin-bottom: 10px; }
-    .finding-h { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; }
-    .finding-h h4 { margin:0; font-size: 14px; }
-    .finding-meta { color:#64748b; font-size: 12px; margin-top: 4px; word-break: break-all; }
-    .finding p { color:#cbd5e1; font-size: 13px; margin: 8px 0 0; }
+    .sev-cell .l { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; margin-top: 4px; }
+    @media (max-width: 560px) { .sev-grid { grid-template-columns: repeat(3, 1fr); } }
+
+    .finding { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 10px; }
+    .finding-h { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+    .finding-h h4 { margin: 0; font-size: 14px; }
+    .finding-meta { color: var(--muted); font-size: 12px; margin-top: 4px; word-break: break-all; }
+    .finding p { color: var(--text); font-size: 13px; margin: 8px 0 0; line-height: 1.5; }
+
+    .detail-head {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .detail-head .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    .cp-footer { text-align: center; color: var(--muted); font-size: 12px; padding: 24px 0 8px; }
+
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
+  <!-- Login screen -->
   <div id="login-screen" class="login-wrap" style="display:none">
     <h1>Client Portal</h1>
     <p>Enter the email address registered with your security team. We'll send you a one-time login link.</p>
@@ -72,46 +226,150 @@
     <div id="dev-link-box" style="display:none"></div>
   </div>
 
-  <div id="portal" class="cp-wrap" style="display:none">
-    <div class="cp-header">
-      <div class="cp-brand">
-        <img id="brand-logo" alt="" style="display:none" />
-        <div>
-          <h1 id="portal-title">Security Posture</h1>
-          <div class="meta" id="portal-meta"></div>
+  <!-- Portal (sticky topbar + tabbed body) -->
+  <div id="portal" style="display:none">
+    <header class="cp-topbar">
+      <div class="cp-topbar-inner">
+        <div class="cp-brand">
+          <img id="brand-logo" alt="" style="display:none" />
+          <div>
+            <h1 id="portal-title">Security Overview</h1>
+            <div class="meta" id="portal-meta"></div>
+          </div>
         </div>
+        <button class="btn ghost" id="logout-btn">Sign out</button>
       </div>
-      <button class="btn ghost" id="logout-btn">Sign out</button>
-    </div>
+      <nav class="cp-tabs" role="tablist" aria-label="Customer portal sections">
+        <button class="cp-tab" role="tab" data-tab="overview" aria-selected="true">Security Overview</button>
+        <button class="cp-tab" role="tab" data-tab="reports"  aria-selected="false">Reports</button>
+        <button class="cp-tab" role="tab" data-tab="assets"   aria-selected="false">Assets</button>
+      </nav>
+    </header>
 
-    <div id="portal-list">
-      <div class="cp-card">
-        <h2>Your Assets</h2>
-        <div id="assets-body"><div class="cp-empty">Loading…</div></div>
-      </div>
+    <main class="cp-wrap">
+      <!-- ── Overview tab ──────────────────────────────────────────── -->
+      <section id="tab-overview" class="cp-tabpanel" role="tabpanel" aria-labelledby="overview">
+        <p class="cp-lead">
+          Your security reports, simplified. Start with the latest assessment, download a PDF,
+          and use the action list to understand what needs attention next.
+        </p>
 
-      <div class="cp-card">
-        <h2>Recent Reports</h2>
-        <div id="scans-body"><div class="cp-empty">Loading…</div></div>
-      </div>
-    </div>
+        <div class="cp-stats" id="overview-stats">
+          <div class="cp-stat"><div class="l">Total assets</div><div class="n" id="stat-assets">—</div></div>
+          <div class="cp-stat"><div class="l">Visible reports</div><div class="n" id="stat-visible">—</div></div>
+          <div class="cp-stat"><div class="l">Latest status</div><div class="n" id="stat-latest" style="font-size:15px">—</div></div>
+          <div class="cp-stat"><div class="l">Hidden reports</div><div class="n" id="stat-hidden">—</div></div>
+        </div>
 
-    <div id="scan-detail">
-      <a href="#" class="back-link" id="back-link">← Back to reports</a>
-      <div class="cp-card" id="scan-detail-body" style="margin-top:12px"></div>
-    </div>
+        <div class="cp-card">
+          <h2>Latest Report</h2>
+          <div id="latest-body"><div class="cp-empty">Loading…</div></div>
+        </div>
+      </section>
+
+      <!-- ── Reports tab ───────────────────────────────────────────── -->
+      <section id="tab-reports" class="cp-tabpanel hidden" role="tabpanel" aria-labelledby="reports">
+        <div class="cp-card">
+          <h2>Reports</h2>
+          <div class="cp-search">
+            <input type="search" id="reports-search" placeholder="Search by asset, scanner, mode, or status…" aria-label="Search reports" />
+            <label><input type="checkbox" id="show-hidden" /> Show hidden reports</label>
+          </div>
+          <div id="reports-body"><div class="cp-empty">Loading…</div></div>
+        </div>
+      </section>
+
+      <!-- ── Assets tab ────────────────────────────────────────────── -->
+      <section id="tab-assets" class="cp-tabpanel hidden" role="tabpanel" aria-labelledby="assets">
+        <div class="cp-card">
+          <h2>Assets</h2>
+          <p class="cp-lead">
+            These are the websites or systems your organization has authorized for review.
+          </p>
+          <div id="assets-body"><div class="cp-empty">Loading…</div></div>
+        </div>
+      </section>
+
+      <!-- ── Report detail (full-screen replacement when a report is open) ─ -->
+      <section id="scan-detail" class="hidden">
+        <a href="#" class="back-link" id="back-link">← Back to Reports</a>
+        <div class="cp-card" id="scan-detail-body" style="margin-top:12px"></div>
+      </section>
+    </main>
 
     <div class="cp-footer" id="brand-footer"></div>
   </div>
 
 <script>
 (function(){
-  const $ = (id)=>document.getElementById(id);
+  /* ──────────────────────────────────────────────────────────────────
+     Customer Portal SPA. State lives in module-scope vars; tab switches
+     never reload the page. Hide/restore is client-side only and stored
+     in localStorage under HIDDEN_KEY — scans are never deleted from the
+     backend (audit history must survive customer UI cleanup).
+     ────────────────────────────────────────────────────────────── */
+  const $ = (id) => document.getElementById(id);
+  const HIDDEN_KEY = 'scanforgex.client.hiddenReports';
 
+  let assets = [];
+  let scans  = [];
+  let currentTab = 'overview';
+
+  // ── localStorage hide/restore (defensive — falls back to in-memory) ──
+  let hiddenIds = new Set();
+  function loadHidden() {
+    try {
+      const raw = localStorage.getItem(HIDDEN_KEY);
+      if (!raw) return;
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) hiddenIds = new Set(arr.map(String));
+    } catch (e) { /* ignore */ }
+  }
+  function saveHidden() {
+    try { localStorage.setItem(HIDDEN_KEY, JSON.stringify([...hiddenIds])); } catch (e) {}
+  }
+  function isHidden(id) { return hiddenIds.has(String(id)); }
+  function toggleHidden(id) {
+    const k = String(id);
+    if (hiddenIds.has(k)) hiddenIds.delete(k); else hiddenIds.add(k);
+    saveHidden();
+  }
+  loadHidden();
+
+  // ── Helpers ────────────────────────────────────────────────────────
   function showNotice(el, kind, msg){
     el.className = 'notice ' + kind;
     el.textContent = msg;
     el.style.display = 'block';
+  }
+  function escapeHtml(s){
+    return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function fmtDate(s){
+    if (!s) return '—';
+    try { return new Date(s).toLocaleString(); } catch(e) { return s; }
+  }
+  function statusLabel(s) {
+    const v = String(s || '').toLowerCase();
+    if (v === 'completed' || v === 'complete') return 'Completed';
+    if (v === 'running')   return 'In progress';
+    if (v === 'requested' || v === 'queued') return 'Queued';
+    if (v === 'failed')    return 'Failed';
+    return s || '—';
+  }
+  function verifyBadge(v) {
+    const s = String(v || 'unverified').toLowerCase();
+    if (s === 'verified') return '<span class="badge b-ok">Verified</span>';
+    if (s === 'pending')  return '<span class="badge b-pending">Pending</span>';
+    return '<span class="badge b-warn">Unverified</span>';
+  }
+  function statusBadge(s) {
+    const v = String(s || '').toLowerCase();
+    if (v === 'completed' || v === 'complete') return '<span class="badge b-ok">Completed</span>';
+    if (v === 'running')   return '<span class="badge b-pending">In progress</span>';
+    if (v === 'requested' || v === 'queued') return '<span class="badge b-pending">Queued</span>';
+    if (v === 'failed')    return '<span class="badge b-warn">Failed</span>';
+    return '<span class="badge b-pending">' + escapeHtml(s || '—') + '</span>';
   }
 
   async function api(path, opts){
@@ -124,12 +382,33 @@
     return { ok: r.ok, status: r.status, body };
   }
 
-  async function init(){
-    const me = await api('/api/client/me');
-    if (me.ok) { showPortal(me.body); }
-    else { showLogin(); }
+  // ── Tab switching (no reload) ──────────────────────────────────────
+  // setTab updates the DOM only. URL hash is the source of truth so
+  // Back/Forward step through tab history naturally via `hashchange`.
+  function setTab(name, opts) {
+    if (!['overview', 'reports', 'assets'].includes(name)) name = 'overview';
+    currentTab = name;
+    document.querySelectorAll('.cp-tab').forEach(b => {
+      b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false');
+    });
+    document.querySelectorAll('.cp-tabpanel').forEach(p => p.classList.add('hidden'));
+    $('tab-' + name).classList.remove('hidden');
+    $('scan-detail').classList.add('hidden');
+    const desired = '#' + name;
+    if (!opts || !opts.fromHash) {
+      if (window.location.hash !== desired) window.location.hash = desired;
+    }
   }
+  window.addEventListener('hashchange', () => {
+    const h = (window.location.hash || '').replace('#', '');
+    setTab(h || 'overview', { fromHash: true });
+  });
+  document.addEventListener('click', (e) => {
+    const tab = e.target.closest && e.target.closest('.cp-tab');
+    if (tab) { setTab(tab.dataset.tab); }
+  });
 
+  // ── Login flow (unchanged from previous) ───────────────────────────
   function showLogin(){
     $('login-screen').style.display = 'block';
     $('portal').style.display = 'none';
@@ -151,7 +430,7 @@
         const box = $('dev-link-box');
         box.style.display = 'block';
         const safe = escapeHtml(r.body.dev_link);
-        box.innerHTML = '<div class="notice info">Dev mode: use this link to sign in</div><div class="dev-link"><a href="'+safe+'" style="color:#7dd3fc">'+safe+'</a></div>';
+        box.innerHTML = '<div class="notice info">Dev mode: use this link to sign in</div><div class="dev-link"><a href="'+safe+'">'+safe+'</a></div>';
       }
     } else {
       showNotice($('login-notice'), 'error', (r.body && r.body.error && r.body.error.message) || 'Request failed');
@@ -165,18 +444,11 @@
 
   $('back-link').addEventListener('click', (e)=>{
     e.preventDefault();
-    $('scan-detail').style.display = 'none';
-    $('portal-list').style.display = 'block';
+    $('scan-detail').classList.add('hidden');
+    setTab('reports');
   });
 
-  function escapeHtml(s){
-    return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  }
-  function fmtDate(s){
-    if (!s) return '—';
-    try { return new Date(s).toLocaleString(); } catch(e) { return s; }
-  }
-
+  // ── Branding ───────────────────────────────────────────────────────
   async function applyBranding(){
     try {
       const r = await api('/api/client/branding');
@@ -187,7 +459,6 @@
       if (b.accent_color)  root.style.setProperty('--brand-accent',  b.accent_color);
       if (b.logo_data_url) {
         const img = $('brand-logo');
-        // logo_data_url is server-validated to start with 'data:image/'.
         img.src = b.logo_data_url;
         img.style.display = 'block';
       }
@@ -200,54 +471,168 @@
     } catch (e) { return null; }
   }
 
+  // ── Bootstrap ──────────────────────────────────────────────────────
+  async function init(){
+    const me = await api('/api/client/me');
+    if (me.ok) { showPortal(me.body); }
+    else { showLogin(); }
+  }
+
   async function showPortal(me){
     $('login-screen').style.display = 'none';
     $('portal').style.display = 'block';
     const brand = await applyBranding();
-    const headline = (brand && brand.company_name) || me.client_name || 'Security Posture';
+    const headline = (brand && brand.company_name) || me.client_name || 'Security Overview';
     $('portal-title').textContent = headline;
     document.title = headline + ' — Client Portal';
     $('portal-meta').textContent = 'Signed in as ' + me.email;
 
-    const [assets, scans] = await Promise.all([
+    const [a, s] = await Promise.all([
       api('/api/client/assets'),
       api('/api/client/scans'),
     ]);
+    assets = (a.ok && a.body && a.body.assets) ? a.body.assets : [];
+    scans  = (s.ok && s.body && s.body.scans)  ? s.body.scans  : [];
 
-    const ab = $('assets-body');
-    if (assets.ok && assets.body.assets && assets.body.assets.length) {
-      const rows = assets.body.assets.map(a => {
-        const v = a.verification_status || 'unverified';
-        const cls = v === 'verified' ? 'b-ok' : (v === 'pending' ? 'b-pending' : 'b-warn');
-        return '<tr><td>'+escapeHtml(a.name)+'</td><td>'+escapeHtml(a.base_url)+'</td><td><span class="badge '+cls+'">'+escapeHtml(v)+'</span></td></tr>';
-      }).join('');
-      ab.innerHTML = '<table class="cp-table"><thead><tr><th>Name</th><th>URL</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table>';
-    } else {
-      ab.innerHTML = '<div class="cp-empty">No assets have been assigned to your account yet.</div>';
-    }
+    // Honor #overview / #reports / #assets in the URL.
+    const hash = (window.location.hash || '').replace('#', '');
+    setTab(hash || 'overview');
 
-    const sb = $('scans-body');
-    if (scans.ok && scans.body.scans && scans.body.scans.length) {
-      const rows = scans.body.scans.map(s =>
-        '<tr>'
-        + '<td>'+escapeHtml(s.asset_name||('Asset #'+s.asset_id))+'</td>'
-        + '<td>'+escapeHtml(s.scanner||'')+' / '+escapeHtml(s.mode||'')+'</td>'
-        + '<td>'+fmtDate(s.completed_at||s.requested_at)+'</td>'
-        + '<td class="row-actions">'
-        +   '<a class="scan-link" href="#" data-scan="'+s.id+'">View</a>'
-        +   '<a class="scan-link" href="/api/client/scans/'+s.id+'/report.pdf" target="_blank">PDF</a>'
-        + '</td>'
-        + '</tr>'
-      ).join('');
-      sb.innerHTML = '<table class="cp-table"><thead><tr><th>Asset</th><th>Scan</th><th>Completed</th><th></th></tr></thead><tbody>'+rows+'</tbody></table>';
-      sb.querySelectorAll('a.scan-link[data-scan]').forEach(a => {
-        a.addEventListener('click', (e) => { e.preventDefault(); openScan(a.dataset.scan); });
-      });
-    } else {
-      sb.innerHTML = '<div class="cp-empty">No completed scans yet.</div>';
-    }
+    renderAll();
   }
 
+  function renderAll() {
+    renderOverview();
+    renderReports();
+    renderAssets();
+  }
+
+  // ── Overview ───────────────────────────────────────────────────────
+  function renderOverview() {
+    const visible = scans.filter(s => !isHidden(s.id));
+    $('stat-assets').textContent  = String(assets.length);
+    $('stat-visible').textContent = String(visible.length);
+    $('stat-hidden').textContent  = String(scans.length - visible.length);
+
+    const latest = visible[0] || scans[0] || null;
+    $('stat-latest').textContent = latest ? statusLabel(latest.status) : 'No reports yet';
+
+    const body = $('latest-body');
+    if (!latest) {
+      body.innerHTML = '<div class="cp-empty">No completed scans yet. Once your security team runs an assessment, the latest report will appear here.</div>';
+      return;
+    }
+    const hidden = isHidden(latest.id);
+    const lid = safeId(latest.id);
+    body.innerHTML =
+      '<div class="latest">' +
+        '<div class="info">' +
+          '<h3>' + escapeHtml(latest.asset_name || ('Asset #' + latest.asset_id)) + '</h3>' +
+          '<div class="meta">' +
+            escapeHtml(latest.scanner || '') + ' / ' + escapeHtml(latest.mode || '') +
+            ' &middot; ' + fmtDate(latest.completed_at || latest.requested_at) +
+            ' &middot; ' + statusBadge(latest.status) +
+          '</div>' +
+        '</div>' +
+        '<div class="acts">' +
+          '<button class="btn"       data-view="'+lid+'">View Report</button>' +
+          '<a class="btn ghost"      href="/api/client/scans/'+lid+'/report.pdf" target="_blank">Download PDF</a>' +
+          '<button class="btn '+(hidden?'ghost':'danger-ghost')+'" data-hide="'+lid+'">' +
+            (hidden ? 'Restore' : 'Hide from Portal') +
+          '</button>' +
+        '</div>' +
+      '</div>';
+  }
+
+  // ── Reports ────────────────────────────────────────────────────────
+  function reportsFiltered() {
+    const q = ($('reports-search').value || '').trim().toLowerCase();
+    const showHidden = $('show-hidden').checked;
+    return scans.filter(s => {
+      if (!showHidden && isHidden(s.id)) return false;
+      if (!q) return true;
+      const hay = [s.asset_name, s.scanner, s.mode, s.status]
+        .map(x => String(x || '').toLowerCase()).join(' ');
+      return hay.indexOf(q) !== -1;
+    });
+  }
+
+  function renderReports() {
+    const body = $('reports-body');
+    const list = reportsFiltered();
+    if (!list.length) {
+      body.innerHTML = '<div class="cp-empty">No reports match your filters.</div>';
+      return;
+    }
+    const rows = list.map(s => {
+      const hidden = isHidden(s.id);
+      const sid = safeId(s.id);
+      return '<tr>' +
+        '<td data-label="Asset">' + escapeHtml(s.asset_name || ('Asset #' + s.asset_id)) +
+          (hidden ? ' <span class="badge b-hidden">Hidden</span>' : '') + '</td>' +
+        '<td data-label="Assessment">' + escapeHtml(s.scanner || '') + ' / ' + escapeHtml(s.mode || '') + '</td>' +
+        '<td data-label="Completed">' + fmtDate(s.completed_at || s.requested_at) + '</td>' +
+        '<td data-label="Status">' + statusBadge(s.status) + '</td>' +
+        '<td data-label="Actions"><div class="row-actions">' +
+          '<button class="btn sm" data-view="'+sid+'">View</button>' +
+          '<a class="btn ghost sm" href="/api/client/scans/'+sid+'/report.pdf" target="_blank">PDF</a>' +
+          '<button class="btn sm '+(hidden?'ghost':'danger-ghost')+'" data-hide="'+sid+'">' +
+            (hidden ? 'Restore' : 'Hide from Portal') +
+          '</button>' +
+        '</div></td>' +
+      '</tr>';
+    }).join('');
+    body.innerHTML =
+      '<table class="cp-table"><thead><tr>' +
+        '<th>Asset</th><th>Assessment</th><th>Completed</th><th>Status</th><th>Actions</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table>';
+  }
+
+  $('reports-search').addEventListener('input', renderReports);
+  $('show-hidden').addEventListener('change', renderReports);
+
+  // ── Assets ─────────────────────────────────────────────────────────
+  function renderAssets() {
+    const body = $('assets-body');
+    if (!assets.length) {
+      body.innerHTML = '<div class="cp-empty">No assets have been assigned to your account yet.</div>';
+      return;
+    }
+    const rows = assets.map(a =>
+      '<tr>' +
+        '<td data-label="Name">' + escapeHtml(a.name || '') + '</td>' +
+        '<td data-label="URL">' + escapeHtml(a.base_url || '') + '</td>' +
+        '<td data-label="Status">' + verifyBadge(a.verification_status) + '</td>' +
+      '</tr>'
+    ).join('');
+    body.innerHTML =
+      '<table class="cp-table"><thead><tr>' +
+        '<th>Name</th><th>URL</th><th>Status</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table>';
+  }
+
+  // ── Delegated click handler for View / Hide / Restore buttons.
+  // Detail-view hide buttons opt out of the delegated handler (they
+  // carry data-detail-hide) and are wired in renderScanDetail so we
+  // don't double-toggle the hidden state. ──────────────────────────
+  document.addEventListener('click', (e) => {
+    const v = e.target.closest && e.target.closest('[data-view]');
+    if (v) { openScan(v.dataset.view); return; }
+    const h = e.target.closest && e.target.closest('[data-hide]');
+    if (h && !h.hasAttribute('data-detail-hide')) {
+      toggleHidden(h.dataset.hide); renderAll(); return;
+    }
+  });
+
+  // Numeric-ID guard for any value about to be interpolated into a URL
+  // or HTML attribute. The backend issues integer scan IDs; reject
+  // anything else as a defensive precaution.
+  function safeId(v) {
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) && n > 0 ? String(n) : '';
+  }
+
+  // ── Report detail ──────────────────────────────────────────────────
   async function openScan(id){
     const r = await api('/api/client/scans/' + encodeURIComponent(id));
     if (!r.ok) {
@@ -255,9 +640,9 @@
       return;
     }
     renderScanDetail(r.body);
-    $('portal-list').style.display = 'none';
-    $('scan-detail').style.display = 'block';
-    window.scrollTo(0,0);
+    document.querySelectorAll('.cp-tabpanel').forEach(p => p.classList.add('hidden'));
+    $('scan-detail').classList.remove('hidden');
+    window.scrollTo(0, 0);
   }
 
   function renderScanDetail(data){
@@ -267,16 +652,25 @@
     const findings = data.findings || [];
     const change = data.change_summary || {};
     const next = data.recommended_next_steps || [];
+    const scanId = safeId(meta.scan_id);
+    const hidden = isHidden(scanId);
 
     let html = '';
-    html += '<h2 style="margin-top:0">'+escapeHtml(meta.report_title || 'Security Report')+'</h2>';
-    html += '<div class="meta" style="color:#94a3b8;font-size:13px;margin-bottom:14px">';
-    html += escapeHtml(meta.target||'') + ' &middot; ' + fmtDate(meta.completed_at);
-    html += '</div>';
+    html += '<div class="detail-head">';
+    html += '<div>';
+    html += '<h2 style="margin:0 0 4px">' + escapeHtml(meta.report_title || 'Security Report') + '</h2>';
+    html += '<div style="color:var(--muted);font-size:13px">';
+    html += escapeHtml(meta.target || '') + ' &middot; ' + fmtDate(meta.completed_at);
+    html += '</div></div>';
+    html += '<div class="acts">';
+    html += '<a class="btn" href="/api/client/scans/'+scanId+'/report.pdf" target="_blank">Download PDF</a>';
+    html += '<button class="btn '+(hidden?'ghost':'danger-ghost')+'" data-hide="'+scanId+'" data-detail-hide="1">' +
+              (hidden ? 'Restore' : 'Hide from Portal') + '</button>';
+    html += '</div></div>';
 
-    html += '<div style="display:flex;align-items:center;gap:14px;margin-bottom:6px">';
+    html += '<div style="display:flex;align-items:center;gap:14px;margin-bottom:6px;flex-wrap:wrap">';
     html += '<span class="risk '+risk+'">Risk: '+escapeHtml(risk)+'</span>';
-    if (data.totals) html += '<span style="color:#94a3b8;font-size:13px">'+data.totals.total_findings+' findings, '+data.totals.confirmed+' confirmed</span>';
+    if (data.totals) html += '<span style="color:var(--muted);font-size:13px">'+data.totals.total_findings+' findings, '+data.totals.confirmed+' confirmed</span>';
     html += '</div>';
 
     html += '<div class="sev-grid">';
@@ -286,20 +680,20 @@
     html += '</div>';
 
     if (data.what_this_means) {
-      html += '<div class="cp-card" style="background:#0b1220;margin-bottom:12px"><h2>What this means</h2><p style="color:#cbd5e1;font-size:14px;margin:0">'+escapeHtml(data.what_this_means)+'</p></div>';
+      html += '<div class="cp-card" style="background:#f8fafc"><h2>What this means</h2><p style="margin:0;line-height:1.55">'+escapeHtml(data.what_this_means)+'</p></div>';
     }
 
     if (next && next.length) {
-      html += '<div class="cp-card" style="background:#0b1220;margin-bottom:12px"><h2>Recommended next steps</h2><ul style="margin:0 0 0 18px;color:#cbd5e1;font-size:14px">';
+      html += '<div class="cp-card" style="background:#f8fafc"><h2>Recommended next steps</h2><ul style="margin:0 0 0 18px;line-height:1.6">';
       next.forEach(s => { html += '<li>'+escapeHtml(s)+'</li>'; });
       html += '</ul></div>';
     }
 
     if (change && change.available) {
-      html += '<div class="cp-card" style="background:#0b1220;margin-bottom:12px"><h2>What changed since last scan</h2>';
-      html += '<div style="color:#94a3b8;font-size:13px;margin-bottom:6px">Trend: '+escapeHtml(change.risk_trend_label||change.risk_trend||'')+' &middot; New: '+change.new_count+', Resolved: '+change.resolved_count+', Recurring: '+change.recurring_count+'</div>';
+      html += '<div class="cp-card" style="background:#f8fafc"><h2>What changed since last scan</h2>';
+      html += '<div style="color:var(--muted);font-size:13px;margin-bottom:6px">Trend: '+escapeHtml(change.risk_trend_label||change.risk_trend||'')+' &middot; New: '+change.new_count+', Resolved: '+change.resolved_count+', Recurring: '+change.recurring_count+'</div>';
       if (change.bullets && change.bullets.length) {
-        html += '<ul style="margin:0 0 0 18px;color:#cbd5e1;font-size:13px">';
+        html += '<ul style="margin:0 0 0 18px;line-height:1.6;font-size:13px">';
         change.bullets.forEach(b => { html += '<li>'+escapeHtml(b)+'</li>'; });
         html += '</ul>';
       }
@@ -311,20 +705,30 @@
       html += '<div class="cp-empty">No active findings to report.</div>';
     } else {
       findings.forEach(f => {
-        const sevCls = String(f.severity||'info').toLowerCase();
+        const sevCls = String(f.severity || 'info').toLowerCase();
         html += '<div class="finding"><div class="finding-h">';
         html += '<div><h4>'+escapeHtml(f.title||'')+'</h4>';
         if (f.url) html += '<div class="finding-meta">'+escapeHtml(f.url)+'</div>';
         html += '</div><span class="risk '+sevCls+'">'+escapeHtml(sevCls)+'</span></div>';
         if (f.summary) html += '<p>'+escapeHtml(f.summary)+'</p>';
-        if (f.business_impact) html += '<p style="color:#94a3b8;font-style:italic">'+escapeHtml(f.business_impact)+'</p>';
+        if (f.business_impact) html += '<p style="color:var(--muted);font-style:italic">'+escapeHtml(f.business_impact)+'</p>';
         html += '</div>';
       });
     }
 
-    html += '<div style="margin-top:16px"><a class="btn" href="/api/client/scans/'+meta.scan_id+'/report.pdf" target="_blank">Download PDF</a></div>';
-
     $('scan-detail-body').innerHTML = html;
+
+    // Hide/Restore in the detail view should re-render the underlying
+    // tabs and bounce the user back to Reports if they hid the report.
+    const detailHideBtn = $('scan-detail-body').querySelector('[data-detail-hide]');
+    if (detailHideBtn) {
+      detailHideBtn.addEventListener('click', () => {
+        toggleHidden(scanId);
+        renderAll();
+        $('scan-detail').classList.add('hidden');
+        setTab('reports');
+      });
+    }
   }
 
   init();

@@ -48,3 +48,9 @@ id = "7XRhvJlARzRBvTl9vrCmp"
 uri = "file://exports/sitewatch_tenant_isolation_hardening.pdf"
 type = "pdf"
 title = "SiteWatch Tenant-Isolation Hardening (for ChatGPT review)"
+
+[[outputs]]
+id = "RWCguSyAQwyt3xXcdvvUq"
+uri = "file://exports/sitewatch_pilot_readiness_report.pdf"
+type = "pdf"
+title = "SiteWatch — Pilot Readiness Report (PDF)"

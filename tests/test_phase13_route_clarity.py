@@ -83,14 +83,31 @@ class AdminConsoleVisibleHeadings(unittest.TestCase):
 
     def test_admin_console_banner_helper_present(self):
         # The banner helper must declare the literal phrase
-        # "Admin Console" and render Build/Route badges. We assert on
-        # the literal strings the operator will see on screen.
+        # "Admin Console" and render a Route badge. The Build chip is
+        # conditional (see test_build_chip_hidden_when_hash_unknown).
         self.assertIn("function _adminConsoleBanner(", APP_JS)
         banner_block = APP_JS[APP_JS.find("function _adminConsoleBanner(") :]
         banner_block = banner_block[: banner_block.find("\n  }\n") + 5]
         self.assertIn(">Admin Console<", banner_block)
-        self.assertIn("Build:", banner_block)
-        self.assertIn("Route:", banner_block)
+        self.assertIn(">Route ", banner_block)
+
+    def test_build_chip_hidden_when_hash_unknown(self):
+        # If the deployment image lacks git, the server falls back to
+        # "Phase 13 / unknown". We must NOT render that string to an
+        # operator — _swBuildInfo() validates the trailing token is a
+        # short hash and _adminConsoleBanner() emits the Build chip
+        # only when hasHash is true.
+        self.assertIn("function _swBuildInfo(", APP_JS)
+        info_block = APP_JS[APP_JS.find("function _swBuildInfo(") :]
+        info_block = info_block[: info_block.find("\n  }\n") + 5]
+        # Rejects placeholder, validates the hex-hash shape.
+        self.assertIn('"__SW_BUILD__"', info_block)
+        self.assertIn("[0-9a-f]{6,40}", info_block)
+        self.assertIn("hasHash", info_block)
+        # Banner only emits the Build chip when the hash is real.
+        banner_block = APP_JS[APP_JS.find("function _adminConsoleBanner(") :]
+        banner_block = banner_block[: banner_block.find("\n  }\n") + 5]
+        self.assertIn("info.hasHash", banner_block)
 
     def test_dashboard_renders_banner_and_h1(self):
         # mountDashboard must emit the banner with the dashboard route

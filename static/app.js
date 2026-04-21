@@ -15343,22 +15343,25 @@ function showOnboardResult(res) {
     });
   }
 
-  // Phase 13 — build/route identity banner shown at the top of every
-  // Admin Console view. Reads the `<meta name="sw-build">` tag the
-  // server populates in index.html (e.g. "Phase 13 / a33b7d4") so an
-  // operator can confirm at a glance which commit the browser is
-  // actually running, and which hash route mounted the view. The
-  // banner also prints "Admin Console" so this surface cannot be
-  // visually confused with the legacy section shell.
-  function _swBuildLabel() {
+  // Phase 13 — Admin Console environment banner. Reads the
+  // `<meta name="sw-build">` tag the server populates in index.html
+  // and surfaces the build identity only when a real short hash is
+  // available; otherwise the Build chip is hidden so we never show a
+  // misleading "/ unknown" string to an operator. The banner also
+  // prints "Admin Console" + the current hash route so this surface
+  // cannot be visually confused with the legacy section shell.
+  function _swBuildInfo() {
     try {
       const m = document.querySelector('meta[name="sw-build"]');
-      const v = m ? (m.getAttribute("content") || "") : "";
-      // Server replaces __SW_BUILD__; if it didn't (e.g. opened from
-      // disk), fall back to a generic label rather than leaking the
-      // placeholder.
-      return v && v !== "__SW_BUILD__" ? v : "dev";
-    } catch (_) { return "dev"; }
+      const raw = m ? (m.getAttribute("content") || "").trim() : "";
+      if (!raw || raw === "__SW_BUILD__") return { hasHash: false, label: "" };
+      // Expected format: "<phase> / <short-hash>". Treat "unknown"
+      // (git unavailable in the deployment image) as no-hash.
+      const parts = raw.split("/").map((s) => s.trim());
+      const hash = parts.length >= 2 ? parts[parts.length - 1] : "";
+      const looksLikeHash = /^[0-9a-f]{6,40}$/i.test(hash);
+      return looksLikeHash ? { hasHash: true, label: raw } : { hasHash: false, label: "" };
+    } catch (_) { return { hasHash: false, label: "" }; }
   }
   function _bannerEsc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
@@ -15366,14 +15369,17 @@ function showOnboardResult(res) {
     }[c]));
   }
   function _adminConsoleBanner(routeHash) {
-    const build = _swBuildLabel();
+    const info = _swBuildInfo();
+    const buildChip = info.hasHash
+      ? `<span style="color:#9aa0a6">Build <code style="color:#d8dde3;background:rgba(255,255,255,0.04);padding:0 0.3rem;border-radius:3px">${_bannerEsc(info.label)}</code></span>`
+      : "";
     return `
       <div id="admin-console-banner" class="admin-console-banner"
-           style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;padding:0.55rem 0.85rem;margin:0 0 0.85rem;border:1px solid #f0a060;border-left:4px solid #f0a060;border-radius:6px;background:rgba(240,160,96,0.08);font-size:0.82rem">
-        <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap">
-          <strong style="color:#f0a060;letter-spacing:0.04em;text-transform:uppercase;font-size:0.78rem">Admin Console</strong>
-          <span style="color:#9aa0a6">Build: <code style="color:#d8dde3">${_bannerEsc(build)}</code></span>
-          <span style="color:#9aa0a6">Route: <code style="color:#d8dde3">${_bannerEsc(routeHash)}</code></span>
+           style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;padding:0.4rem 0.7rem;margin:0 0 0.75rem;border:1px solid rgba(255,255,255,0.08);border-radius:5px;background:rgba(255,255,255,0.025);font-size:0.78rem">
+        <div style="display:flex;align-items:center;gap:0.7rem;flex-wrap:wrap">
+          <strong style="color:#d8dde3;letter-spacing:0.04em;text-transform:uppercase;font-size:0.72rem">Admin Console</strong>
+          ${buildChip}
+          <span style="color:#9aa0a6">Route <code style="color:#d8dde3;background:rgba(255,255,255,0.04);padding:0 0.3rem;border-radius:3px">${_bannerEsc(routeHash)}</code></span>
         </div>
         <a class="admin-topbar-btn" href="#section-welcome" id="admin-console-exit-banner"
            title="Return to the standard tenant view">Exit Admin Console</a>
